@@ -65,9 +65,9 @@ export function PortfolioTimeline({
           Project
         </span>
         <div className="relative h-4">
-          {ticks.map((tick) => (
+          {ticks.map((tick, index) => (
             <span
-              key={tick.label}
+              key={`${tick.label}-${index}`}
               className="absolute top-0 -translate-x-1/2 font-mono text-[8.5px] text-muted-foreground"
               style={{ left: `${tick.left}%` }}
             >
