@@ -116,6 +116,7 @@ function ProjectsView() {
   const [importPreview, setImportPreview] = React.useState<Record<string, unknown> | null>(null);
   const [importing, setImporting] = React.useState(false);
   const [committing, setCommitting] = React.useState(false);
+  const [removing, setRemoving] = React.useState(false);
   const [form, setForm] = React.useState({ name:"", client:"Northwind Retail", businessUnit:"Customer Experience", workType:"Voice", priority:"medium", managerId:"FKL-001", assistantManagerId:"FKL-004", operationsManagerId:"FKL-006", seniorManagerId:"FKL-008", startDate:"2026-12-03", endDate:"2027-12-03", eta:"2027-12-03", projectAHT:300, actualAHT:300, plannedProduction:10000, actualProduction:0 });
   const table = useTableState<SortColumn>("name");
 
@@ -463,6 +464,9 @@ function ProjectsView() {
                   </div>
                 </DialogContent>
               </Dialog>
+            ) : null}
+            {hasPermission("projects.delete") ? (
+              <Button size="sm" variant="destructive" disabled={removing} onClick={async ()=>{ if(!confirm("Remove all project data from the dashboard? This will soft-delete all projects. You can import again after.")) return; setRemoving(true); try { const res = await apiFetch<{ok?: boolean; deleted?: number}>("/projects/clear-all", { method:"DELETE" }); toast.success("Projects removed", { description: `${res.deleted ?? 0} project(s) removed.` }); await refresh(); } catch(err:unknown){ toast.error("Remove failed", { description: err instanceof Error ? err.message : String(err) }); } finally { setRemoving(false); } }}>{removing?"Removing…":"Remove data"}</Button>
             ) : null}
             {hasPermission("projects.write") ? (
               <Dialog open={addOpen} onOpenChange={setAddOpen}>

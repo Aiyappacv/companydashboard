@@ -107,6 +107,20 @@ def update_project(project_id: str, payload: ProjectIn, request: Request, db: Se
     return {"data": {"id": project_id}}
 
 
+@router.delete("/clear-all")
+def clear_all_projects(request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("projects.delete"))):
+    now = utcnow()
+    rows = db.execute(select(Project).where(Project.deleted_at.is_(None))).scalars().all()
+    count = 0
+    for p in rows:
+        p.deleted_at = now
+        p.updated_by_user_id = current.id
+        count += 1
+    db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.DELETE, entity_type="project", entity_id="*", previous_values={"deletedCount": 0}, new_values={"deletedCount": count, "scope": "all"}, created_at=now, ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    db.commit()
+    return {"ok": True, "deleted": count}
+
+
 @router.delete("/{project_id}")
 def delete_project(project_id: str, request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("projects.delete"))):
     p = db.execute(select(Project).where(Project.legacy_id == project_id, Project.deleted_at.is_(None))).scalar_one_or_none()
