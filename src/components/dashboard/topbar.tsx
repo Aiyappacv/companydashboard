@@ -35,6 +35,7 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -280,15 +281,17 @@ function ProfileMenu() {
         <ChevronDown aria-hidden className="hidden size-3 text-muted-foreground sm:block" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuLabel className="flex items-center gap-2 py-1.5">
-          <AvatarChip name={CURRENT_USER.name} tint="#c8e7d3" size="sm" />
-          <span className="min-w-0">
-            <span className="block truncate text-[12px] font-semibold">{CURRENT_USER.name}</span>
-            <span className="block truncate text-[10px] text-muted-foreground">
-              {CURRENT_USER.email}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel className="flex items-center gap-2 py-1.5">
+            <AvatarChip name={CURRENT_USER.name} tint="#c8e7d3" size="sm" />
+            <span className="min-w-0">
+              <span className="block truncate text-[12px] font-semibold">{CURRENT_USER.name}</span>
+              <span className="block truncate text-[10px] text-muted-foreground">
+                {CURRENT_USER.email}
+              </span>
             </span>
-          </span>
-        </DropdownMenuLabel>
+          </DropdownMenuLabel>
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => router.push("/settings")}>
           <UserRound /> Profile & preferences
