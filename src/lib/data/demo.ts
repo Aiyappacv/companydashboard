@@ -12,6 +12,8 @@ import type {
   Project,
   ProjectAssignment,
   ProjectManager,
+  ProjectPhase,
+  ProjectPhaseName,
   WorkType,
 } from "@/types";
 import { DATA_AS_OF_ISO, DATA_AS_OF_TIME, addDays, diffDays } from "@/lib/utils/date";
@@ -445,6 +447,40 @@ const PROJECT_SEEDS: ProjectSeed[] = [
   },
 ];
 
+const PHASE_WINDOWS: { name: ProjectPhaseName; to: number }[] = [
+  { name: "feasibility", to: 0.12 },
+  { name: "pilot", to: 0.32 },
+  { name: "production", to: 0.9 },
+  { name: "rework", to: 1 },
+];
+
+function buildPhases(seed: ProjectSeed): ProjectPhase[] {
+  const totalDays = Math.max(1, diffDays(seed.startDate, seed.endDate));
+  let cursor = seed.startDate;
+
+  return PHASE_WINDOWS.map((window) => {
+    const startDate = cursor;
+    const endDate =
+      window.to === 1
+        ? seed.endDate
+        : addDays(seed.startDate, Math.max(1, Math.round(totalDays * window.to)));
+    cursor = addDays(endDate, 1);
+
+    return {
+      id: `${seed.id}-phase-${window.name}`,
+      name: window.name,
+      startDate,
+      endDate,
+      status:
+        endDate < DATA_AS_OF_ISO
+          ? "complete"
+          : startDate <= DATA_AS_OF_ISO
+            ? "in_progress"
+            : "pending",
+    };
+  });
+}
+
 function buildProjects(): Project[] {
   return PROJECT_SEEDS.map((seed, index) => ({
     id: seed.id,
@@ -461,6 +497,7 @@ function buildProjects(): Project[] {
     startDate: seed.startDate,
     endDate: seed.endDate,
     eta: seed.eta,
+    phases: buildPhases(seed),
     projectAHT: seed.projectAHT,
     actualAHT: seed.actualAHT,
     plannedProduction: seed.plannedProduction,

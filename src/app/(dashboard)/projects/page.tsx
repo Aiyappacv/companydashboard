@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useDashboard } from "@/components/providers/dashboard-provider";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
-import { RagBadge, PriorityBadge } from "@/components/dashboard/status-badge";
+import { RagBadge, PriorityBadge, MilestoneBadge } from "@/components/dashboard/status-badge";
 import { ComparisonBar, ProgressBar } from "@/components/dashboard/progress";
 import { PortfolioTimeline } from "@/components/dashboard/portfolio-timeline";
 import { ProjectDrawer } from "@/components/dashboard/project-drawer";
@@ -42,9 +42,27 @@ import {
 } from "@/components/ui/table";
 import { computeCapacityPlan } from "@/lib/calculations";
 import { formatAHT, formatPercent, formatSigned } from "@/lib/utils/format";
-import { formatDate } from "@/lib/utils/date";
-import type { RagStatus, Project, ProjectMetrics, CapacityPlan } from "@/types";
+import { diffDays, formatDate } from "@/lib/utils/date";
+import type {
+  RagStatus,
+  Project,
+  ProjectMetrics,
+  CapacityPlan,
+  ProjectPhaseName,
+} from "@/types";
 import { cn } from "@/lib/utils";
+
+const PHASE_LABELS: Record<ProjectPhaseName, string> = {
+  feasibility: "Feasibility",
+  pilot: "Pilot",
+  production: "Production",
+  rework: "Rework",
+};
+
+function phaseWindow(project: Project, name: ProjectPhaseName): string {
+  const phase = project.phases.find((entry) => entry.name === name);
+  return phase ? `${phase.startDate} to ${phase.endDate}` : "";
+}
 
 type SortColumn =
   | "code"
@@ -86,6 +104,7 @@ function ProjectsView() {
   const [drawerOpen, setDrawerOpen] = React.useState(
     Boolean(searchParams.get("project")),
   );
+  const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set());
   const table = useTableState<SortColumn>("code");
 
   const metricsByProject = React.useMemo(
@@ -163,6 +182,15 @@ function ProjectsView() {
     table.resetPage();
   };
 
+  const toggleExpanded = (projectId: string) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(projectId)) next.delete(projectId);
+      else next.add(projectId);
+      return next;
+    });
+  };
+
   const exportRows = sorted.map(({ project, metric, plan }) => ({
     code: project.code,
     project: project.name,
@@ -176,6 +204,12 @@ function ProjectsView() {
     actual_progress: formatPercent(metric.actualProgress, 1),
     variance: formatPercent(metric.scheduleVariance, 1),
     eta: project.eta,
+    project_start: project.startDate,
+    project_end: project.endDate,
+    feasibility_phase: phaseWindow(project, "feasibility"),
+    pilot_phase: phaseWindow(project, "pilot"),
+    production_phase: phaseWindow(project, "production"),
+    rework_phase: phaseWindow(project, "rework"),
     projected_completion: metric.projectedCompletion,
     delay_days: metric.delayDays,
     fte: metric.fteHeadcount,
@@ -328,7 +362,8 @@ function ProjectsView() {
           <div>
             <h2 className="font-heading text-[13px] font-semibold">Project register</h2>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
-              {sorted.length} of {rows.length} projects match the current view.
+              {sorted.length} of {rows.length} projects match the current view. Expand a
+              project for lifecycle phase dates.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
@@ -453,124 +488,213 @@ function ProjectsView() {
                   const manager = model.allEmployees.find(
                     (employee) => employee.id === project.managerId,
                   );
+                  const isExpanded = expanded.has(project.id);
+                  const detailId = `project-phases-${project.id}`;
                   return (
-                    <TableRow
-                      key={project.id}
-                      className="group cursor-pointer"
-                      onClick={() => {
-                        setSelected(project.id);
-                        setDrawerOpen(true);
-                      }}
-                    >
-                      <TableCell className="py-2.5 pl-4">
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setSelected(project.id);
-                            setDrawerOpen(true);
-                          }}
-                          className="text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono text-[9px] text-muted-foreground">
-                              {project.code}
-                            </span>
-                            <PriorityBadge priority={project.priority} />
+                    <React.Fragment key={project.id}>
+                      <TableRow
+                        className="group cursor-pointer"
+                        onClick={() => {
+                          setSelected(project.id);
+                          setDrawerOpen(true);
+                        }}
+                      >
+                        <TableCell className="py-2.5 pl-4">
+                          <div className="flex items-start gap-1.5">
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              aria-controls={detailId}
+                              aria-label={`${isExpanded ? "Collapse" : "Expand"} ${project.name} lifecycle phases`}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                toggleExpanded(project.id);
+                              }}
+                              className="mt-0.5 inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md border border-border/60 bg-card/70 px-1 text-[9px] font-medium text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            >
+                              <ChevronRight
+                                className={cn(
+                                  "size-3 transition-transform",
+                                  isExpanded && "rotate-90",
+                                )}
+                              />
+                              <span>Phases</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setSelected(project.id);
+                                setDrawerOpen(true);
+                              }}
+                              className="text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-[9px] text-muted-foreground">
+                                  {project.code}
+                                </span>
+                                <PriorityBadge priority={project.priority} />
+                              </div>
+                              <p className="mt-0.5 max-w-[230px] truncate text-[11.5px] font-semibold group-hover:text-primary">
+                                {project.name}
+                              </p>
+                              <p className="max-w-[230px] truncate text-[9.5px] text-muted-foreground">
+                                {project.client} · {manager?.name ?? "Unassigned"}
+                              </p>
+                            </button>
                           </div>
-                          <p className="mt-0.5 max-w-[230px] truncate text-[11.5px] font-semibold group-hover:text-primary">
-                            {project.name}
-                          </p>
-                          <p className="max-w-[230px] truncate text-[9.5px] text-muted-foreground">
-                            {project.client} · {manager?.name ?? "Unassigned"}
-                          </p>
-                        </button>
-                      </TableCell>
-                      <TableCell>
-                        <RagBadge rag={metric.rag} />
-                      </TableCell>
-                      <TableCell className="w-[150px]">
-                        <ComparisonBar
-                          planned={metric.plannedProgress}
-                          actual={metric.actualProgress}
-                          label={`${project.name} progress`}
-                          size="sm"
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <span
-                          className={cn(
-                            "metric-numeral text-[11px] font-semibold",
-                            metric.scheduleVariance >= 0
-                              ? "text-success"
-                              : metric.scheduleVariance <= -0.1
-                                ? "text-danger"
-                                : "text-warning",
-                          )}
-                        >
-                          {formatSigned(metric.scheduleVariance * 100, 1)} pts
-                        </span>
-                        <p className="text-[9px] text-muted-foreground">
-                          {metric.productivityVariance > 0.08 ? "AHT drag" : "AHT healthy"}
-                        </p>
-                      </TableCell>
-                      <TableCell>
-                        <p className="text-[10.5px] font-medium">
-                          {formatDate(project.eta, { day: "2-digit", month: "short" })}
-                        </p>
-                        <p
-                          className={cn(
-                            "text-[9px]",
-                            metric.delayDays > 0
-                              ? "font-semibold text-danger"
-                              : "text-muted-foreground",
-                          )}
-                        >
-                          {metric.delayDays > 0
-                            ? `+${metric.delayDays}d forecast`
-                            : "within ETA"}
-                        </p>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <p className="metric-numeral text-[11px] font-semibold">
-                          {metric.totalHeadcount}
-                        </p>
-                        <p className="text-[9px] text-muted-foreground">
-                          {metric.fteHeadcount}F · {metric.contractHeadcount}C
-                        </p>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <p className="metric-numeral text-[10.5px] font-medium">
-                          {formatAHT(project.actualAHT)}
-                        </p>
-                        <p
-                          className={cn(
-                            "text-[9px]",
-                            metric.productivityVariance > 0.08
-                              ? "text-warning"
-                              : "text-success",
-                          )}
-                        >
-                          {formatSigned(metric.productivityVariance * 100, 1)}%
-                        </p>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="ml-auto w-14">
-                          <ProgressBar
-                            value={metric.utilization}
-                            label={`${project.name} utilisation`}
+                        </TableCell>
+                        <TableCell>
+                          <RagBadge rag={metric.rag} />
+                        </TableCell>
+                        <TableCell className="w-[150px]">
+                          <ComparisonBar
+                            planned={metric.plannedProgress}
+                            actual={metric.actualProgress}
+                            label={`${project.name} progress`}
                             size="sm"
-                            tone={metric.utilization > 0.92 ? "warning" : "primary"}
                           />
-                        </div>
-                        <p className="mt-0.5 text-[9px] text-muted-foreground">
-                          {formatPercent(metric.utilization, 0)}
-                        </p>
-                      </TableCell>
-                      <TableCell className="pr-4 text-right">
-                        <ChevronRight className="ml-auto size-3.5 text-muted-foreground/50 group-hover:text-primary" />
-                      </TableCell>
-                    </TableRow>
+                        </TableCell>
+                        <TableCell>
+                          <span
+                            className={cn(
+                              "metric-numeral text-[11px] font-semibold",
+                              metric.scheduleVariance >= 0
+                                ? "text-success"
+                                : metric.scheduleVariance <= -0.1
+                                  ? "text-danger"
+                                  : "text-warning",
+                            )}
+                          >
+                            {formatSigned(metric.scheduleVariance * 100, 1)} pts
+                          </span>
+                          <p className="text-[9px] text-muted-foreground">
+                            {metric.productivityVariance > 0.08 ? "AHT drag" : "AHT healthy"}
+                          </p>
+                        </TableCell>
+                        <TableCell>
+                          <p className="text-[10.5px] font-medium">
+                            {formatDate(project.eta, { day: "2-digit", month: "short" })}
+                          </p>
+                          <p
+                            className={cn(
+                              "text-[9px]",
+                              metric.delayDays > 0
+                                ? "font-semibold text-danger"
+                                : "text-muted-foreground",
+                            )}
+                          >
+                            {metric.delayDays > 0
+                              ? `+${metric.delayDays}d forecast`
+                              : "within ETA"}
+                          </p>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <p className="metric-numeral text-[11px] font-semibold">
+                            {metric.totalHeadcount}
+                          </p>
+                          <p className="text-[9px] text-muted-foreground">
+                            {metric.fteHeadcount}F · {metric.contractHeadcount}C
+                          </p>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <p className="metric-numeral text-[10.5px] font-medium">
+                            {formatAHT(project.actualAHT)}
+                          </p>
+                          <p
+                            className={cn(
+                              "text-[9px]",
+                              metric.productivityVariance > 0.08
+                                ? "text-warning"
+                                : "text-success",
+                            )}
+                          >
+                            {formatSigned(metric.productivityVariance * 100, 1)}%
+                          </p>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="ml-auto w-14">
+                            <ProgressBar
+                              value={metric.utilization}
+                              label={`${project.name} utilisation`}
+                              size="sm"
+                              tone={metric.utilization > 0.92 ? "warning" : "primary"}
+                            />
+                          </div>
+                          <p className="mt-0.5 text-[9px] text-muted-foreground">
+                            {formatPercent(metric.utilization, 0)}
+                          </p>
+                        </TableCell>
+                        <TableCell className="pr-4 text-right">
+                          <ChevronRight className="ml-auto size-3.5 text-muted-foreground/50 group-hover:text-primary" />
+                        </TableCell>
+                      </TableRow>
+                      {isExpanded ? (
+                        <TableRow className="bg-muted/15 hover:bg-muted/15">
+                          <TableCell colSpan={9} className="p-0 whitespace-normal">
+                            <div
+                              id={detailId}
+                              className="border-b border-border/60 bg-muted/15 px-4 py-3"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <CalendarRange className="size-3.5 text-primary" />
+                                  <h3 className="font-heading text-[11.5px] font-semibold">
+                                    Lifecycle phases
+                                  </h3>
+                                  <span className="text-[10px] text-muted-foreground">
+                                    Feasibility → Pilot → Production → Rework
+                                  </span>
+                                </div>
+                                <span className="inline-flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                                  Project window
+                                  <span className="font-medium text-foreground">
+                                    {formatDate(project.startDate)}
+                                  </span>
+                                  →
+                                  <span className="font-medium text-foreground">
+                                    {formatDate(project.endDate)}
+                                  </span>
+                                </span>
+                              </div>
+                              <div className="mt-2 divide-y divide-border/50 overflow-hidden rounded-lg border border-border/60 bg-card/60">
+                                {project.phases.map((phase) => (
+                                  <div
+                                    key={phase.id}
+                                    className="flex flex-wrap items-center gap-x-6 gap-y-1 px-3 py-2"
+                                  >
+                                    <div className="flex min-w-[140px] items-center gap-2">
+                                      <span className="text-[11px] font-semibold">
+                                        {PHASE_LABELS[phase.name]} phase
+                                      </span>
+                                      <MilestoneBadge
+                                        status={phase.status}
+                                        className="h-5 px-2 text-[10px]"
+                                      />
+                                    </div>
+                                    <span className="text-[10.5px]">
+                                      <span className="text-muted-foreground">Start </span>
+                                      <span className="font-medium">
+                                        {formatDate(phase.startDate)}
+                                      </span>
+                                    </span>
+                                    <span className="text-[10.5px]">
+                                      <span className="text-muted-foreground">End </span>
+                                      <span className="font-medium">
+                                        {formatDate(phase.endDate)}
+                                      </span>
+                                    </span>
+                                    <span className="ml-auto text-[9.5px] text-muted-foreground">
+                                      {diffDays(phase.startDate, phase.endDate) + 1} days
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ) : null}
+                    </React.Fragment>
                   );
                 })}
               </TableBody>

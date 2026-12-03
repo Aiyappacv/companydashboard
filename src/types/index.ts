@@ -112,6 +112,16 @@ export interface Milestone {
   progress: number; // 0..1
 }
 
+export type ProjectPhaseName = "feasibility" | "pilot" | "production" | "rework";
+
+export interface ProjectPhase {
+  id: string;
+  name: ProjectPhaseName;
+  startDate: string;
+  endDate: string;
+  status: MilestoneStatus;
+}
+
 export interface Project {
   id: string;
   code: string;
@@ -127,6 +137,7 @@ export interface Project {
   startDate: string;
   endDate: string;
   eta: string;
+  phases: ProjectPhase[];
   projectAHT: number; // expected seconds per unit
   actualAHT: number; // current actual seconds per unit
   plannedProduction: number; // units
