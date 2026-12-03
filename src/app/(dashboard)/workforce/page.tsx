@@ -15,6 +15,7 @@ import {
   UserRoundCheck,
   Users,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { useDashboard } from "@/components/providers/dashboard-provider";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
@@ -37,7 +38,7 @@ import { designationStats } from "@/lib/calculations";
 import { formatAHT, formatNumber, formatPercent } from "@/lib/utils/format";
 import { formatDate } from "@/lib/utils/date";
 import { cn } from "@/lib/utils";
-import type { MovementType } from "@/types";
+import type { EmploymentType, MovementType } from "@/types";
 
 const MOVEMENT_TYPES: { value: MovementType | "all"; label: string }[] = [
   { value: "all", label: "All movements" },
@@ -47,6 +48,61 @@ const MOVEMENT_TYPES: { value: MovementType | "all"; label: string }[] = [
   { value: "onboarding", label: "Onboarding" },
   { value: "release", label: "Releases" },
 ];
+
+interface EmploymentGroupStats {
+  headcount: number;
+  deployed: number;
+  bench: number;
+  averageAllocation: number;
+  availableHours: number;
+  ahtEfficiency: number;
+}
+
+function WorkforceGroupCard({
+  title,
+  description,
+  icon: Icon,
+  accent,
+  stats,
+  footer,
+}: {
+  title: string;
+  description: string;
+  icon: LucideIcon;
+  accent: string;
+  stats: { label: string; value: string; hint: string }[];
+  footer: React.ReactNode;
+}) {
+  return (
+    <Panel className="p-4">
+      <div className="flex items-start justify-between gap-3">
+        <SectionHeading title={title} description={description} />
+        <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg", accent)}>
+          <Icon className="size-4" />
+        </span>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        {stats.map((stat) => (
+          <div
+            key={stat.label}
+            className="rounded-xl border border-border/60 bg-muted/25 px-2.5 py-2"
+          >
+            <p className="text-[9px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
+              {stat.label}
+            </p>
+            <p className="metric-numeral mt-1 text-base leading-none font-semibold">
+              {stat.value}
+            </p>
+            <p className="mt-1 text-[9px] text-muted-foreground">{stat.hint}</p>
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-border/60 bg-muted/20 px-2.5 py-2 text-[10px] text-muted-foreground">
+        {footer}
+      </div>
+    </Panel>
+  );
+}
 
 export default function WorkforcePage() {
   const { model, projectsById, resetFilters } = useDashboard();
@@ -61,6 +117,44 @@ export default function WorkforcePage() {
     () => new Map(model.allEmployees.map((employee) => [employee.id, employee])),
     [model.allEmployees],
   );
+
+  const employmentGroups = React.useMemo(() => {
+    const build = (type: EmploymentType): EmploymentGroupStats => {
+      const people = model.employees.filter(
+        (employee) => employee.employmentType === type,
+      );
+      const production = people.filter((employee) => employee.actualAHT > 0);
+      const expectedAHT = production.reduce(
+        (acc, employee) => acc + employee.expectedAHT,
+        0,
+      );
+      const actualAHT = production.reduce(
+        (acc, employee) => acc + employee.actualAHT,
+        0,
+      );
+
+      return {
+        headcount: people.length,
+        deployed: people.filter((employee) => employee.allocationPercent > 0).length,
+        bench: people.filter((employee) => employee.allocationPercent === 0).length,
+        averageAllocation: people.length
+          ? people.reduce((acc, employee) => acc + employee.allocationPercent, 0) /
+            people.length /
+            100
+          : 0,
+        availableHours: people.reduce(
+          (acc, employee) => acc + employee.availableCapacityHours,
+          0,
+        ),
+        ahtEfficiency: actualAHT > 0 ? expectedAHT / actualAHT : 1,
+      };
+    };
+
+    return {
+      permanent: build("FTE"),
+      freelance: build("Contract"),
+    };
+  }, [model.employees]);
 
   const movements = React.useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -364,6 +458,117 @@ export default function WorkforcePage() {
             team is handling units faster than plan.
           </div>
         </Panel>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <WorkforceGroupCard
+          title="Permanent employees"
+          description={`${formatPercent(
+            employmentGroups.permanent.headcount / Math.max(1, model.employees.length),
+            0,
+          )} of the filtered workforce on FTE terms.`}
+          icon={BadgeCheck}
+          accent="bg-success/12 text-success"
+          stats={[
+            {
+              label: "Headcount",
+              value: formatNumber(employmentGroups.permanent.headcount),
+              hint: "permanent / FTE",
+            },
+            {
+              label: "Deployed",
+              value: formatNumber(employmentGroups.permanent.deployed),
+              hint: `${employmentGroups.permanent.bench} on bench`,
+            },
+            {
+              label: "Avg allocation",
+              value: formatPercent(employmentGroups.permanent.averageAllocation, 0),
+              hint: `${formatNumber(employmentGroups.permanent.availableHours)}h available`,
+            },
+            {
+              label: "AHT efficiency",
+              value: formatPercent(employmentGroups.permanent.ahtEfficiency, 1),
+              hint:
+                employmentGroups.permanent.ahtEfficiency >= 1
+                  ? "faster than plan"
+                  : "slower than plan",
+            },
+          ]}
+          footer={
+            <>
+              <span>
+                <span className="font-semibold text-foreground">
+                  {employmentGroups.permanent.bench}
+                </span>{" "}
+                on bench
+              </span>
+              <span aria-hidden>·</span>
+              <span>
+                <span className="font-semibold text-foreground">
+                  {formatNumber(employmentGroups.permanent.availableHours)}h
+                </span>{" "}
+                available this week
+              </span>
+            </>
+          }
+        />
+        <WorkforceGroupCard
+          title="Freelancers"
+          description={`${formatPercent(
+            employmentGroups.freelance.headcount / Math.max(1, model.employees.length),
+            0,
+          )} of the filtered workforce on contract terms, weighted at ${model.assumptions.contractFteFactor} FTE.`}
+          icon={BriefcaseBusiness}
+          accent="bg-warning/16 text-warning"
+          stats={[
+            {
+              label: "Headcount",
+              value: formatNumber(employmentGroups.freelance.headcount),
+              hint: "freelance / contract",
+            },
+            {
+              label: "FTE equivalent",
+              value: (
+                employmentGroups.freelance.headcount * model.assumptions.contractFteFactor
+              ).toFixed(1),
+              hint: `${model.assumptions.contractFteFactor} weighting`,
+            },
+            {
+              label: "Deployed",
+              value: formatNumber(employmentGroups.freelance.deployed),
+              hint: `${employmentGroups.freelance.bench} on bench`,
+            },
+            {
+              label: "Avg allocation",
+              value: formatPercent(employmentGroups.freelance.averageAllocation, 0),
+              hint: `${formatNumber(employmentGroups.freelance.availableHours)}h available`,
+            },
+          ]}
+          footer={
+            <>
+              <span>
+                AHT efficiency{" "}
+                <span className="font-semibold text-foreground">
+                  {formatPercent(employmentGroups.freelance.ahtEfficiency, 1)}
+                </span>
+              </span>
+              <span aria-hidden>·</span>
+              <span>
+                <span className="font-semibold text-foreground">
+                  {employmentGroups.freelance.bench}
+                </span>{" "}
+                on bench
+              </span>
+              <span aria-hidden>·</span>
+              <span>
+                <span className="font-semibold text-foreground">
+                  {formatNumber(employmentGroups.freelance.availableHours)}h
+                </span>{" "}
+                available this week
+              </span>
+            </>
+          }
+        />
       </div>
 
       <Panel className="overflow-hidden">
