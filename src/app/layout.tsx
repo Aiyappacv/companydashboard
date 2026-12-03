@@ -53,6 +53,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html
       lang="en"
       suppressHydrationWarning
+      data-scroll-behavior="smooth"
       className={`${sans.variable} ${mono.variable} h-full antialiased`}
     >
       <body className="min-h-svh">
