@@ -301,7 +301,22 @@ def compute_summary(
     assumptions: dict | None = None,
 ) -> dict:
     assumptions = assumptions or DEFAULT_CAPACITY_ASSUMPTIONS
-    active = [p for p in projects if p["actualProduction"] < p["plannedProduction"]]
+    active: list[dict] = []
+    for p in projects:
+        ls = str(p.get("lifecycleStatus") or p.get("status") or "").lower()
+        if ls in ("completed", "cancelled", "canceled"):
+            continue
+        if ls in ("active", "on_hold"):
+            active.append(p)
+            continue
+        planned = int(p.get("plannedProduction") or 0)
+        actual = int(p.get("actualProduction") or 0)
+        if planned > 0:
+            if actual < planned:
+                active.append(p)
+        else:
+            # No production data; treat non-terminal/unknown-status projects as active.
+            active.append(p)
     s = totals(active)
     fte_headcount = len([e for e in employees if e.get("employmentType") == "FTE"])
     contract_headcount = len([e for e in employees if e.get("employmentType") == "Contract"])

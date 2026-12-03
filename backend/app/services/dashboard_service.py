@@ -166,6 +166,8 @@ def serialize_project(p: Project) -> dict:
         "isDraftPipeline": bool(p.is_draft_pipeline),
         "lifecycleClassificationRaw": p.lifecycle_classification_raw,
         "lifecycleClassification": p.lifecycle_classification,
+        "lifecycleStatus": p.lifecycle_status.value if p.lifecycle_status else None,
+        "status": p.lifecycle_status.value if p.lifecycle_status else None,
         "needsReview": bool(p.needs_review),
         "reviewReason": p.review_reason,
         "rawSource": p.raw_source,

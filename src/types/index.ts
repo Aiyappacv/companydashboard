@@ -226,6 +226,8 @@ export interface Project {
   isDraftPipeline?: boolean;
   lifecycleClassificationRaw?: string | null;
   lifecycleClassification?: string | null;
+  lifecycleStatus?: "active" | "completed" | "on_hold" | "cancelled" | null;
+  status?: "active" | "completed" | "on_hold" | "cancelled" | null;
   needsReview?: boolean;
   reviewReason?: string | null;
   rawSource?: Record<string, unknown> | null;
