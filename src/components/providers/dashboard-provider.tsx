@@ -108,7 +108,11 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
       setModel(res.data);
       if (!opts?.silent) setNotificationDraft(res.data.notificationSettings);
     } catch (err: unknown) {
-      if (!opts?.silent) setError(err instanceof Error ? err.message : "Failed to load dashboard");
+      if (opts?.silent) {
+        console.warn("Dashboard background refresh failed", err);
+      } else {
+        setError(err instanceof Error ? err.message : "Failed to load dashboard");
+      }
     } finally {
       if (!opts?.silent) setLoading(false);
     }
@@ -129,7 +133,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     const tick = () => {
       if (document.visibilityState === "visible") void refresh({ silent: true });
     };
-    const id = window.setInterval(tick, 30000);
+    const id = window.setInterval(tick, 15000);
     window.addEventListener("focus", tick);
     document.addEventListener("visibilitychange", tick);
     return () => {
