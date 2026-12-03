@@ -57,7 +57,7 @@ interface DashboardContextValue {
   model: DashboardModel;
   loading: boolean;
   error: string | null;
-  refresh: () => Promise<void>;
+  refresh: (opts?: { silent?: boolean }) => Promise<void>;
   filters: DashboardFilters;
   setFilters: (patch: Partial<DashboardFilters>) => void;
   resetFilters: () => void;
@@ -99,18 +99,18 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = React.useState<string | null>(null);
   const [notificationDraft, setNotificationDraft] = React.useState<NotificationSettings | null>(null);
 
-  const refresh = React.useCallback(async () => {
+  const refresh = React.useCallback(async (opts?: { silent?: boolean }) => {
     if (!user) return;
-    setLoading(true);
+    if (!opts?.silent) setLoading(true);
     setError(null);
     try {
       const res = await apiFetch<{ data: DashboardModel }>(`/dashboard${qs(filters)}`);
       setModel(res.data);
-      setNotificationDraft(res.data.notificationSettings);
+      if (!opts?.silent) setNotificationDraft(res.data.notificationSettings);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to load dashboard");
+      if (!opts?.silent) setError(err instanceof Error ? err.message : "Failed to load dashboard");
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }, [user, filters]);
 
@@ -122,6 +122,21 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     }
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on auth/filter change
     void refresh();
+  }, [authLoading, user, refresh]);
+
+  React.useEffect(() => {
+    if (authLoading || !user) return;
+    const tick = () => {
+      if (document.visibilityState === "visible") void refresh({ silent: true });
+    };
+    const id = window.setInterval(tick, 30000);
+    window.addEventListener("focus", tick);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("focus", tick);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, [authLoading, user, refresh]);
 
   const setFilters = React.useCallback((patch: Partial<DashboardFilters>) => {
