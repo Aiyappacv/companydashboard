@@ -117,7 +117,45 @@ function ProjectsView() {
   const [importing, setImporting] = React.useState(false);
   const [committing, setCommitting] = React.useState(false);
   const [removing, setRemoving] = React.useState(false);
-  const [form, setForm] = React.useState({ name:"", client:"Northwind Retail", businessUnit:"Customer Experience", workType:"Voice", priority:"medium", managerId:"FKL-001", assistantManagerId:"FKL-004", operationsManagerId:"FKL-006", seniorManagerId:"FKL-008", startDate:"2026-12-03", endDate:"2027-12-03", eta:"2027-12-03", projectAHT:300, actualAHT:300, plannedProduction:10000, actualProduction:0 });
+  const [editOpen, setEditOpen] = React.useState(false);
+  const [editId, setEditId] = React.useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = React.useState(false);
+  const [editForm, setEditForm] = React.useState<Record<string, string>>({});
+  const openEdit = (p: Project) => {
+    const raw = (p.rawSource || {}) as Record<string, unknown>;
+    const g = (k: string, alt?: string) => String((raw[k] ?? alt ?? "") as string);
+    setEditId(p.id);
+    setEditForm({
+      name: p.name || "",
+      clientNameRaw: p.clientNameRaw || p.client || "",
+      inhouseVendorRaw: p.inhouseVendorRaw || g("InHouse/Vendor"),
+      clientLeadRaw: p.clientLeadRaw || g("Client Lead"),
+      hdManagerRaw: p.hdManagerRaw || g("HD Manager"),
+      projectCurrentStageRaw: p.projectCurrentStageRaw || g("Project Current Stage"),
+      rfiDateRaw: p.rfiDateRaw || g("RFI Date"),
+      rfiClosureDateRaw: p.rfiClosureDateRaw || g("RFI Closure date"),
+      rfiRfpStatusRaw: g("RFI/RFP Status"),
+      rfiCommentsRaw: g("RFI Comments"),
+      pilotStartDateRaw: p.pilotStartDateRaw || g("Pilot Start Date"),
+      pilotEtaDateRaw: p.pilotEtaDateRaw || g("Pilot ETA Date"),
+      pilotActualClosureDateRaw: p.pilotActualClosureDateRaw || g("Pilot Actual Closure Date"),
+      pilotStatusRaw: g("Pilot Status"),
+      pilotCommentsRaw: g("Pilot Comments"),
+      productionStartDateRaw: p.productionStartDateRaw || g("Production Start Date"),
+      productionEtaDateRaw: p.productionEtaDateRaw || g("Production ETA Date"),
+      projectActualClosureDateRaw: p.projectActualClosureDateRaw || g("Project Actual Closure Date"),
+      projectStatusRaw: p.projectStatusRaw || g("Project Status"),
+      workTypeRaw: p.workTypeRaw || g("Work Type"),
+      currentHeadcountReportedRaw: p.currentHeadcountReportedRaw || g("Current Headcount"),
+      totalProjectVolumeRaw: p.totalProjectVolumeRaw || g("Total Project Volume"),
+      closedVolumeRaw: p.closedVolumeRaw || g("Closed Volume"),
+      clientBacklogRaw: p.clientBacklogRaw || g("Client Backlog"),
+      slaRaw: p.slaRaw || g("SLA"),
+    });
+    setEditOpen(true);
+  };
+  const emptyWorkbookForm = { name:"", clientNameRaw:"", inhouseVendorRaw:"", clientLeadRaw:"", hdManagerRaw:"", projectCurrentStageRaw:"", rfiDateRaw:"", rfiClosureDateRaw:"", rfiRfpStatusRaw:"", rfiCommentsRaw:"", pilotStartDateRaw:"", pilotEtaDateRaw:"", pilotActualClosureDateRaw:"", pilotStatusRaw:"", pilotCommentsRaw:"", productionStartDateRaw:"", productionEtaDateRaw:"", projectActualClosureDateRaw:"", projectStatusRaw:"", workTypeRaw:"", currentHeadcountReportedRaw:"", totalProjectVolumeRaw:"", closedVolumeRaw:"", clientBacklogRaw:"", slaRaw:"" };
+  const [form, setForm] = React.useState<Record<string,string>>(emptyWorkbookForm);
   const table = useTableState<SortColumn>("name");
 
   const metricsByProject = React.useMemo(
@@ -473,16 +511,34 @@ function ProjectsView() {
                 <DialogTrigger render={<Button size="sm" />}>Add project</DialogTrigger>
                 <DialogContent>
                   <DialogHeader><DialogTitle>Add project</DialogTitle></DialogHeader>
-                  <form className="space-y-3" onSubmit={async (e) => { e.preventDefault(); setSaving(true); try { await apiFetch("/projects", { method:"POST", body: JSON.stringify(form) }); toast.success("Project created"); setAddOpen(false); await refresh(); } catch (err: unknown) { toast.error("Create failed",{description: err instanceof Error ? err.message : String(err)}); } finally { setSaving(false);} }}>
-                    <Input placeholder="Project name" value={form.name} onChange={(e)=>setForm({...form,name:e.target.value})} required />
-                    <Input placeholder="Client" value={form.client} onChange={(e)=>setForm({...form,client:e.target.value})} required />
-                    <Input placeholder="Business unit" value={form.businessUnit} onChange={(e)=>setForm({...form,businessUnit:e.target.value})} required />
-                    <Input placeholder="ETA (YYYY-MM-DD)" value={form.eta} onChange={(e)=>setForm({...form,eta:e.target.value})} required />
-                    <div className="flex gap-2"><Button type="submit" disabled={saving}>{saving?"Saving…":"Create"}</Button><Button type="button" variant="outline" onClick={()=>setAddOpen(false)}>Cancel</Button></div>
+                  <form className="space-y-3 max-h-[70vh] overflow-auto pr-1" onSubmit={async (e) => { e.preventDefault(); setSaving(true); try { await apiFetch("/projects/workbook", { method:"POST", body: JSON.stringify(form) }); toast.success("Project created"); setAddOpen(false); setForm(emptyWorkbookForm); await refresh(); } catch (err: unknown) { toast.error("Create failed",{description: err instanceof Error ? err.message : String(err)}); } finally { setSaving(false);} }}>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        ["name","Project Name"],["clientNameRaw","Client"],["inhouseVendorRaw","InHouse/Vendor"],["clientLeadRaw","Client Lead"],["hdManagerRaw","HD Manager"],["projectCurrentStageRaw","Project Current Stage"],["rfiDateRaw","RFI Date"],["rfiClosureDateRaw","RFI Closure date"],["rfiRfpStatusRaw","RFI/RFP Status"],["rfiCommentsRaw","RFI Comments"],["pilotStartDateRaw","Pilot Start Date"],["pilotEtaDateRaw","Pilot ETA Date"],["pilotActualClosureDateRaw","Pilot Actual Closure Date"],["pilotStatusRaw","Pilot Status"],["pilotCommentsRaw","Pilot Comments"],["productionStartDateRaw","Production Start Date"],["productionEtaDateRaw","Production ETA Date"],["projectActualClosureDateRaw","Project Actual Closure Date"],["projectStatusRaw","Project Status"],["workTypeRaw","Work Type"],["currentHeadcountReportedRaw","Current Headcount"],["totalProjectVolumeRaw","Total Project Volume"],["closedVolumeRaw","Closed Volume"],["clientBacklogRaw","Client Backlog"],["slaRaw","SLA"],
+                      ].map(([k,label]) => (
+                        <label key={k} className="text-[11px] space-y-1"><span className="text-muted-foreground">{label}</span><Input value={form[k]||""} onChange={(e)=>setForm({...form,[k]:e.target.value})} /></label>
+                      ))}
+                    </div>
+                    <div className="flex gap-2"><Button type="submit" disabled={saving}>{saving?"Saving…":"Create"}</Button><Button type="button" variant="outline" onClick={()=>{ setAddOpen(false); setForm(emptyWorkbookForm); }}>Cancel</Button></div>
                   </form>
                 </DialogContent>
               </Dialog>
             ) : null}
+            <Dialog open={editOpen} onOpenChange={setEditOpen}>
+              <DialogContent className="max-w-3xl max-h-[85vh] overflow-auto">
+                <DialogHeader><DialogTitle>Edit project</DialogTitle></DialogHeader>
+                <form className="space-y-3" onSubmit={async (e) => { e.preventDefault(); if (!editId) return; setSavingEdit(true); try { await apiFetch(`/projects/${encodeURIComponent(editId)}/workbook`, { method: "PATCH", body: JSON.stringify(editForm) }); toast.success("Project updated"); setEditOpen(false); await refresh(); } catch (err: unknown) { toast.error("Update failed", { description: err instanceof Error ? err.message : String(err) }); } finally { setSavingEdit(false); } }}>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      ["name","Project Name"],["clientNameRaw","Client"],["inhouseVendorRaw","InHouse/Vendor"],["clientLeadRaw","Client Lead"],["hdManagerRaw","HD Manager"],["projectCurrentStageRaw","Project Current Stage"],["rfiDateRaw","RFI Date"],["rfiClosureDateRaw","RFI Closure date"],["rfiRfpStatusRaw","RFI/RFP Status"],["rfiCommentsRaw","RFI Comments"],["pilotStartDateRaw","Pilot Start Date"],["pilotEtaDateRaw","Pilot ETA Date"],["pilotActualClosureDateRaw","Pilot Actual Closure Date"],["pilotStatusRaw","Pilot Status"],["pilotCommentsRaw","Pilot Comments"],["productionStartDateRaw","Production Start Date"],["productionEtaDateRaw","Production ETA Date"],["projectActualClosureDateRaw","Project Actual Closure Date"],["projectStatusRaw","Project Status"],["workTypeRaw","Work Type"],["currentHeadcountReportedRaw","Current Headcount"],["totalProjectVolumeRaw","Total Project Volume"],["closedVolumeRaw","Closed Volume"],["clientBacklogRaw","Client Backlog"],["slaRaw","SLA"],
+                    ].map(([k,label]) => (
+                      <label key={k} className="text-[11px] space-y-1"><span className="text-muted-foreground">{label}</span><Input value={editForm[k]||""} onChange={(e)=>setEditForm({...editForm,[k]:e.target.value})} /></label>
+                    ))}
+                  </div>
+                  <div className="flex gap-2"><Button type="submit" disabled={savingEdit}>{savingEdit?"Saving…":"Save"}</Button><Button type="button" variant="outline" onClick={()=>setEditOpen(false)}>Cancel</Button></div>
+                </form>
+              </DialogContent>
+            </Dialog>
           </div>
         </div>
 
@@ -597,7 +653,13 @@ function ProjectsView() {
                         <TableCell className="text-right metric-numeral">{String(closed ?? "")}</TableCell>
                         <TableCell className="text-right metric-numeral">{String(backlog ?? "")}</TableCell>
                         <TableCell>{sla}</TableCell>
-                        <TableCell className="pr-4 text-right"><ChevronRight className="ml-auto size-3.5 text-muted-foreground/50 group-hover:text-primary" /></TableCell>
+                        <TableCell className="pr-4 text-right">
+                          <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                            {hasPermission("projects.write") ? <Button size="xs" variant="ghost" className="h-6 px-1.5 text-[9px]" onClick={() => openEdit(project)}>Edit</Button> : null}
+                            {hasPermission("projects.delete") ? <Button size="xs" variant="ghost" className="h-6 px-1.5 text-[9px] text-destructive" onClick={async () => { if (!confirm(`Delete project ${project.code}?`)) return; try { await apiFetch(`/projects/${encodeURIComponent(project.id)}`, { method: "DELETE" }); toast.success("Project deleted"); await refresh(); } catch (err: unknown) { toast.error("Delete failed", { description: err instanceof Error ? err.message : String(err) }); } }}>Del</Button> : null}
+                            <ChevronRight className="size-3.5 text-muted-foreground/50 group-hover:text-primary" />
+                          </div>
+                        </TableCell>
                       </TableRow>
                       {isExpanded ? (
                         <TableRow className="bg-muted/15 hover:bg-muted/15">

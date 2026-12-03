@@ -43,6 +43,34 @@ class ProjectIn(BaseModel):
     actualProduction: int = 0
 
 
+class ProjectWorkbookIn(BaseModel):
+    name: str | None = None
+    clientNameRaw: str | None = None
+    inhouseVendorRaw: str | None = None
+    clientLeadRaw: str | None = None
+    hdManagerRaw: str | None = None
+    projectCurrentStageRaw: str | None = None
+    rfiDateRaw: str | None = None
+    rfiClosureDateRaw: str | None = None
+    rfiRfpStatusRaw: str | None = None
+    rfiCommentsRaw: str | None = None
+    pilotStartDateRaw: str | None = None
+    pilotEtaDateRaw: str | None = None
+    pilotActualClosureDateRaw: str | None = None
+    pilotStatusRaw: str | None = None
+    pilotCommentsRaw: str | None = None
+    productionStartDateRaw: str | None = None
+    productionEtaDateRaw: str | None = None
+    projectActualClosureDateRaw: str | None = None
+    projectStatusRaw: str | None = None
+    workTypeRaw: str | None = None
+    currentHeadcountReportedRaw: str | None = None
+    totalProjectVolumeRaw: str | None = None
+    closedVolumeRaw: str | None = None
+    clientBacklogRaw: str | None = None
+    slaRaw: str | None = None
+
+
 @router.post("")
 def create_project(payload: ProjectIn, request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("projects.write"))):
     client = db.execute(select(Client).where(Client.name == payload.client)).scalar_one_or_none()
@@ -71,6 +99,60 @@ def create_project(payload: ProjectIn, request: Request, db: Session = Depends(g
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.CREATE, entity_type="project", entity_id=legacy, new_values=payload.model_dump(), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
     db.commit()
     return {"data": {"id": legacy, "code": code}}
+
+
+@router.post("/workbook")
+def create_project_workbook(payload: ProjectWorkbookIn, request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("projects.write"))):
+    name = (payload.name or "").strip() or "Untitled Project"
+    client_name = (payload.clientNameRaw or "").strip()
+    client = None
+    if client_name:
+        client = db.execute(select(Client).where(Client.name == client_name)).scalar_one_or_none()
+        if not client:
+            client = Client(id=uuid.uuid4(), name=client_name)
+            db.add(client)
+            db.flush()
+    bu = db.execute(select(BusinessUnit).order_by(BusinessUnit.name)).scalars().first()
+    if not bu:
+        bu = BusinessUnit(id=uuid.uuid4(), name="Default")
+        db.add(bu)
+        db.flush()
+    last = db.execute(select(Project.project_code).order_by(Project.project_code.desc())).scalars().first()
+    n = 1052
+    if last and last.startswith("FKL-"):
+        try: n = int(last.split("-")[1]) + 1
+        except Exception: pass
+    code = f"FKL-{n}"
+    legacy = f"prj-{n}"
+    raw_source = {
+        "Client": payload.clientNameRaw, "InHouse/Vendor": payload.inhouseVendorRaw, "Client Lead": payload.clientLeadRaw,
+        "HD Manager": payload.hdManagerRaw, "Project Current Stage": payload.projectCurrentStageRaw, "RFI Date": payload.rfiDateRaw,
+        "RFI Closure date": payload.rfiClosureDateRaw, "RFI/RFP Status": payload.rfiRfpStatusRaw, "RFI Comments": payload.rfiCommentsRaw,
+        "Pilot Start Date": payload.pilotStartDateRaw, "Pilot ETA Date": payload.pilotEtaDateRaw, "Pilot Actual Closure Date": payload.pilotActualClosureDateRaw,
+        "Pilot Status": payload.pilotStatusRaw, "Pilot Comments": payload.pilotCommentsRaw, "Production Start Date": payload.productionStartDateRaw,
+        "Production ETA Date": payload.productionEtaDateRaw, "Project Actual Closure Date": payload.projectActualClosureDateRaw,
+        "Project Status": payload.projectStatusRaw, "Work Type": payload.workTypeRaw, "Current Headcount": payload.currentHeadcountReportedRaw,
+        "Total Project Volume": payload.totalProjectVolumeRaw, "Closed Volume": payload.closedVolumeRaw, "Client Backlog": payload.clientBacklogRaw, "SLA": payload.slaRaw,
+    }
+    p = Project(
+        id=uuid.uuid4(), legacy_id=legacy, project_code=code, name=name,
+        client_id=client.id if client else None, business_unit_id=bu.id,
+        lifecycle_status=ProjectLifecycle.ACTIVE, last_updated_at=utcnow(), tint_hex="#c8e7d3",
+        source_worksheet="Active Projects", client_name_raw=payload.clientNameRaw,
+        inhouse_vendor_raw=payload.inhouseVendorRaw, client_lead_raw=payload.clientLeadRaw, hd_manager_raw=payload.hdManagerRaw,
+        project_current_stage_raw=payload.projectCurrentStageRaw, rfi_date_raw=payload.rfiDateRaw, rfi_closure_date_raw=payload.rfiClosureDateRaw,
+        pilot_start_date_raw=payload.pilotStartDateRaw, pilot_eta_date_raw=payload.pilotEtaDateRaw, pilot_actual_closure_date_raw=payload.pilotActualClosureDateRaw,
+        production_start_date_raw=payload.productionStartDateRaw, production_eta_date_raw=payload.productionEtaDateRaw,
+        project_actual_closure_date_raw=payload.projectActualClosureDateRaw, project_status_raw=payload.projectStatusRaw,
+        work_type_raw=payload.workTypeRaw, current_headcount_reported_raw=payload.currentHeadcountReportedRaw,
+        total_project_volume_raw=payload.totalProjectVolumeRaw, closed_volume_raw=payload.closedVolumeRaw,
+        client_backlog_raw=payload.clientBacklogRaw, sla_raw=payload.slaRaw, raw_source=raw_source,
+    )
+    db.add(p)
+    db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.CREATE, entity_type="project", entity_id=legacy, new_values=payload.model_dump(exclude_unset=True), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    db.commit()
+    db.refresh(p)
+    return {"data": serialize_project(p)}
 
 
 @router.patch("/{project_id}")
@@ -105,6 +187,69 @@ def update_project(project_id: str, payload: ProjectIn, request: Request, db: Se
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="project", entity_id=project_id, previous_values=prev, new_values=payload.model_dump(), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
     db.commit()
     return {"data": {"id": project_id}}
+
+
+@router.patch("/{project_id}/workbook")
+def update_project_workbook(project_id: str, payload: ProjectWorkbookIn, request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("projects.write"))):
+    p = db.execute(select(Project).where(Project.legacy_id == project_id, Project.deleted_at.is_(None))).scalar_one_or_none()
+    if not p:
+        raise HTTPException(status_code=404, detail="Project not found")
+    prev = {"name": p.name, "clientNameRaw": p.client_name_raw, "projectStatusRaw": p.project_status_raw}
+    data = payload.model_dump(exclude_unset=True)
+    field_map = {
+        "name": "name",
+        "clientNameRaw": "client_name_raw",
+        "inhouseVendorRaw": "inhouse_vendor_raw",
+        "clientLeadRaw": "client_lead_raw",
+        "hdManagerRaw": "hd_manager_raw",
+        "projectCurrentStageRaw": "project_current_stage_raw",
+        "rfiDateRaw": "rfi_date_raw",
+        "rfiClosureDateRaw": "rfi_closure_date_raw",
+        "pilotStartDateRaw": "pilot_start_date_raw",
+        "pilotEtaDateRaw": "pilot_eta_date_raw",
+        "pilotActualClosureDateRaw": "pilot_actual_closure_date_raw",
+        "productionStartDateRaw": "production_start_date_raw",
+        "productionEtaDateRaw": "production_eta_date_raw",
+        "projectActualClosureDateRaw": "project_actual_closure_date_raw",
+        "projectStatusRaw": "project_status_raw",
+        "workTypeRaw": "work_type_raw",
+        "currentHeadcountReportedRaw": "current_headcount_reported_raw",
+        "totalProjectVolumeRaw": "total_project_volume_raw",
+        "closedVolumeRaw": "closed_volume_raw",
+        "clientBacklogRaw": "client_backlog_raw",
+        "slaRaw": "sla_raw",
+    }
+    raw_source = dict(p.raw_source or {})
+    raw_key_map = {
+        "rfiRfpStatusRaw": "RFI/RFP Status",
+        "rfiCommentsRaw": "RFI Comments",
+        "pilotStatusRaw": "Pilot Status",
+        "pilotCommentsRaw": "Pilot Comments",
+    }
+    for k, v in data.items():
+        if k in field_map:
+            setattr(p, field_map[k], v)
+            # keep raw_source in sync for known Excel headers
+            header = {
+                "clientNameRaw": "Client", "inhouseVendorRaw": "InHouse/Vendor", "clientLeadRaw": "Client Lead",
+                "hdManagerRaw": "HD Manager", "projectCurrentStageRaw": "Project Current Stage", "rfiDateRaw": "RFI Date",
+                "rfiClosureDateRaw": "RFI Closure date", "pilotStartDateRaw": "Pilot Start Date", "pilotEtaDateRaw": "Pilot ETA Date",
+                "pilotActualClosureDateRaw": "Pilot Actual Closure Date", "productionStartDateRaw": "Production Start Date",
+                "productionEtaDateRaw": "Production ETA Date", "projectActualClosureDateRaw": "Project Actual Closure Date",
+                "projectStatusRaw": "Project Status", "workTypeRaw": "Work Type", "currentHeadcountReportedRaw": "Current Headcount",
+                "totalProjectVolumeRaw": "Total Project Volume", "closedVolumeRaw": "Closed Volume", "clientBacklogRaw": "Client Backlog",
+                "slaRaw": "SLA",
+            }.get(k)
+            if header:
+                raw_source[header] = v
+        elif k in raw_key_map:
+            raw_source[raw_key_map[k]] = v
+    p.raw_source = raw_source
+    p.last_updated_at = utcnow()
+    p.updated_by_user_id = current.id
+    db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="project", entity_id=project_id, previous_values=prev, new_values=data, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    db.commit()
+    return {"data": serialize_project(p)}
 
 
 @router.delete("/clear-all")
