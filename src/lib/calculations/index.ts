@@ -291,6 +291,9 @@ export function computeSummary(
   const contractHeadcount = employees.filter(
     (employee) => employee.employmentType === "Contract",
   ).length;
+  const otherHeadcount = employees.filter(
+    (employee) => employee.employmentType !== "FTE" && employee.employmentType !== "Contract",
+  ).length;
   const totalAllocation = employees.reduce(
     (acc, employee) => acc + employee.allocationPercent,
     0,
@@ -316,6 +319,7 @@ export function computeSummary(
     totalWorkforce: employees.length,
     fteHeadcount,
     contractHeadcount,
+    otherHeadcount,
     overallUtilization,
     onTrack: byRag.on_track,
     atRisk: byRag.at_risk,
@@ -784,9 +788,10 @@ export function productivitySeries(
 export function designationStats(employees: Employee[]): DesignationStat[] {
   const groups = new Map<Designation, Employee[]>();
   employees.forEach((employee) => {
-    const list = groups.get(employee.designation) ?? [];
+    const des = employee.designation as Designation;
+    const list = groups.get(des) ?? [];
     list.push(employee);
-    groups.set(employee.designation, list);
+    groups.set(des, list);
   });
 
   return [...groups.entries()]
@@ -802,6 +807,7 @@ export function designationStats(employees: Employee[]): DesignationStat[] {
         headcount: people.length,
         fte: people.filter((person) => person.employmentType === "FTE").length,
         contract: people.filter((person) => person.employmentType === "Contract").length,
+        other: people.filter((person) => person.employmentType !== "FTE" && person.employmentType !== "Contract").length,
         allocated,
         available,
         avgAllocation: people.length ? totalAllocation / people.length / 100 : 0,

@@ -538,6 +538,7 @@ export default function SettingsPage() {
     alerts,
     notificationSettings,
     updateNotificationSettings,
+    saveNotificationSettings,
     buildEmailPreview,
   } = useDashboard();
   const { theme, setTheme, resolvedTheme } = useTheme();

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useDashboard } from "@/components/providers/dashboard-provider";
+import { apiFetch } from "@/lib/api/client";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
 import { WorkforceDonut } from "@/components/charts/workforce-donut";
@@ -34,6 +35,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { designationStats } from "@/lib/calculations";
 import { formatAHT, formatNumber, formatPercent } from "@/lib/utils/format";
 import { formatDate } from "@/lib/utils/date";
@@ -65,6 +67,7 @@ function WorkforceGroupCard({
   accent,
   stats,
   footer,
+  onClick,
 }: {
   title: string;
   description: string;
@@ -72,9 +75,16 @@ function WorkforceGroupCard({
   accent: string;
   stats: { label: string; value: string; hint: string }[];
   footer: React.ReactNode;
+  onClick?: () => void;
 }) {
   return (
-    <Panel className="p-4">
+    <Panel
+      className={cn("p-4", onClick && "cursor-pointer transition-colors hover:border-primary/30 hover:bg-card/80")}
+      onClick={onClick}
+      onKeyDown={onClick ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } : undefined}
+      role={onClick ? "button" : undefined}
+      tabIndex={onClick ? 0 : undefined}
+    >
       <div className="flex items-start justify-between gap-3">
         <SectionHeading title={title} description={description} />
         <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg", accent)}>
@@ -110,9 +120,23 @@ export default function WorkforcePage() {
   const [movementType, setMovementType] = React.useState<MovementType | "all">("all");
   const [selectedEmployee, setSelectedEmployee] = React.useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
+  const [selectedEmploymentGroup, setSelectedEmploymentGroup] = React.useState<EmploymentType | null>(null);
+  const [pivotData, setPivotData] = React.useState<{ sheet?: string; headers?: string[]; rows?: Record<string, any>[] } | null>(null);
+
+  React.useEffect(() => {
+    let mounted = true;
+    apiFetch<{ data: any }>("/imports/employees/pivot")
+      .then((res) => { if (mounted) setPivotData(res.data); })
+      .catch(() => { /* workbook may be unavailable in deployed env */ });
+    return () => { mounted = false; };
+  }, []);
 
   const summary = model.summary;
   const stats = React.useMemo(() => designationStats(model.employees), [model.employees]);
+  const hasDesignationData = React.useMemo(
+    () => model.employees.some((e) => (e.designation || "").trim().length > 0),
+    [model.employees],
+  );
   const employeesById = React.useMemo(
     () => new Map(model.allEmployees.map((employee) => [employee.id, employee])),
     [model.allEmployees],
@@ -153,6 +177,7 @@ export default function WorkforcePage() {
     return {
       permanent: build("FTE"),
       freelance: build("Contract"),
+      other: build("Other"),
     };
   }, [model.employees]);
 
@@ -183,13 +208,15 @@ export default function WorkforcePage() {
     (acc, employee) => acc + employee.availableCapacityHours,
     0,
   );
-  const averageAllocation = model.employees.length
+  const hasAllocationData = model.assignments.length > 0;
+  const hasAhtData = model.employees.some((e) => e.actualAHT > 0 && e.expectedAHT > 0);
+  const averageAllocation = hasAllocationData && model.employees.length
     ? model.employees.reduce((acc, employee) => acc + employee.allocationPercent, 0) /
       model.employees.length /
       100
     : 0;
   const ahtEfficiency =
-    summary.actualAHT > 0 ? summary.expectedAHT / summary.actualAHT : 1;
+    hasAhtData && summary.actualAHT > 0 ? summary.expectedAHT / summary.actualAHT : 1;
 
   const exportRows = model.employees.map((employee) => {
     const project = employee.currentProjectId
@@ -258,7 +285,7 @@ export default function WorkforcePage() {
         </div>
       </PageHeader>
 
-      <section aria-label="Workforce indicators" className="grid grid-cols-2 gap-2.5 lg:grid-cols-4 xl:grid-cols-6">
+      <section aria-label="Workforce indicators" className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-7">
         <KpiCard
           label="Total workforce"
           value={formatNumber(summary.totalWorkforce)}
@@ -287,38 +314,42 @@ export default function WorkforcePage() {
           meta={<span className="text-[9.5px] text-muted-foreground">flex</span>}
         />
         <KpiCard
+          label="Other"
+          value={formatNumber(summary.otherHeadcount ?? 0)}
+          hint="Ongoing / Internship - not in FTE or Contract totals"
+          icon={Users}
+          href="/employees"
+          tone="info"
+          meta={<span className="text-[9.5px] text-muted-foreground">separate</span>}
+        />
+        <KpiCard
           label="On bench"
-          value={formatNumber(summary.availableHeadcount)}
-          hint={`${formatNumber(totalAvailableHours)}h unallocated`}
+          value={hasAllocationData ? formatNumber(summary.availableHeadcount) : "N/A"}
+          hint={hasAllocationData ? `${formatNumber(totalAvailableHours)}h unallocated` : "Allocation data unavailable"}
           icon={UserRoundCheck}
           href="/capacity"
           tone="info"
-          meta={<span className="text-[9.5px] text-muted-foreground">redeployable</span>}
+          meta={<span className="text-[9.5px] text-muted-foreground">{hasAllocationData ? "redeployable" : "no data"}</span>}
         />
         <KpiCard
           label="Avg allocation"
-          value={formatPercent(averageAllocation, 0)}
-          hint="weighted across scope"
+          value={hasAllocationData ? formatPercent(averageAllocation, 0) : "N/A"}
+          hint={hasAllocationData ? "weighted across scope" : "Allocation data unavailable"}
           icon={Gauge}
           href="/capacity"
           tone="primary"
-          sparkline={stats.map((stat) => stat.avgAllocation * 100)}
+          sparkline={hasAllocationData ? stats.map((stat) => stat.avgAllocation * 100) : undefined}
         />
         <KpiCard
           label="AHT efficiency"
-          value={formatPercent(ahtEfficiency, 1)}
-          hint={`${formatAHT(summary.actualAHT)} actual vs ${formatAHT(summary.expectedAHT)}`}
+          value={hasAhtData ? formatPercent(ahtEfficiency, 1) : "N/A"}
+          hint={hasAhtData ? `${formatAHT(summary.actualAHT)} actual vs ${formatAHT(summary.expectedAHT)}` : "AHT data unavailable"}
           icon={Sparkles}
           href="/productivity"
-          tone={ahtEfficiency >= 1 ? "success" : "warning"}
+          tone={hasAhtData ? (ahtEfficiency >= 1 ? "success" : "warning") : "info"}
           meta={
-            <span
-              className={cn(
-                "text-[9.5px] font-semibold",
-                ahtEfficiency >= 1 ? "text-success" : "text-warning",
-              )}
-            >
-              {ahtEfficiency >= 1 ? "above plan" : "below plan"}
+            <span className={cn("text-[9.5px] font-semibold", hasAhtData ? (ahtEfficiency >= 1 ? "text-success" : "text-warning") : "text-muted-foreground")}>
+              {hasAhtData ? (ahtEfficiency >= 1 ? "above plan" : "below plan") : "no data"}
             </span>
           }
         />
@@ -365,10 +396,16 @@ export default function WorkforcePage() {
             <span className="text-[10px] text-muted-foreground">{stats.length} designations</span>
           </div>
           <div className="mt-3 overflow-x-auto">
+            {!hasDesignationData ? (
+              <div className="mx-4 mb-4 rounded-xl border border-dashed border-border/70 bg-muted/20 px-4 py-6 text-center">
+                <p className="text-[11px] font-medium">Designation data unavailable</p>
+                <p className="mt-1 text-[10.5px] text-muted-foreground">Designation mix will appear when actual designation records are available. No fabricated values are shown.</p>
+              </div>
+            ) : (
             <table className="w-full min-w-[620px] text-xs">
               <thead>
                 <tr className="border-y border-border/60 bg-muted/20">
-                  {["Designation", "Headcount", "FTE / Contract", "Allocated", "Avg alloc.", "AHT effector"].map(
+                  {["Designation", "Headcount", "FTE / Contract / Other", "Allocated", "Avg alloc.", "AHT effector"].map(
                     (heading) => (
                       <th
                         key={heading}
@@ -405,11 +442,13 @@ export default function WorkforcePage() {
                       </div>
                     </td>
                     <td className="px-3 py-2.5">
-                      <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
                         <EmploymentBadge type="FTE" />
                         <span className="text-[10px] text-muted-foreground">×{stat.fte}</span>
                         <EmploymentBadge type="Contract" />
                         <span className="text-[10px] text-muted-foreground">×{stat.contract}</span>
+                        <EmploymentBadge type="Other" />
+                        <span className="text-[10px] text-muted-foreground">×{stat.other ?? 0}</span>
                       </div>
                     </td>
                     <td className="px-3 py-2.5">
@@ -452,15 +491,17 @@ export default function WorkforcePage() {
                 ))}
               </tbody>
             </table>
+            )}
           </div>
           <div className="border-t border-border/60 px-4 py-2.5 text-[10px] text-muted-foreground">
-            AHT effector is expected handle time divided by actual handle time. Above 100% means the
-            team is handling units faster than plan.
+            {hasDesignationData
+              ? "AHT effector is expected handle time divided by actual handle time. Above 100% means the team is handling units faster than plan."
+              : "Designation, allocation and AHT metrics will populate when actual source records are available."}
           </div>
         </Panel>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid gap-3 lg:grid-cols-3">
         <WorkforceGroupCard
           title="Permanent employees"
           description={`${formatPercent(
@@ -469,6 +510,7 @@ export default function WorkforcePage() {
           )} of the filtered workforce on FTE terms.`}
           icon={BadgeCheck}
           accent="bg-success/12 text-success"
+          onClick={() => setSelectedEmploymentGroup("FTE")}
           stats={[
             {
               label: "Headcount",
@@ -520,6 +562,7 @@ export default function WorkforcePage() {
           )} of the filtered workforce on contract terms, weighted at ${model.assumptions.contractFteFactor} FTE.`}
           icon={BriefcaseBusiness}
           accent="bg-warning/16 text-warning"
+          onClick={() => setSelectedEmploymentGroup("Contract")}
           stats={[
             {
               label: "Headcount",
@@ -566,6 +609,53 @@ export default function WorkforcePage() {
                 </span>{" "}
                 available this week
               </span>
+            </>
+          }
+        />
+        <WorkforceGroupCard
+          title="Other workforce"
+          description={`${formatPercent(
+            employmentGroups.other.headcount / Math.max(1, model.employees.length),
+            0,
+          )} of the filtered workforce in Other categories (Ongoing/Internship). Kept separate from FTE and Contract totals.`}
+          icon={Users}
+          accent="bg-info/12 text-info"
+          onClick={() => setSelectedEmploymentGroup("Other")}
+          stats={[
+            {
+              label: "Headcount",
+              value: formatNumber(employmentGroups.other.headcount),
+              hint: "ongoing / internship",
+            },
+            {
+              label: "Deployed",
+              value: formatNumber(employmentGroups.other.deployed),
+              hint: `${employmentGroups.other.bench} on bench`,
+            },
+            {
+              label: "Avg allocation",
+              value: formatPercent(employmentGroups.other.averageAllocation, 0),
+              hint: `${formatNumber(employmentGroups.other.availableHours)}h available`,
+            },
+            {
+              label: "AHT efficiency",
+              value: formatPercent(employmentGroups.other.ahtEfficiency, 1),
+              hint:
+                employmentGroups.other.ahtEfficiency >= 1
+                  ? "faster than plan"
+                  : "slower than plan",
+            },
+          ]}
+          footer={
+            <>
+              <span>
+                <span className="font-semibold text-foreground">
+                  {employmentGroups.other.bench}
+                </span>{" "}
+                on bench
+              </span>
+              <span aria-hidden>·</span>
+              <span>Not included in FTE/Contract totals</span>
             </>
           }
         />
@@ -701,6 +791,84 @@ export default function WorkforcePage() {
           </div>
         ) : null}
       </Panel>
+
+      <Panel className="overflow-hidden">
+        <div className="px-4 pt-4 pb-3">
+          <SectionHeading
+            title="Pivot_Raw_data"
+            description="Source pivot sheet from the headcount workbook, shown for reference."
+          />
+        </div>
+        {pivotData ? (
+          <div className="overflow-x-auto border-t border-border/60">
+            <table className="w-full min-w-[720px] text-xs">
+              <thead>
+                <tr className="bg-muted/20">
+                  {(pivotData.headers || []).map((h, i) => (
+                    <th key={`${h}-${i}`} className="px-3 py-2 text-left text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">
+                      {h || `Column ${i + 1}`}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {(pivotData.rows || []).map((row, idx) => (
+                  <tr key={idx} className="border-t border-border/40">
+                    {(pivotData.headers || []).map((h, i) => (
+                      <td key={`${h}-${i}`} className="px-3 py-2 text-[10.5px] text-muted-foreground">
+                        {row?.[h] ?? "—"}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="border-t border-border/60 px-4 py-6 text-[11px] text-muted-foreground">
+            Pivot_Raw_data is unavailable in this environment.
+          </div>
+        )}
+      </Panel>
+
+      <Dialog open={!!selectedEmploymentGroup} onOpenChange={(o) => { if (!o) setSelectedEmploymentGroup(null); }}>
+        <DialogContent className="max-w-[96vw] sm:max-w-[96vw] w-[96vw] h-[90vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>
+              {selectedEmploymentGroup === "FTE" ? "Permanent Employees (FTE)" : selectedEmploymentGroup === "Contract" ? "Freelancers (Contract)" : selectedEmploymentGroup === "Other" ? "Other Workforce (Ongoing/Internship)" : "Employees"}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
+            <table className="w-full min-w-[900px] text-xs">
+              <thead>
+                <tr className="bg-muted/20">
+                  {["Name","EMP ID","Official ID","Role","Manager","LOB","Location","Status","Notice","Needs review"].map((h) => (
+                    <th key={h} className="px-3 py-2 text-left text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {model.employees
+                  .filter((e) => e.employmentType === selectedEmploymentGroup)
+                  .map((e) => (
+                    <tr key={e.id} className="cursor-pointer border-t border-border/40 hover:bg-muted/20" onClick={() => { setSelectedEmployee(e.id); setDrawerOpen(true); }}>
+                      <td className="px-3 py-2 font-medium text-foreground">{e.name}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.sourceEmployeeId ?? "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.officialEmail ?? e.email}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.employmentCategory ?? e.employmentType}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.managerName ?? "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.lob ?? "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.location ?? "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.sourceStatus ?? "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.noticeStatus ?? "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.needsReview ? "Yes" : "No"}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <EmployeeDrawer
         employeeId={selectedEmployee}

@@ -44,17 +44,20 @@ class Employee(Base, TimestampMixin):
         Index("ix_employees_manager_role", "manager_role"),
         Index("ix_employees_employment_status", "employment_status"),
         Index("ix_employees_deleted_at", "deleted_at"),
+        Index("ix_employees_official_email", "official_email"),
+        Index("ix_employees_source_employee_id", "source_employee_id"),
+        Index("ix_employees_employment_category", "employment_category"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
-    employee_code: Mapped[str] = mapped_column(String(16), unique=True, nullable=False)
-    full_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    employee_code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
-    designation_id: Mapped[int] = mapped_column(
-        SmallInteger, ForeignKey("designations.id", ondelete="RESTRICT"), nullable=False
+    designation_id: Mapped[int | None] = mapped_column(
+        SmallInteger, ForeignKey("designations.id", ondelete="RESTRICT"), nullable=True
     )
-    employment_type: Mapped[EmploymentType] = mapped_column(
-        pg_enum(EmploymentType, "employment_type"), nullable=False
+    employment_type: Mapped[EmploymentType | None] = mapped_column(
+        pg_enum(EmploymentType, "employment_type"), nullable=True
     )
     manager_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("employees.id", ondelete="SET NULL")
@@ -62,10 +65,10 @@ class Employee(Base, TimestampMixin):
     manager_role: Mapped[ManagerRole | None] = mapped_column(
         pg_enum(ManagerRole, "manager_role")
     )
-    location_id: Mapped[int] = mapped_column(
-        SmallInteger, ForeignKey("locations.id", ondelete="RESTRICT"), nullable=False
+    location_id: Mapped[int | None] = mapped_column(
+        SmallInteger, ForeignKey("locations.id", ondelete="RESTRICT"), nullable=True
     )
-    joined_on: Mapped[date] = mapped_column(nullable=False)
+    joined_on: Mapped[date | None] = mapped_column(nullable=True)
     weekly_capacity_hours: Mapped[Decimal] = mapped_column(
         Numeric(5, 2), nullable=False, default=Decimal("40")
     )
@@ -92,6 +95,31 @@ class Employee(Base, TimestampMixin):
     updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL")
     )
+
+    # Source/headcount fields (from Excel Raw_data_HC)
+    source_sno: Mapped[int | None] = mapped_column()
+    source_employee_id: Mapped[str | None] = mapped_column(String(64), index=False)
+    manager_name: Mapped[str | None] = mapped_column(String(255))
+    lob: Mapped[str | None] = mapped_column(String(120))
+    employment_category: Mapped[str | None] = mapped_column(String(64))  # Role: Permanent/Freelancer/Ongoing/Internship
+    official_email: Mapped[str | None] = mapped_column(String(255))
+    location_name: Mapped[str | None] = mapped_column(String(120))
+    normalized_location: Mapped[str | None] = mapped_column(String(120))
+    source_status: Mapped[str | None] = mapped_column(String(120))  # raw Status
+    notice_status: Mapped[str | None] = mapped_column(String(64))  # Notice/Not in Notice
+    first_lwd: Mapped[date | None] = mapped_column()
+    second_lwd: Mapped[date | None] = mapped_column()
+    third_lwd: Mapped[date | None] = mapped_column()
+    first_lwd_raw: Mapped[str | None] = mapped_column(String(120))
+    second_lwd_raw: Mapped[str | None] = mapped_column(String(120))
+    third_lwd_raw: Mapped[str | None] = mapped_column(String(120))
+    ops_sheet_status: Mapped[str | None] = mapped_column(String(64))
+    comments: Mapped[str | None] = mapped_column(Text)
+    ops_comments: Mapped[str | None] = mapped_column(Text)
+    source_row_number: Mapped[int | None] = mapped_column()
+    import_batch_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    review_reason: Mapped[str | None] = mapped_column(Text)
 
     designation: Mapped["Designation"] = relationship("Designation", lazy="joined")
     location: Mapped["Location"] = relationship("Location", lazy="joined")
@@ -152,6 +180,10 @@ class ProjectAssignment(Base, TimestampMixin):
     employment_type: Mapped[EmploymentType] = mapped_column(
         pg_enum(EmploymentType, "employment_type"), nullable=False
     )
+    allocation_status: Mapped[str] = mapped_column(String(30), nullable=False, default="active")
+    source: Mapped[str] = mapped_column(String(30), nullable=False, default="manual")
+    manager_name_raw: Mapped[str | None] = mapped_column(String(255))
+    designation_raw: Mapped[str | None] = mapped_column(String(120))
     is_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     notes: Mapped[str | None] = mapped_column(Text)
     deleted_at: Mapped[datetime | None] = mapped_column()

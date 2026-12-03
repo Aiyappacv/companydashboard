@@ -174,5 +174,5 @@ export const mockDashboardService: DashboardService = {
 };
 
 export const PROJECT_MANAGERS = snapshot.managers;
-export const DESIGNATIONS: Designation[] = [...new Set(snapshot.employees.map((employee) => employee.designation))];
+export const DESIGNATIONS: Designation[] = [...new Set(snapshot.employees.map((employee) => employee.designation as Designation))];
 export const DEMO_SNAPSHOT = snapshot;

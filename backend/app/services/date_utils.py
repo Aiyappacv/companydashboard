@@ -11,10 +11,13 @@ MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 WEEKDAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
 
-def parse_date(iso: str | date) -> date:
+def parse_date(iso: str | date | None) -> date:
     if isinstance(iso, date) and not isinstance(iso, datetime):
         return iso
-    return datetime.fromisoformat(str(iso)[:10]).date()
+    s = str(iso or "").strip()
+    if not s:
+        raise ValueError("Empty date")
+    return datetime.fromisoformat(s[:10]).date()
 
 
 def to_iso_date(d: date) -> str:
@@ -38,17 +41,23 @@ def add_months(iso: str | date, months: int) -> str:
     return to_iso_date(date(year, month, day))
 
 
-def diff_days(from_iso: str | date, to_iso: str | date) -> int:
-    return (parse_date(to_iso) - parse_date(from_iso)).days
+def diff_days(from_iso: str | date | None, to_iso: str | date | None) -> int:
+    try:
+        return (parse_date(to_iso) - parse_date(from_iso)).days
+    except Exception:
+        return 0
 
 
 def clamp(value: float, min_v: float, max_v: float) -> float:
     return min(max_v, max(min_v, value))
 
 
-def working_days_between(from_iso: str | date, to_iso: str | date) -> int:
-    start = parse_date(from_iso)
-    end = parse_date(to_iso)
+def working_days_between(from_iso: str | date | None, to_iso: str | date | None) -> int:
+    try:
+        start = parse_date(from_iso)
+        end = parse_date(to_iso)
+    except Exception:
+        return 0
     if end <= start:
         return 0
     days = 0

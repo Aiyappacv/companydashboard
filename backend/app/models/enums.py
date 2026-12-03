@@ -36,6 +36,7 @@ class PermissionEffect(str, enum.Enum):
 class EmploymentType(str, enum.Enum):
     FTE = "FTE"
     CONTRACT = "CONTRACT"
+    OTHER = "OTHER"
 
 
 class EmployeeLifecycle(str, enum.Enum):
@@ -172,6 +173,7 @@ class ImportEntityType(str, enum.Enum):
     ASSIGNMENTS = "assignments"
     MOVEMENTS = "movements"
     PRODUCTION_UPDATES = "production_updates"
+    PROJECT_WORKBOOK = "project_workbook"
 
 
 class ImportStatus(str, enum.Enum):

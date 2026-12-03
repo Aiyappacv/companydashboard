@@ -15,6 +15,8 @@ from app.models import AuditLog, Employee, ImportBatch, ImportRow, ImportRowErro
 from app.models.enums import AuditAction, ImportEntityType, ImportRowStatus, ImportStatus, EmploymentType, WorkType, Priority, ProjectLifecycle
 from app.models.workforce import EmployeeSkill
 from app.models.reference import Skill
+from app.services.headcount_import import read_headcount_workbook, validate_headcount, commit_headcount_import
+from app.services.project_workbook_import import build_project_preview, commit_project_workbook
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 
@@ -196,3 +198,307 @@ def commit_import(batch_id: str, request: Request, db: Session = Depends(get_db)
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Import commit failed: {exc}")
     return {"data": {"batchId": str(batch.id), "inserted": inserted, "updated": updated, "status": batch.status.value}}
+
+
+# --- Headcount-specific import (Excel Raw_data_HC) ---
+
+def _headcount_reconciliation(validation: dict) -> dict:
+    s = validation["summary"]
+    return {
+        "totalRows": s["totalRows"],
+        "validRows": s["validRows"],
+        "errorRows": s["errorRows"],
+        "reviewRows": s["reviewRows"],
+        "missingEmpIdRows": s["missingEmpIdRows"],
+        "duplicateEmpIdRows": s["duplicateEmpIdRows"],
+        "duplicateOfficialIdRows": s["duplicateOfficialIdRows"],
+        "uniqueOfficialIds": s["uniqueOfficialIds"],
+        "uniqueEmpIds": s["uniqueEmpIds"],
+    }
+
+
+@router.post("/employees/preview")
+async def preview_headcount_import(
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("imports.write")),
+):
+    content = await file.read()
+    wb = read_headcount_workbook(content)
+    headers = wb["headers"]
+    expected = wb["expected"]
+    missing_headers = [h for h in expected if h not in headers]
+    extra_headers = [h for h in headers if h and h not in expected]
+    validation = validate_headcount(wb["rows"])
+
+    batch = ImportBatch(
+        id=uuid.uuid4(),
+        entity_type=ImportEntityType.EMPLOYEES,
+        original_file_name=file.filename or "headcount.xlsx",
+        sheet_name=wb["sheet"],
+        header_row=1,
+        column_mapping={},
+        status=ImportStatus.VALIDATED,
+        total_rows=validation["summary"]["totalRows"],
+        valid_rows=validation["summary"]["validRows"],
+        error_rows=validation["summary"]["errorRows"],
+        duplicate_rows=validation["summary"]["reviewRows"],
+        uploaded_by_user_id=current.id,
+        created_at=utcnow(),
+        validated_at=utcnow(),
+        summary={"reconciliation": _headcount_reconciliation(validation)},
+    )
+    db.add(batch)
+    db.flush()
+
+    for r in validation["rows"]:
+        status = ImportRowStatus.VALID
+        if r["status"] == "error":
+            status = ImportRowStatus.ERROR
+        elif r["status"] == "review":
+            status = ImportRowStatus.DUPLICATE  # reuse for review/needs-review visibility
+        row = ImportRow(
+            batch_id=batch.id,
+            row_number=r["rowNumber"],
+            raw_data=r["raw"],
+            normalized_data={**r["normalized"], "_previewStatus": r["status"]},
+            status=status,
+            created_at=utcnow(),
+        )
+        db.add(row)
+        db.flush()
+        for e in r.get("errors", []) + r.get("warnings", []):
+            db.add(ImportRowError(
+                batch_id=batch.id,
+                import_row_id=row.id,
+                column_name=e.get("column"),
+                error_code=e.get("code"),
+                message=e.get("message"),
+                severity=e.get("severity", "error"),
+                created_at=utcnow(),
+            ))
+
+    db.add(AuditLog(
+        actor_user_id=current.id,
+        actor_email=current.email,
+        action=AuditAction.IMPORT,
+        entity_type="employee_headcount_preview",
+        entity_id=str(batch.id),
+        new_values={"fileName": file.filename, "summary": validation["summary"]},
+        created_at=utcnow(),
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    ))
+    db.commit()
+
+    return {"data": {
+        "batchId": str(batch.id),
+        "fileName": file.filename,
+        "sheet": wb["sheet"],
+        "headers": headers,
+        "expectedHeaders": expected,
+        "missingHeaders": missing_headers,
+        "extraHeaders": extra_headers,
+        "summary": validation["summary"],
+        "reconciliation": _headcount_reconciliation(validation),
+        "rows": validation["rows"],
+        "errors": validation["errors"],
+        "pivot": wb.get("pivot"),
+    }}
+
+
+@router.post("/employees/commit")
+async def commit_headcount_import_endpoint(
+    request: Request,
+    batchId: str = Form(None),
+    file: UploadFile | None = File(None),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("imports.write")),
+):
+    if batchId:
+        batch = db.get(ImportBatch, uuid.UUID(batchId))
+        if not batch:
+            raise HTTPException(status_code=404, detail="Batch not found")
+        if batch.entity_type != ImportEntityType.EMPLOYEES:
+            raise HTTPException(status_code=400, detail="Batch is not an employee headcount import")
+        if batch.status == ImportStatus.COMMITTED:
+            raise HTTPException(status_code=409, detail="Batch already committed")
+        rows = db.execute(select(ImportRow).where(ImportRow.batch_id == batch.id).order_by(ImportRow.row_number)).scalars().all()
+        validation_rows = []
+        for r in rows:
+            n = dict(r.normalized_data or {})
+            preview_status = n.pop("_previewStatus", "valid" if r.status == ImportRowStatus.VALID else ("error" if r.status == ImportRowStatus.ERROR else "review"))
+            validation_rows.append({
+                "rowNumber": r.row_number,
+                "status": preview_status,
+                "raw": r.raw_data or {},
+                "normalized": n,
+                "errors": [],
+                "warnings": [],
+            })
+        # recompute summary for report
+        summary = {
+            "totalRows": len(validation_rows),
+            "validRows": sum(1 for r in validation_rows if r["status"] == "valid"),
+            "errorRows": sum(1 for r in validation_rows if r["status"] == "error"),
+            "reviewRows": sum(1 for r in validation_rows if r["status"] == "review"),
+            "missingEmpIdRows": sum(1 for r in validation_rows if any("Missing EMP ID" in (r["normalized"].get("review_reason") or "") for _ in [0])),
+            "duplicateEmpIdRows": sum(1 for r in validation_rows if "Duplicate EMP ID" in (r["normalized"].get("review_reason") or "") or "Placeholder EMP ID" in (r["normalized"].get("review_reason") or "")),
+            "duplicateOfficialIdRows": sum(1 for r in validation_rows if "Duplicate Official ID" in (r["normalized"].get("review_reason") or "")),
+            "uniqueOfficialIds": len({(r["normalized"].get("official_email") or "").lower() for r in validation_rows if r["normalized"].get("official_email")}),
+            "uniqueEmpIds": len({r["normalized"].get("source_employee_id") for r in validation_rows if r["normalized"].get("source_employee_id") not in (None, "", "-")}),
+        }
+        result = commit_headcount_import(db, validation_rows, batch, actor_user_id=current.id, actor_email=current.email, request=request)
+        return {"data": {**result, "summary": summary, "reconciliation": {
+            "totalRows": summary["totalRows"],
+            "inserted": result["inserted"],
+            "updated": result["updated"],
+            "skipped": result["skipped"],
+            "conflicts": result["conflicts"],
+            "missingEmpIdRows": summary["missingEmpIdRows"],
+            "duplicateEmpIdRows": summary["duplicateEmpIdRows"],
+            "duplicateOfficialIdRows": summary["duplicateOfficialIdRows"],
+        }}}
+
+    if file is None:
+        raise HTTPException(status_code=400, detail="Provide batchId or file")
+    content = await file.read()
+    wb = read_headcount_workbook(content)
+    validation = validate_headcount(wb["rows"])
+    batch = ImportBatch(
+        id=uuid.uuid4(), entity_type=ImportEntityType.EMPLOYEES, original_file_name=file.filename or "headcount.xlsx",
+        sheet_name=wb["sheet"], header_row=1, column_mapping={}, status=ImportStatus.VALIDATED,
+        total_rows=validation["summary"]["totalRows"], valid_rows=validation["summary"]["validRows"],
+        error_rows=validation["summary"]["errorRows"], duplicate_rows=validation["summary"]["reviewRows"],
+        uploaded_by_user_id=current.id, created_at=utcnow(), validated_at=utcnow(),
+    )
+    db.add(batch)
+    db.flush()
+    result = commit_headcount_import(db, validation["rows"], batch, actor_user_id=current.id, actor_email=current.email, request=request)
+    return {"data": {**result, "summary": validation["summary"], "reconciliation": {
+        "totalRows": validation["summary"]["totalRows"],
+        "inserted": result["inserted"],
+        "updated": result["updated"],
+        "skipped": result["skipped"],
+        "conflicts": result["conflicts"],
+        "missingEmpIdRows": validation["summary"]["missingEmpIdRows"],
+        "duplicateEmpIdRows": validation["summary"]["duplicateEmpIdRows"],
+        "duplicateOfficialIdRows": validation["summary"]["duplicateOfficialIdRows"],
+    }}}
+
+
+@router.get("/employees/history")
+def headcount_import_history(db: Session = Depends(get_db), _user=Depends(require_permissions("imports.read"))):
+    rows = db.execute(select(ImportBatch).where(ImportBatch.entity_type == ImportEntityType.EMPLOYEES).order_by(ImportBatch.created_at.desc()).limit(50)).scalars().all()
+    return {"data": [{
+        "id": str(b.id), "fileName": b.original_file_name, "status": b.status.value, "totalRows": b.total_rows,
+        "validRows": b.valid_rows, "errorRows": b.error_rows, "duplicateRows": b.duplicate_rows,
+        "insertedRows": b.inserted_rows, "updatedRows": b.updated_rows, "createdAt": b.created_at.isoformat() if b.created_at else None,
+        "committedAt": b.committed_at.isoformat() if b.committed_at else None, "summary": b.summary,
+    } for b in rows]}
+
+
+@router.get("/employees/pivot")
+def headcount_pivot(_user=Depends(require_permissions("projects.read"))):
+    from pathlib import Path
+    candidates = [
+        Path(__file__).resolve().parents[4] / "Overall_HC_Details_Dec'26.xlsx",
+        Path.cwd() / "Overall_HC_Details_Dec'26.xlsx",
+        Path.cwd().parent / "Overall_HC_Details_Dec'26.xlsx",
+    ]
+    path = next((p for p in candidates if p.exists()), None)
+    if not path:
+        raise HTTPException(status_code=404, detail="Pivot workbook not found")
+    wb = read_headcount_workbook(path.read_bytes())
+    return {"data": wb.get("pivot")}
+
+
+# --- Project workbook import (Project Dashboard_V1.1.xlsx) ---
+
+@router.post("/projects/preview")
+async def preview_project_workbook_import(
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("imports.write")),
+):
+    content = await file.read()
+    preview = build_project_preview(db, content, file.filename or "Project Dashboard_V1.1.xlsx")
+    batch = ImportBatch(
+        id=uuid.uuid4(),
+        entity_type=ImportEntityType.PROJECT_WORKBOOK,
+        original_file_name=file.filename or "Project Dashboard_V1.1.xlsx",
+        sheet_name="ALL",
+        header_row=1,
+        column_mapping={},
+        status=ImportStatus.VALIDATED,
+        total_rows=preview["summary"]["totalRows"],
+        valid_rows=preview["summary"].get("matchedRows", 0),
+        error_rows=preview["summary"].get("totalIssues", 0),
+        duplicate_rows=preview["summary"].get("reviewRows", 0),
+        uploaded_by_user_id=current.id,
+        created_at=utcnow(),
+        validated_at=utcnow(),
+        summary={"preview": preview["summary"], "sheetSummaries": preview["sheetSummaries"]},
+    )
+    db.add(batch)
+    db.add(AuditLog(
+        actor_user_id=current.id,
+        actor_email=current.email,
+        action=AuditAction.IMPORT,
+        entity_type="project_workbook_preview",
+        entity_id=str(batch.id),
+        new_values={"fileName": file.filename, "summary": preview["summary"]},
+        created_at=utcnow(),
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    ))
+    db.commit()
+    return {"data": {"batchId": str(batch.id), **preview}}
+
+
+@router.post("/projects/commit")
+async def commit_project_workbook_import(
+    request: Request,
+    file: UploadFile = File(...),
+    batchId: str | None = Form(None),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("imports.write")),
+):
+    # Commit requires explicit user action. batchId accepted for traceability; file is source of truth.
+    content = await file.read()
+    result = commit_project_workbook(
+        db, content, file.filename or "Project Dashboard_V1.1.xlsx",
+        actor_user_id=current.id, actor_email=current.email, request=request,
+    )
+    if batchId:
+        result["previewBatchId"] = batchId
+    return {"data": result}
+
+
+@router.get("/projects/history")
+def project_workbook_import_history(
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("imports.read")),
+):
+    rows = db.execute(
+        select(ImportBatch)
+        .where(ImportBatch.entity_type == ImportEntityType.PROJECT_WORKBOOK)
+        .order_by(ImportBatch.created_at.desc())
+        .limit(50)
+    ).scalars().all()
+    return {"data": [{
+        "id": str(b.id),
+        "fileName": b.original_file_name,
+        "status": b.status.value,
+        "totalRows": b.total_rows,
+        "validRows": b.valid_rows,
+        "errorRows": b.error_rows,
+        "duplicateRows": b.duplicate_rows,
+        "insertedRows": b.inserted_rows,
+        "updatedRows": b.updated_rows,
+        "createdAt": b.created_at.isoformat() if b.created_at else None,
+        "committedAt": b.committed_at.isoformat() if b.committed_at else None,
+        "summary": b.summary,
+    } for b in rows]}

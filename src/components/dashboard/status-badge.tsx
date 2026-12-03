@@ -146,13 +146,10 @@ export function EmploymentBadge({
   type: EmploymentType;
   className?: string;
 }) {
+  const tone = type === "FTE" ? "primary" : type === "Contract" ? "neutral" : "warning";
+  const icon = type === "FTE" ? BadgeCheck : CircleDot;
   return (
-    <BadgeShell
-      tone={type === "FTE" ? "primary" : "neutral"}
-      icon={type === "FTE" ? BadgeCheck : CircleDot}
-      className={className}
-      label={`Employment type: ${type}`}
-    >
+    <BadgeShell tone={tone} icon={icon} className={className} label={`Employment type: ${type}`}>
       {type}
     </BadgeShell>
   );

@@ -23,31 +23,27 @@ export function PortfolioTimeline({
     if (rows.length === 0) {
       return { start: asOf, end: asOf, total: 1 };
     }
-    const starts = rows.map((row) => row.project.startDate).sort();
+    const starts = rows.map((row) => row.project.startDate).filter((d) => d && !Number.isNaN(new Date(d).getTime())).sort();
     const ends = rows
-      .flatMap((row) => [
-        row.project.endDate,
-        row.project.eta,
-        row.metric.projectedCompletion,
-      ])
+      .flatMap((row) => [row.project.endDate, row.project.eta, row.metric.projectedCompletion])
+      .filter((d): d is string => Boolean(d) && !Number.isNaN(new Date(d as string).getTime()))
       .sort();
-    const start = starts[0];
-    const end = ends[ends.length - 1];
-    return { start, end, total: Math.max(1, diffDays(start, end)) };
+    const start = starts[0] || asOf;
+    const end = ends[ends.length - 1] || start || asOf;
+    const total = Math.max(1, diffDays(start, end) || 1);
+    return { start, end, total };
   }, [rows, asOf]);
 
   const ticks = React.useMemo(() => {
     const count = 5;
+    const startMs = new Date(`${bounds.start}T00:00:00Z`).getTime();
+    const safeStartMs = Number.isFinite(startMs) ? startMs : Date.now();
     return Array.from({ length: count }, (_, index) => {
       const offset = Math.round((bounds.total / (count - 1)) * index);
-      const date = formatMonth(
-        new Date(
-          new Date(`${bounds.start}T00:00:00Z`).getTime() + offset * 86_400_000,
-        )
-          .toISOString()
-          .slice(0, 10),
-      );
-      return { label: date, left: (index / (count - 1)) * 100 };
+      const d = new Date(safeStartMs + offset * 86_400_000);
+      const iso = Number.isNaN(d.getTime()) ? bounds.start : d.toISOString().slice(0, 10);
+      const label = iso ? formatMonth(iso) : "—";
+      return { label, left: (index / (count - 1)) * 100 };
     });
   }, [bounds]);
 

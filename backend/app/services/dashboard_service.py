@@ -13,6 +13,7 @@ from app.models import (
     CapacityAssumption,
     Employee,
     EmployeeMovement,
+    EmployeeSkill,
     NotificationSetting,
     NotificationSettingCategory,
     Project,
@@ -40,8 +41,8 @@ WORK_TYPE_TO_UI = {
     "data": "Data",
     "blended": "Blended",
 }
-EMPLOYMENT_TO_UI = {"FTE": "FTE", "CONTRACT": "Contract"}
-EMPLOYMENT_FROM_UI = {"FTE": "FTE", "Contract": "CONTRACT"}
+EMPLOYMENT_TO_UI = {"FTE": "FTE", "CONTRACT": "Contract", "OTHER": "Other"}
+EMPLOYMENT_FROM_UI = {"FTE": "FTE", "Contract": "CONTRACT", "Other": "OTHER"}
 STATUS_FROM_LIFECYCLE = {
     "ACTIVE": "Allocated",  # overridden by assignment
 }
@@ -70,17 +71,18 @@ def serialize_project(p: Project) -> dict:
         "id": p.legacy_id,
         "code": p.project_code,
         "name": p.name,
-        "client": p.client.name if p.client else "",
+        "client": p.client.name if p.client else (p.client_name_raw or ""),
+        "clientName": p.client.name if p.client else (p.client_name_raw or ""),
         "businessUnit": p.business_unit.name if p.business_unit else "",
-        "workType": WORK_TYPE_TO_UI.get(p.work_type.value, p.work_type.value),
-        "priority": p.priority.value,
+        "workType": WORK_TYPE_TO_UI.get(p.work_type.value, p.work_type.value) if p.work_type else (p.work_type_raw or ""),
+        "priority": p.priority.value if p.priority else "medium",
         "managerId": p.manager.employee_code if p.manager else "",
         "assistantManagerId": p.assistant_manager.employee_code if p.assistant_manager else "",
         "operationsManagerId": p.operations_manager.employee_code if p.operations_manager else "",
         "seniorManagerId": p.senior_manager.employee_code if p.senior_manager else "",
-        "startDate": _d(p.start_date),
-        "endDate": _d(p.end_date),
-        "eta": _d(p.eta_date),
+        "startDate": _d(p.start_date) or "",
+        "endDate": _d(p.end_date) or "",
+        "eta": _d(p.eta_date) or "",
         "phases": [
             {
                 "id": ph.legacy_id or str(ph.id),
@@ -93,8 +95,8 @@ def serialize_project(p: Project) -> dict:
         ],
         "projectAHT": _f(p.project_aht_seconds),
         "actualAHT": _f(p.actual_aht_seconds),
-        "plannedProduction": int(p.planned_production_units),
-        "actualProduction": int(p.actual_production_units),
+        "plannedProduction": int(p.planned_production_units) if p.planned_production_units is not None else 0,
+        "actualProduction": int(p.actual_production_units) if p.actual_production_units is not None else 0,
         "lastUpdated": _dt(p.last_updated_at),
         "milestones": [
             {
@@ -107,6 +109,66 @@ def serialize_project(p: Project) -> dict:
             for m in sorted([x for x in p.milestones if x.deleted_at is None], key=lambda x: x.sequence)
         ],
         "tint": p.tint_hex or "#c8e7d3",
+        # Workbook/source-preserved fields
+        "sourceWorkbook": p.source_workbook,
+        "sourceWorksheet": p.source_worksheet,
+        "sourceRowNumber": p.source_row_number,
+        "clientNameRaw": p.client_name_raw,
+        "entityRaw": p.entity_raw,
+        "projectTypeRaw": p.project_type_raw,
+        "projectSubTypeRaw": p.project_sub_type_raw,
+        "assetTypeRaw": p.asset_type_raw,
+        "languageCountRaw": p.language_count_raw,
+        "inhouseVendorRaw": p.inhouse_vendor_raw,
+        "clientLeadRaw": p.client_lead_raw,
+        "hdManagerRaw": p.hd_manager_raw,
+        "projectCurrentStageRaw": p.project_current_stage_raw,
+        "projectStatusRaw": p.project_status_raw,
+        "ragRaw": p.rag_raw,
+        "workTypeRaw": p.work_type_raw,
+        "slaRaw": p.sla_raw,
+        "rfiDateRaw": p.rfi_date_raw,
+        "rfiDate": _d(p.rfi_date),
+        "rfiClosureDateRaw": p.rfi_closure_date_raw,
+        "rfiClosureDate": _d(p.rfi_closure_date),
+        "pilotStartDateRaw": p.pilot_start_date_raw,
+        "pilotStartDate": _d(p.pilot_start_date),
+        "pilotEtaDateRaw": p.pilot_eta_date_raw,
+        "pilotEtaDate": _d(p.pilot_eta_date),
+        "pilotActualClosureDateRaw": p.pilot_actual_closure_date_raw,
+        "pilotActualClosureDate": _d(p.pilot_actual_closure_date),
+        "productionStartDateRaw": p.production_start_date_raw,
+        "productionStartDate": _d(p.production_start_date),
+        "productionEtaDateRaw": p.production_eta_date_raw,
+        "productionEtaDate": _d(p.production_eta_date),
+        "projectActualClosureDateRaw": p.project_actual_closure_date_raw,
+        "projectActualClosureDate": _d(p.project_actual_closure_date),
+        "currentHeadcountReportedRaw": p.current_headcount_reported_raw,
+        "currentHeadcountReported": p.current_headcount_reported,
+        "totalProjectVolumeRaw": p.total_project_volume_raw,
+        "closedVolumeRaw": p.closed_volume_raw,
+        "clientBacklogRaw": p.client_backlog_raw,
+        "plannedVolumeRaw": p.planned_volume_raw,
+        "ingestedVolumeRaw": p.ingested_volume_raw,
+        "plannedVolumeMinutesRaw": p.planned_volume_minutes_raw,
+        "ingestedVolumeMinutesRaw": p.ingested_volume_minutes_raw,
+        "headcountRequiredRaw": p.headcount_required_raw,
+        "headcountAllocatedRaw": p.headcount_allocated_raw,
+        "averageAhtMinutesRaw": p.average_aht_minutes_raw,
+        "ratePerTaskRaw": p.rate_per_task_raw,
+        "billingRaw": p.billing_raw,
+        "pilotDurationDaysRaw": p.pilot_duration_days_raw,
+        "projectDurationDaysRaw": p.project_duration_days_raw,
+        "projectCommentsRaw": p.project_comments_raw,
+        "hdPocEmailRaw": p.hd_poc_email_raw,
+        "vendorPocEmailRaw": p.vendor_poc_email_raw,
+        "clientPocEmailRaw": p.client_poc_email_raw,
+        "isDraftPipeline": bool(p.is_draft_pipeline),
+        "lifecycleClassificationRaw": p.lifecycle_classification_raw,
+        "lifecycleClassification": p.lifecycle_classification,
+        "needsReview": bool(p.needs_review),
+        "reviewReason": p.review_reason,
+        "rawSource": p.raw_source,
     }
 
 
@@ -131,15 +193,37 @@ def serialize_employee(
     if last_movement:
         if last_movement.previous_project and last_movement.previous_project.legacy_id:
             prev_project_legacy = last_movement.previous_project.legacy_id
+    emp_type = EMPLOYMENT_TO_UI.get(e.employment_type.value, e.employment_type.value) if e.employment_type else (e.employment_category or "Other")
+    # normalize employment category to FTE/Contract/Other
+    cat = (e.employment_category or "").strip().lower()
+    if cat == "permanent":
+        emp_type = "FTE"
+    elif cat == "freelancer":
+        emp_type = "Contract"
+    elif cat in ("ongoing", "internship"):
+        emp_type = "Other"
+    ops_sheet = (e.ops_sheet_status or "").strip()
+    notice_raw = (e.notice_status or "").strip()
+    notice_flag = None
+    if notice_raw.lower() == "notice":
+        notice_flag = "Notice"
+    elif notice_raw.lower() == "not in notice":
+        notice_flag = "Not in Notice"
+    elif notice_raw.lower() == "permanent":
+        notice_flag = "Permanent"  # preserve original classification
+    elif notice_raw:
+        notice_flag = notice_raw
+
     return {
         "id": e.employee_code,
         "name": e.full_name,
         "email": e.email,
         "designation": e.designation.name if e.designation else "",
-        "employmentType": EMPLOYMENT_TO_UI.get(e.employment_type.value, e.employment_type.value),
+        "employmentType": emp_type,
+        "employmentCategory": e.employment_category or "",
         "currentProjectId": current_project_legacy,
         "previousProjectId": prev_project_legacy,
-        "managerId": manager_code or e.manager.employee_code if e.manager else "FKL-008",
+        "managerId": manager_code or (e.manager.employee_code if e.manager else ""),
         "allocationPercent": allocation,
         "weeklyCapacityHours": _f(e.weekly_capacity_hours),
         "availableCapacityHours": round(available, 2),
@@ -149,9 +233,31 @@ def serialize_employee(
         "status": status,
         "joinedOn": _d(e.joined_on),
         "lastMovementOn": _d(last_movement.effective_date) if last_movement else None,
-        "location": e.location.name if e.location else "",
+        "location": e.location_name or (e.location.name if e.location else ""),
         "skills": [s.skill.name for s in e.skills if s.skill],
         **({"managerRole": e.manager_role.value} if e.manager_role else {}),
+        "sourceSno": e.source_sno,
+        "sourceEmployeeId": e.source_employee_id,
+        "managerName": e.manager_name,
+        "lob": e.lob,
+        "officialEmail": e.official_email or e.email,
+        "sourceStatus": e.source_status,
+        "noticeStatus": e.notice_status,
+        "noticeFlag": notice_flag,
+        "operationalStatus": "Active" if ops_sheet.lower() == "active" else (ops_sheet or None),
+        "firstLwd": _d(e.first_lwd),
+        "secondLwd": _d(e.second_lwd),
+        "thirdLwd": _d(e.third_lwd),
+        "firstLwdRaw": e.first_lwd_raw,
+        "secondLwdRaw": e.second_lwd_raw,
+        "thirdLwdRaw": e.third_lwd_raw,
+        "opsSheetStatus": e.ops_sheet_status,
+        "comments": e.comments,
+        "opsComments": e.ops_comments,
+        "needsReview": bool(e.needs_review),
+        "reviewReason": e.review_reason,
+        "normalizedLocation": e.normalized_location or e.location_name or (e.location.name if e.location else ""),
+        "sourceRowNumber": e.source_row_number,
     }
 
 
@@ -262,8 +368,9 @@ def get_assumptions(db: Session) -> dict:
 def _load_active_assignments(db: Session) -> dict[str, ProjectAssignment]:
     rows = db.execute(
         select(ProjectAssignment)
+        .join(Employee, ProjectAssignment.employee_id == Employee.id)
         .options(joinedload(ProjectAssignment.project), joinedload(ProjectAssignment.employee), joinedload(ProjectAssignment.role_designation))
-        .where(ProjectAssignment.deleted_at.is_(None), ProjectAssignment.end_date.is_(None))
+        .where(ProjectAssignment.deleted_at.is_(None), ProjectAssignment.end_date.is_(None), Employee.deleted_at.is_(None))
     ).scalars().all()
     # primary first
     by_emp: dict[str, ProjectAssignment] = {}
@@ -278,12 +385,14 @@ def _load_active_assignments(db: Session) -> dict[str, ProjectAssignment]:
 def _load_latest_movements(db: Session) -> dict[str, EmployeeMovement]:
     rows = db.execute(
         select(EmployeeMovement)
+        .join(Employee, EmployeeMovement.employee_id == Employee.id)
         .options(
             joinedload(EmployeeMovement.previous_project),
             joinedload(EmployeeMovement.new_project),
             joinedload(EmployeeMovement.employee),
             joinedload(EmployeeMovement.approver),
         )
+        .where(Employee.deleted_at.is_(None))
         .order_by(EmployeeMovement.employee_id, EmployeeMovement.effective_date.desc(), EmployeeMovement.created_at.desc())
     ).scalars().all()
     out: dict[str, EmployeeMovement] = {}
@@ -414,6 +523,7 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
 
     movement_rows = db.execute(
         select(EmployeeMovement)
+        .join(Employee, EmployeeMovement.employee_id == Employee.id)
         .options(
             joinedload(EmployeeMovement.employee),
             joinedload(EmployeeMovement.previous_project),
@@ -422,6 +532,7 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
             joinedload(EmployeeMovement.new_designation),
             joinedload(EmployeeMovement.approver),
         )
+        .where(Employee.deleted_at.is_(None))
         .order_by(EmployeeMovement.effective_date.desc())
     ).scalars().all()
     all_movements = [serialize_movement(m) for m in movement_rows]
@@ -432,8 +543,9 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
 
     assignment_rows = db.execute(
         select(ProjectAssignment)
+        .join(Employee, ProjectAssignment.employee_id == Employee.id)
         .options(joinedload(ProjectAssignment.employee), joinedload(ProjectAssignment.project), joinedload(ProjectAssignment.role_designation))
-        .where(ProjectAssignment.deleted_at.is_(None))
+        .where(ProjectAssignment.deleted_at.is_(None), Employee.deleted_at.is_(None))
     ).scalars().all()
     all_assignments = [serialize_assignment(a) for a in assignment_rows]
     assignments = [a for a in all_assignments if a["projectId"] in project_ids]

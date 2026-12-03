@@ -35,6 +35,58 @@ import { computeCapacityPlan, computeProjectMetrics } from "@/lib/calculations";
 import { formatAHT, formatHours, formatPercent, formatSigned } from "@/lib/utils/format";
 import { formatDate, formatDateTime } from "@/lib/utils/date";
 import { cn } from "@/lib/utils";
+import { apiFetch } from "@/lib/api/client";
+
+type WorkbookData = {
+  reports: Array<Record<string, unknown>>;
+  contacts: Array<Record<string, unknown>>;
+  quality: Array<Record<string, unknown>>;
+  allocations: Array<Record<string, unknown>>;
+};
+
+function Block({ title, children }: { title: string; children: React.ReactNode }) {
+  return <section className="mt-4"><h3 className="mb-2 font-heading text-[12px] font-semibold">{title}</h3>{children}</section>;
+}
+
+function Empty({ text }: { text: string }) {
+  return <p className="rounded-lg border border-dashed border-border/70 px-3 py-2 text-[10px] text-muted-foreground">{text}</p>;
+}
+
+function WorkbookSection({ projectId }: { projectId: string }) {
+  const [data, setData] = React.useState<WorkbookData | null>(null);
+  React.useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const [reports, contacts, quality, allocations] = await Promise.all([
+          apiFetch<{ data?: Array<Record<string, unknown>> }>(`/projects/${encodeURIComponent(projectId)}/reports`).catch(() => ({ data: [] })),
+          apiFetch<{ data?: Array<Record<string, unknown>> }>(`/projects/${encodeURIComponent(projectId)}/contacts`).catch(() => ({ data: [] })),
+          apiFetch<{ data?: Array<Record<string, unknown>> }>(`/projects/${encodeURIComponent(projectId)}/quality-charter`).catch(() => ({ data: [] })),
+          apiFetch<{ data?: Array<Record<string, unknown>> }>(`/projects/${encodeURIComponent(projectId)}/allocations`).catch(() => ({ data: [] })),
+        ]);
+        if (alive) setData({ reports: reports.data || [], contacts: contacts.data || [], quality: quality.data || [], allocations: allocations.data || [] });
+      } catch { if (alive) setData({ reports: [], contacts: [], quality: [], allocations: [] }); }
+    })();
+    return () => { alive = false; };
+  }, [projectId]);
+  if (!data) return <p className="text-[10px] text-muted-foreground">Loading workbook details…</p>;
+  return (
+    <>
+      <Block title="Daily updates / RAG history">
+        {data.reports.length === 0 ? <Empty text="No daily report records imported." /> : <div className="space-y-1 max-h-48 overflow-auto">{data.reports.slice(0,20).map((r) => { const rec = r as Record<string, string | number | boolean | null | undefined>; return <div key={String(rec.id)} className="rounded-lg border border-border/50 bg-card/45 px-2 py-1.5 text-[10px]"><div className="flex justify-between gap-2"><span className="font-medium">{String(rec.reportDate || rec.reportDateRaw || "—")}</span><span className="text-muted-foreground">{String(rec.ragRaw || "")}</span></div><div className="text-muted-foreground">{String(rec.statusCommentRaw || rec.statusRaw || "—")}</div>{rec.escalationStatusRaw ? <div className="text-[9px] text-amber-700">Escalation: {String(rec.escalationStatusRaw)} ({String(rec.clientEscalationCountRaw || "—")})</div> : null}</div>; })}</div>}
+      </Block>
+      <Block title="Quality Charter">
+        {data.quality.length === 0 ? <Empty text="No quality charter items imported." /> : <div className="space-y-1 max-h-48 overflow-auto">{data.quality.slice(0,30).map((q) => { const rec = q as Record<string, string | number | boolean | null | undefined>; return <div key={String(rec.id)} className={cn("rounded-lg border border-border/50 px-2 py-1.5 text-[10px]", rec.isPhaseHeader ? "bg-muted/40 font-medium" : "bg-card/45")}><div>{String(rec.activityRaw || rec.phaseRaw || "")}</div>{!rec.isPhaseHeader ? <div className="text-muted-foreground">Due: {String(rec.dueDateRaw || rec.dueDate || "—")} · Status: {String(rec.statusRaw || "—")} · Enabler: {String(rec.enablerRaw || "—")}</div> : null}</div>; })}</div>}
+      </Block>
+      <Block title="Project contacts">
+        {data.contacts.length === 0 ? <Empty text="No contacts imported." /> : <div className="space-y-1">{data.contacts.map((c) => { const rec = c as Record<string, string | number | boolean | null | undefined>; return <div key={String(rec.id)} className="rounded-lg border border-border/50 bg-card/45 px-2 py-1.5 text-[10px]"><div><span className="text-muted-foreground">TL:</span> {String(rec.teamLeadEmail || "—")}</div><div><span className="text-muted-foreground">QA:</span> {String(rec.qaLeadEmail || "—")}</div><div><span className="text-muted-foreground">Training:</span> {String(rec.trainingLeadEmail || "—")}</div><div className="text-muted-foreground">{String(rec.workTypeRaw || "")} {rec.languageRaw ? `· ${String(rec.languageRaw)}` : ""}</div></div>; })}</div>}
+      </Block>
+      <Block title="Assigned employees / allocations">
+        {data.allocations.length === 0 ? <Empty text="No employee allocations. Superuser can assign employees to this project." /> : <div className="space-y-1 max-h-48 overflow-auto">{data.allocations.map((a) => { const rec = a as Record<string, string | number | boolean | null | undefined>; return <div key={String(rec.id)} className="rounded-lg border border-border/50 bg-card/45 px-2 py-1.5 text-[10px]"><div className="flex justify-between"><span className="font-medium">{String(rec.employeeName || rec.employeeCode || rec.employeeId)}</span><span>{String(rec.allocationPercent)}%</span></div><div className="text-muted-foreground">{String(rec.designation || "—")} · {String(rec.allocationStatus)} · {String(rec.startDate || "—")} to {String(rec.endDate || "current")} · {String(rec.source)}</div></div>; })}</div>}
+      </Block>
+    </>
+  );
+}
 
 export function ProjectDrawer({
   projectId,
@@ -393,6 +445,37 @@ export function ProjectDrawer({
               })}
             </div>
           </section>
+
+          <section className="mt-4">
+            <h3 className="mb-2 font-heading text-[12px] font-semibold">Workbook project details</h3>
+            <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+              {([
+                ["Project Current Stage", project.projectCurrentStageRaw],
+                ["Project Status", project.projectStatusRaw],
+                ["RAG", project.ragRaw],
+                ["HD Manager", project.hdManagerRaw],
+                ["Client Lead", project.clientLeadRaw],
+                ["InHouse/Vendor", project.inhouseVendorRaw],
+                ["RFI Date", project.rfiDateRaw],
+                ["RFI Closure", project.rfiClosureDateRaw],
+                ["Pilot Start", project.pilotStartDateRaw],
+                ["Pilot ETA", project.pilotEtaDateRaw],
+                ["Pilot Actual Closure", project.pilotActualClosureDateRaw],
+                ["Production Start", project.productionStartDateRaw],
+                ["Production ETA", project.productionEtaDateRaw],
+                ["Actual Closure", project.projectActualClosureDateRaw],
+                ["Current Headcount (reported)", project.currentHeadcountReportedRaw],
+                ["Project Volume", project.totalProjectVolumeRaw],
+                ["Closed Volume", project.closedVolumeRaw],
+                ["Client Backlog", project.clientBacklogRaw],
+                ["SLA", project.slaRaw],
+              ] as Array<[string, unknown]>).filter(([,v]) => v !== null && v !== undefined && String(v).trim() !== "").map(([k,v]) => (
+                <div key={String(k)} className="rounded-lg border border-border/50 bg-card/45 px-2 py-1.5"><p className="text-[8.5px] text-muted-foreground">{k}</p><p className="font-medium break-words">{String(v)}</p></div>
+              ))}
+            </div>
+          </section>
+
+          <WorkbookSection projectId={project.id} />
 
           <section className="mt-4">
             <div className="mb-2 flex items-center justify-between">

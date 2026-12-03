@@ -57,43 +57,61 @@ def weighted_aht(projects: list[dict]) -> dict:
 
 
 def schedule_fraction(project: dict, at_iso: str) -> float:
-    if at_iso <= project["startDate"]:
+    start = project.get("startDate") or ""
+    end = project.get("endDate") or ""
+    if not start or not end:
         return 0.0
-    total = working_days_between(project["startDate"], project["endDate"])
+    if at_iso <= start:
+        return 0.0
+    total = working_days_between(start, end)
     if total <= 0:
         return 1.0
-    elapsed = working_days_between(project["startDate"], at_iso)
+    elapsed = working_days_between(start, at_iso)
     return clamp(elapsed / total, 0, 1)
 
 
 def cumulative_production(project: dict, at_iso: str) -> int:
+    start = project.get("startDate") or ""
+    actual = int(project.get("actualProduction") or 0)
+    planned = int(project.get("plannedProduction") or 0)
     if at_iso >= "2026-12-02":
-        return int(project["actualProduction"])
-    if at_iso <= project["startDate"]:
+        return actual
+    if not start or at_iso <= start:
         return 0
     now_fraction = schedule_fraction(project, "2026-12-02")
     then_fraction = schedule_fraction(project, at_iso)
     if now_fraction <= 0:
         return 0
-    variance = (project["actualProduction"] / project["plannedProduction"]) - now_fraction
+    variance = (actual / planned) - now_fraction if planned else 0
     exponent = 1 + max(0, -variance) * 2.2 - max(0, variance) * 0.6
     share = math.pow(clamp(then_fraction / now_fraction, 0, 1), exponent)
-    return int(round(project["actualProduction"] * share))
+    return int(round(actual * share))
 
 
 def projected_completion(project: dict, as_of: str) -> dict:
-    elapsed = max(1, working_days_between(project["startDate"], as_of))
-    rate = project["actualProduction"] / elapsed
-    remaining = max(0, project["plannedProduction"] - project["actualProduction"])
+    start = project.get("startDate") or ""
+    eta = project.get("eta") or ""
+    elapsed = max(1, working_days_between(start, as_of)) if start else 1
+    rate = (project.get("actualProduction") or 0) / elapsed
+    remaining = max(0, (project.get("plannedProduction") or 0) - (project.get("actualProduction") or 0))
     if rate <= 0:
-        return {"iso": project["eta"], "delayDays": diff_days(project["eta"], as_of)}
+        delay = 0
+        if eta:
+            try:
+                delay = diff_days(eta, as_of)
+            except Exception:
+                delay = 0
+        return {"iso": eta or as_of, "delayDays": delay}
     work_days_needed = remaining / rate
     calendar_days = math.ceil(work_days_needed * (7 / 5))
     projected = add_days(as_of, calendar_days)
-    return {
-        "iso": projected,
-        "delayDays": max(0, diff_days(project["eta"], projected)),
-    }
+    delay = 0
+    if eta:
+        try:
+            delay = max(0, diff_days(eta, projected))
+        except Exception:
+            delay = 0
+    return {"iso": projected, "delayDays": delay}
 
 
 def rag_for(schedule_variance: float, delay_days: int, productivity_variance: float) -> str:
@@ -285,8 +303,9 @@ def compute_summary(
     assumptions = assumptions or DEFAULT_CAPACITY_ASSUMPTIONS
     active = [p for p in projects if p["actualProduction"] < p["plannedProduction"]]
     s = totals(active)
-    fte_headcount = len([e for e in employees if e["employmentType"] == "FTE"])
-    contract_headcount = len([e for e in employees if e["employmentType"] == "Contract"])
+    fte_headcount = len([e for e in employees if e.get("employmentType") == "FTE"])
+    contract_headcount = len([e for e in employees if e.get("employmentType") == "Contract"])
+    other_headcount = len([e for e in employees if e.get("employmentType") not in ("FTE", "Contract")])
     total_allocation = sum(e.get("allocationPercent", 0) for e in employees)
     overall_utilization = (total_allocation / (len(employees) * 100)) if employees else 0
     capacity_available_hours = sum(e.get("availableCapacityHours", 0) for e in employees)
@@ -300,12 +319,13 @@ def compute_summary(
         "totalWorkforce": len(employees),
         "fteHeadcount": fte_headcount,
         "contractHeadcount": contract_headcount,
+        "otherHeadcount": other_headcount,
         "overallUtilization": overall_utilization,
         "onTrack": by_rag["on_track"],
         "atRisk": by_rag["at_risk"],
         "delayed": by_rag["delayed"],
         "overallProgress": (s["actual"] / s["planned"]) if s["planned"] else 0,
-        "capacityAvailableFte": round(capacity_available_hours / (40 * assumptions["contractFteFactor"]), 1),
+        "capacityAvailableFte": round(capacity_available_hours / (40 * assumptions.get("contractFteFactor", 0.85)), 1),
         "capacityAvailableHours": round(capacity_available_hours),
         "allocatedHeadcount": len([e for e in employees if e.get("allocationPercent", 0) > 0]),
         "availableHeadcount": len([e for e in employees if e.get("allocationPercent", 0) == 0]),
@@ -701,6 +721,7 @@ def designation_stats(employees: list[dict]) -> list[dict]:
                 "headcount": len(people),
                 "fte": len([p for p in people if p.get("employmentType") == "FTE"]),
                 "contract": len([p for p in people if p.get("employmentType") == "Contract"]),
+                "other": len([p for p in people if p.get("employmentType") not in ("FTE", "Contract")]),
                 "allocated": allocated,
                 "available": available,
                 "avgAllocation": (total_allocation / len(people) / 100) if people else 0,

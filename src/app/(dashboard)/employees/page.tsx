@@ -4,6 +4,7 @@ import * as React from "react";
 import {
   BadgeCheck,
   Contact,
+  FileUp,
   Filter,
   SearchX,
   UserRoundCheck,
@@ -59,6 +60,12 @@ export default function EmployeeDirectoryPage() {
   const [addOpen, setAddOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [form, setForm] = React.useState({ name: "", email: "", designation: "Analyst", employmentType: "FTE", location: "Bengaluru", managerId: "FKL-001", joinedOn: "2026-12-03", weeklyCapacityHours: 40, expectedAHT: 300, actualAHT: 300 });
+  const [importOpen, setImportOpen] = React.useState(false);
+  const [importFile, setImportFile] = React.useState<File | null>(null);
+  const [importPreview, setImportPreview] = React.useState<any | null>(null);
+  const [pivotData, setPivotData] = React.useState<any | null>(null);
+  const [importing, setImporting] = React.useState(false);
+  const [committing, setCommitting] = React.useState(false);
   const table = useTableState<SortColumn>("name");
 
   const locations = React.useMemo(
@@ -133,28 +140,86 @@ export default function EmployeeDirectoryPage() {
   };
 
   const exportRows = sorted.map((employee) => ({
-    employee_id: employee.id,
-    name: employee.name,
-    email: employee.email,
-    designation: employee.designation,
-    employment_type: employee.employmentType,
-    status: employee.status,
-    project: employee.currentProjectId
+    "S.No": employee.sourceSno ?? "",
+    "EMP ID": employee.sourceEmployeeId ?? "",
+    "Name": employee.name,
+    "Manager": employee.managerName ?? (model.allEmployees.find((candidate) => candidate.id === employee.managerId)?.name ?? ""),
+    "LOB": employee.lob ?? "",
+    "Role": employee.employmentCategory ?? "",
+    "Official ID": employee.officialEmail ?? employee.email,
+    "Location": employee.location,
+    "DOJ": employee.joinedOn ?? "",
+    "Status": employee.sourceStatus ?? "",
+    "Notice/Not in Notice": employee.noticeStatus ?? "",
+    "1st LWD": employee.firstLwdRaw ?? employee.firstLwd ?? "",
+    "2nd LWD": employee.secondLwdRaw ?? employee.secondLwd ?? "",
+    "3rd LWD": employee.thirdLwdRaw ?? employee.thirdLwd ?? "",
+    "Ops sheet": employee.opsSheetStatus ?? "",
+    "Comments": employee.comments ?? "",
+    "Ops Comments ": employee.opsComments ?? "",
+    // Additional operational fields
+    "Employment Type": employee.employmentType,
+    "Operational Status": employee.operationalStatus ?? "",
+    "Notice Flag": employee.noticeFlag ?? "",
+    "Deployment Status": employee.status,
+    "Current Project": employee.currentProjectId
       ? projectsById.get(employee.currentProjectId)?.name ?? "—"
       : "Bench",
-    manager: model.allEmployees.find((candidate) => candidate.id === employee.managerId)?.name ?? "",
-    allocation: employee.allocationPercent,
-    weekly_capacity_hours: employee.weeklyCapacityHours,
-    available_hours: employee.availableCapacityHours,
-    actual_aht: employee.actualAHT,
-    expected_aht: employee.expectedAHT,
-    location: employee.location,
-    joined_on: employee.joinedOn,
-    skills: employee.skills.join("; "),
+    "Allocation %": employee.allocationPercent,
+    "Weekly Capacity Hours": employee.weeklyCapacityHours,
+    "Available Hours": employee.availableCapacityHours,
+    "Actual AHT": employee.actualAHT,
+    "Expected AHT": employee.expectedAHT,
+    "Skills": employee.skills.join("; "),
+    "Needs Review": employee.needsReview ? "Yes" : "No",
+    "Review Reason": employee.reviewReason ?? "",
+    "Source Row Number": employee.sourceRowNumber ?? "",
   }));
 
   const hasLocalFilters =
     query !== "" || designation !== "all" || status !== "all" || location !== "all";
+
+  async function loadPivotData() {
+    try {
+      const res = await apiFetch<{ data: any }>("/imports/employees/pivot");
+      setPivotData(res.data);
+    } catch {
+      // workbook may not be present in deployed env; preview will include pivot when available
+    }
+  }
+
+  async function runHeadcountPreview() {
+    if (!importFile) return;
+    setImporting(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", importFile);
+      const res = await apiFetch<{ data: any }>("/imports/employees/preview", { method: "POST", body: fd });
+      setImportPreview(res.data);
+      toast.success("Preview ready", { description: `${res.data.summary?.totalRows ?? 0} rows validated. Review before committing.` });
+    } catch (err: any) {
+      toast.error("Preview failed", { description: err?.message });
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function commitHeadcountImport() {
+    if (!importPreview?.batchId) return;
+    setCommitting(true);
+    try {
+      const fd = new FormData();
+      fd.append("batchId", importPreview.batchId);
+      const res = await apiFetch<{ data: any }>("/imports/employees/commit", { method: "POST", body: fd });
+      toast.success("Headcount imported", { description: `Inserted ${res.data.inserted}, updated ${res.data.updated}, skipped ${res.data.skipped}.` });
+      setImportPreview(res.data);
+      await refresh();
+    } catch (err: any) {
+      toast.error("Commit failed", { description: err?.message });
+    } finally {
+      setCommitting(false);
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -167,6 +232,11 @@ export default function EmployeeDirectoryPage() {
             <Button variant="outline" size="sm" onClick={resetFilters}>
               <Filter className="size-3.5" /> Reset scope
             </Button>
+            {hasPermission("imports.write") ? (
+              <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+                <FileUp className="size-3.5" /> Import headcount
+              </Button>
+            ) : null}
             <ExportButton
               filename="fallkm-employee-directory.csv"
               rows={exportRows}
@@ -350,7 +420,7 @@ export default function EmployeeDirectoryPage() {
           </div>
         ) : (
           <>
-            <Table className="min-w-[1040px] text-xs">
+            <Table className="min-w-[2200px] text-xs">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <SortHeader
@@ -370,7 +440,7 @@ export default function EmployeeDirectoryPage() {
                   />
                   <TableHead>Type</TableHead>
                   <TableHead>Deployment</TableHead>
-                  <TableHead>Manager</TableHead>
+                  <TableHead>Reporting manager</TableHead>
                   <SortHeader
                     column="allocation"
                     label="Allocation"
@@ -394,8 +464,22 @@ export default function EmployeeDirectoryPage() {
                     direction={table.sort.direction}
                     onSort={table.onSort}
                     align="right"
-                    className="pr-4"
                   />
+                  <TableHead>S.No</TableHead>
+                  <TableHead>EMP ID</TableHead>
+                  <TableHead>Manager</TableHead>
+                  <TableHead>LOB</TableHead>
+                  <TableHead>Role</TableHead>
+                  <TableHead>Official ID</TableHead>
+                  <TableHead>DOJ</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Notice/Not in Notice</TableHead>
+                  <TableHead>1st LWD</TableHead>
+                  <TableHead>2nd LWD</TableHead>
+                  <TableHead>3rd LWD</TableHead>
+                  <TableHead>Ops sheet</TableHead>
+                  <TableHead>Comments</TableHead>
+                  <TableHead className="pr-4">Ops Comments </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -517,9 +601,24 @@ export default function EmployeeDirectoryPage() {
                           {employee.status}
                         </span>
                       </TableCell>
-                      <TableCell className="pr-4 text-right text-[9.5px] text-muted-foreground">
+                      <TableCell className="text-right text-[9.5px] text-muted-foreground">
                         {employee.joinedOn}
                       </TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.sourceSno ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.sourceEmployeeId ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.managerName ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.lob ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.employmentCategory ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.officialEmail ?? employee.email}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.joinedOn ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.sourceStatus ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.noticeStatus ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.firstLwdRaw ?? employee.firstLwd ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.secondLwdRaw ?? employee.secondLwd ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.thirdLwdRaw ?? employee.thirdLwd ?? "—"}</TableCell>
+                      <TableCell className="text-[9.5px] text-muted-foreground">{employee.opsSheetStatus ?? "—"}</TableCell>
+                      <TableCell className="max-w-[180px] truncate text-[9.5px] text-muted-foreground" title={employee.comments ?? ""}>{employee.comments ?? "—"}</TableCell>
+                      <TableCell className="max-w-[180px] truncate pr-4 text-[9.5px] text-muted-foreground" title={employee.opsComments ?? ""}>{employee.opsComments ?? "—"}</TableCell>
                     </TableRow>
                   );
                 })}
@@ -538,6 +637,96 @@ export default function EmployeeDirectoryPage() {
           </>
         )}
       </Panel>
+
+      <Dialog open={importOpen} onOpenChange={(o) => { setImportOpen(o); if (o) { void loadPivotData(); } if (!o) { setImportFile(null); setImportPreview(null); } }}>
+        <DialogContent className="max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Import Headcount (Raw_data_HC)</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 text-xs">
+            <p className="text-muted-foreground">Upload the Excel workbook. Preview and validation run first; no records are committed until you explicitly confirm.</p>
+            <Input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => { setImportFile(e.target.files?.[0] ?? null); setImportPreview(null); }} />
+            <div className="flex gap-2">
+              <Button size="sm" onClick={runHeadcountPreview} disabled={!importFile || importing}>{importing ? "Validating…" : "Preview & validate"}</Button>
+              <Button size="sm" variant="outline" onClick={commitHeadcountImport} disabled={!importPreview?.batchId || committing || importPreview?.inserted !== undefined}>
+                {committing ? "Committing…" : "Commit reviewed import"}
+              </Button>
+            </div>
+            {(importPreview?.pivot || pivotData) ? (
+              <div className="space-y-1 rounded-lg border border-border/60 p-3">
+                <div className="font-medium">Pivot_Raw_data (source sheet)</div>
+                <div className="max-h-56 overflow-auto rounded border border-border/50">
+                  <table className="w-full text-[10px]">
+                    <thead>
+                      <tr className="bg-muted/30">
+                        {(((importPreview?.pivot || pivotData).headers) || []).map((h: string, i: number) => (
+                          <th key={`${h}-${i}`} className="px-2 py-1 text-left">{h || `Column ${i + 1}`}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(((importPreview?.pivot || pivotData).rows) || []).map((r: any, idx: number) => (
+                        <tr key={idx} className="border-t border-border/40">
+                          {(((importPreview?.pivot || pivotData).headers) || []).map((h: string, i: number) => (
+                            <td key={`${h}-${i}`} className="px-2 py-1">{r?.[h] ?? "—"}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null}
+            {importPreview ? (
+              <div className="space-y-2 rounded-lg border border-border/60 p-3">
+                <div className="font-medium">Reconciliation report {importPreview.batchId ? `(Batch ${importPreview.batchId})` : ""}</div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {[
+                    ["Total rows", importPreview.summary?.totalRows ?? importPreview.reconciliation?.totalRows],
+                    ["Valid", importPreview.summary?.validRows ?? importPreview.reconciliation?.validRows],
+                    ["Review", importPreview.summary?.reviewRows ?? importPreview.reconciliation?.reviewRows],
+                    ["Errors", importPreview.summary?.errorRows ?? importPreview.reconciliation?.errorRows],
+                    ["Missing EMP ID", importPreview.reconciliation?.missingEmpIdRows ?? importPreview.summary?.missingEmpIdRows],
+                    ["Duplicate EMP ID", importPreview.reconciliation?.duplicateEmpIdRows ?? importPreview.summary?.duplicateEmpIdRows],
+                    ["Duplicate Official ID", importPreview.reconciliation?.duplicateOfficialIdRows ?? importPreview.summary?.duplicateOfficialIdRows],
+                    ["Inserted", importPreview.inserted],
+                    ["Updated", importPreview.updated],
+                    ["Skipped", importPreview.skipped],
+                  ].map(([k, v]) => (
+                    <div key={String(k)} className="rounded border border-border/50 bg-muted/20 px-2 py-1.5">
+                      <div className="text-[10px] text-muted-foreground">{k}</div>
+                      <div className="font-semibold">{v ?? "—"}</div>
+                    </div>
+                  ))}
+                </div>
+                {Array.isArray(importPreview.conflicts) && importPreview.conflicts.length > 0 ? (
+                  <div className="text-[11px] text-warning">Conflicts: {importPreview.conflicts.length} (not silently merged). {importPreview.conflicts.slice(0,5).map((c:any)=>`${c.officialEmail} row ${c.row}`).join("; ")}</div>
+                ) : null}
+                {Array.isArray(importPreview.missingHeaders) && importPreview.missingHeaders.length > 0 ? (
+                  <div className="text-[11px] text-danger">Missing headers: {importPreview.missingHeaders.join(", ")}</div>
+                ) : null}
+                <div className="max-h-56 overflow-auto rounded border border-border/50">
+                  <table className="w-full text-[10px]">
+                    <thead><tr className="bg-muted/30"><th className="px-2 py-1 text-left">Row</th><th className="px-2 py-1 text-left">Status</th><th className="px-2 py-1 text-left">EMP ID</th><th className="px-2 py-1 text-left">Name</th><th className="px-2 py-1 text-left">Official ID</th><th className="px-2 py-1 text-left">Review/Errors</th></tr></thead>
+                    <tbody>
+                      {(importPreview.rows ?? []).slice(0, 100).map((r: any) => (
+                        <tr key={r.rowNumber} className="border-t border-border/40">
+                          <td className="px-2 py-1">{r.rowNumber}</td>
+                          <td className="px-2 py-1">{r.status}</td>
+                          <td className="px-2 py-1">{r.normalized?.source_employee_id ?? "—"}</td>
+                          <td className="px-2 py-1">{r.normalized?.employee_name ?? "—"}</td>
+                          <td className="px-2 py-1">{r.normalized?.official_email ?? "—"}</td>
+                          <td className="px-2 py-1">{[...(r.errors||[]), ...(r.warnings||[])].map((e:any)=>e.message).join(" | ") || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <EmployeeDrawer
         employeeId={selected}

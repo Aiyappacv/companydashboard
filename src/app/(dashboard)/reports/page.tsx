@@ -331,7 +331,7 @@ export default function ReportsPage() {
       return [
         { metric: "Snapshot date", value: model.asOfDate, scope, notes: "Demo data snapshot" },
         { metric: "Projects in scope", value: model.summary.totalActiveProjects, scope, notes: "Filtered project count" },
-        { metric: "Workforce in scope", value: model.summary.totalWorkforce, scope, notes: `FTE ${model.summary.fteHeadcount}, Contract ${model.summary.contractHeadcount}` },
+        { metric: "Workforce in scope", value: model.summary.totalWorkforce, scope, notes: `FTE ${model.summary.fteHeadcount}, Contract ${model.summary.contractHeadcount}, Other ${model.summary.otherHeadcount ?? 0}` },
         { metric: "On track / At risk / Delayed", value: `${model.summary.onTrack} / ${model.summary.atRisk} / ${model.summary.delayed}`, scope, notes: "RAG distribution" },
         { metric: "Overall progress", value: formatPercent(model.summary.overallProgress, 1), scope, notes: "Weighted by planned production" },
         { metric: "Required FTE", value: requiredFte.toFixed(1), scope, notes: "Capacity required to meet ETAs" },
@@ -611,7 +611,7 @@ export default function ReportsPage() {
 
       <section aria-label="Report KPIs" className="grid grid-cols-2 gap-2.5 lg:grid-cols-3 xl:grid-cols-5 print:grid-cols-5">
         <KpiCard label="Projects" value={String(model.summary.totalActiveProjects)} hint="in current scope" icon={BriefcaseBusiness} tone="primary" href="/projects" />
-        <KpiCard label="People" value={String(model.summary.totalWorkforce)} hint={`${model.summary.fteHeadcount} FTE · ${model.summary.contractHeadcount} contract`} icon={Users} tone="info" href="/workforce" />
+        <KpiCard label="People" value={String(model.summary.totalWorkforce)} hint={`${model.summary.fteHeadcount} FTE · ${model.summary.contractHeadcount} contract · ${model.summary.otherHeadcount ?? 0} other`} icon={Users} tone="info" href="/workforce" />
         <KpiCard label="Open alerts" value={String(openAlerts)} hint={`${alerts.length} total alerts`} icon={AlertTriangle} tone={openAlerts > 0 ? "warning" : "success"} href="/alerts" />
         <KpiCard label="Net capacity gap" value={`${formatSigned(netGap, 1)} FTE`} hint={netGap > 0 ? "capacity required" : "covered / surplus"} icon={Gauge} tone={netGap > 1 ? "danger" : netGap < -1 ? "info" : "success"} href="/capacity" />
         <KpiCard label="Actual vs planned AHT" value={formatAHT(model.summary.actualAHT)} hint={`Plan ${formatAHT(model.summary.expectedAHT)}`} icon={TrendingUp} tone={boardPack.ahtVariance > 0.08 ? "warning" : "success"} href="/productivity" />

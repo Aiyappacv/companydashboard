@@ -187,9 +187,10 @@ export function FilterPopover() {
                 <SelectValue placeholder="All types" />
               </SelectTrigger>
               <SelectContent align="start" alignItemWithTrigger={false}>
-                <SelectItem value="all">FTE &amp; contract</SelectItem>
+                <SelectItem value="all">All types</SelectItem>
                 <SelectItem value="FTE">FTE only</SelectItem>
                 <SelectItem value="Contract">Contract only</SelectItem>
+                <SelectItem value="Other">Other only</SelectItem>
               </SelectContent>
             </Select>
           </Field>

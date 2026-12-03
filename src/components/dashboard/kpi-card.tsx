@@ -42,13 +42,15 @@ export function MiniSparkline({
   width?: number;
   height?: number;
 }) {
-  if (values.length < 2) return null;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  const safeValues = values.filter((v) => Number.isFinite(v));
+  if (safeValues.length < 2) return null;
+  const min = Math.min(...safeValues);
+  const max = Math.max(...safeValues);
   const span = max - min || 1;
-  const points = values.map((value, index) => {
-    const x = (index / (values.length - 1)) * width;
-    const y = height - 3 - ((value - min) / span) * (height - 6);
+  const points = safeValues.map((value, index) => {
+    const x = (index / (safeValues.length - 1)) * width;
+    const rawY = height - 3 - ((value - min) / span) * (height - 6);
+    const y = Number.isFinite(rawY) ? rawY : height / 2;
     return [x, y] as const;
   });
   const path = points
@@ -56,6 +58,7 @@ export function MiniSparkline({
     .join(" ");
   const area = `${path} L${width},${height} L0,${height} Z`;
   const last = points[points.length - 1];
+  if (!last || !Number.isFinite(last[0]) || !Number.isFinite(last[1])) return null;
 
   return (
     <svg

@@ -4,7 +4,7 @@
    real API can replace the demo service without touching the UI.
    ============================================================ */
 
-export type EmploymentType = "FTE" | "Contract";
+export type EmploymentType = "FTE" | "Contract" | "Other";
 
 export type RagStatus = "on_track" | "at_risk" | "delayed";
 
@@ -72,8 +72,9 @@ export interface Employee {
   id: string;
   name: string;
   email: string;
-  designation: Designation;
+  designation: Designation | string;
   employmentType: EmploymentType;
+  employmentCategory?: string; // source Role: Permanent/Freelancer/Ongoing/Internship
   currentProjectId: string | null;
   previousProjectId: string | null;
   managerId: string; // employee id of the project manager
@@ -89,6 +90,29 @@ export interface Employee {
   location: string;
   skills: string[];
   managerRole?: ManagerRole;
+  // Headcount source fields (preserved from Excel)
+  sourceSno?: number | null;
+  sourceEmployeeId?: string | null;
+  managerName?: string | null;
+  lob?: string | null;
+  officialEmail?: string | null;
+  sourceStatus?: string | null;
+  noticeStatus?: string | null;
+  firstLwd?: string | null;
+  secondLwd?: string | null;
+  thirdLwd?: string | null;
+  firstLwdRaw?: string | null;
+  secondLwdRaw?: string | null;
+  thirdLwdRaw?: string | null;
+  opsSheetStatus?: string | null;
+  comments?: string | null;
+  opsComments?: string | null;
+  needsReview?: boolean;
+  reviewReason?: string | null;
+  normalizedLocation?: string | null;
+  sourceRowNumber?: number | null;
+  noticeFlag?: string | null;
+  operationalStatus?: string | null;
 }
 
 export interface ProjectManager {
@@ -128,7 +152,7 @@ export interface Project {
   name: string;
   client: string;
   businessUnit: string;
-  workType: WorkType;
+  workType: WorkType | string;
   priority: Priority;
   managerId: string; // employee id
   assistantManagerId: string;
@@ -145,6 +169,66 @@ export interface Project {
   lastUpdated: string; // ISO datetime
   milestones: Milestone[];
   tint: string;
+  // Workbook/source-preserved fields
+  sourceWorkbook?: string | null;
+  sourceWorksheet?: string | null;
+  sourceRowNumber?: number | null;
+  clientNameRaw?: string | null;
+  entityRaw?: string | null;
+  projectTypeRaw?: string | null;
+  projectSubTypeRaw?: string | null;
+  assetTypeRaw?: string | null;
+  languageCountRaw?: string | null;
+  inhouseVendorRaw?: string | null;
+  clientLeadRaw?: string | null;
+  hdManagerRaw?: string | null;
+  projectCurrentStageRaw?: string | null;
+  projectStatusRaw?: string | null;
+  ragRaw?: string | null;
+  workTypeRaw?: string | null;
+  slaRaw?: string | null;
+  rfiDateRaw?: string | null;
+  rfiDate?: string | null;
+  rfiClosureDateRaw?: string | null;
+  rfiClosureDate?: string | null;
+  pilotStartDateRaw?: string | null;
+  pilotStartDate?: string | null;
+  pilotEtaDateRaw?: string | null;
+  pilotEtaDate?: string | null;
+  pilotActualClosureDateRaw?: string | null;
+  pilotActualClosureDate?: string | null;
+  productionStartDateRaw?: string | null;
+  productionStartDate?: string | null;
+  productionEtaDateRaw?: string | null;
+  productionEtaDate?: string | null;
+  projectActualClosureDateRaw?: string | null;
+  projectActualClosureDate?: string | null;
+  currentHeadcountReportedRaw?: string | null;
+  currentHeadcountReported?: number | null;
+  totalProjectVolumeRaw?: string | null;
+  closedVolumeRaw?: string | null;
+  clientBacklogRaw?: string | null;
+  plannedVolumeRaw?: string | null;
+  ingestedVolumeRaw?: string | null;
+  plannedVolumeMinutesRaw?: string | null;
+  ingestedVolumeMinutesRaw?: string | null;
+  headcountRequiredRaw?: string | null;
+  headcountAllocatedRaw?: string | null;
+  averageAhtMinutesRaw?: string | null;
+  ratePerTaskRaw?: string | null;
+  billingRaw?: string | null;
+  pilotDurationDaysRaw?: string | null;
+  projectDurationDaysRaw?: string | null;
+  projectCommentsRaw?: string | null;
+  hdPocEmailRaw?: string | null;
+  vendorPocEmailRaw?: string | null;
+  clientPocEmailRaw?: string | null;
+  isDraftPipeline?: boolean;
+  lifecycleClassificationRaw?: string | null;
+  lifecycleClassification?: string | null;
+  needsReview?: boolean;
+  reviewReason?: string | null;
+  rawSource?: Record<string, unknown> | null;
 }
 
 export interface ProjectAssignment {
@@ -295,6 +379,7 @@ export interface DashboardSummary {
   totalWorkforce: number;
   fteHeadcount: number;
   contractHeadcount: number;
+  otherHeadcount?: number;
   overallUtilization: number; // 0..1
   onTrack: number;
   atRisk: number;
@@ -333,10 +418,11 @@ export interface ProductivitySeriesPoint {
 }
 
 export interface DesignationStat {
-  designation: Designation;
+  designation: Designation | string;
   headcount: number;
   fte: number;
   contract: number;
+  other?: number;
   allocated: number;
   available: number;
   avgAllocation: number;

@@ -17,6 +17,16 @@ from app.models.operations import (
     NotificationSetting,
     NotificationSettingCategory,
 )
+from app.models.project_workbook import (
+    LanguageCode,
+    OperationalReferenceRow,
+    ProjectContact,
+    ProjectDailyReport,
+    ProjectMatchReview,
+    ProjectPipelineRecord,
+    ProjectQualityCharterItem,
+    ProjectSourceRow,
+)
 from app.models.reference import BusinessUnit, Client, Designation, Location, Skill
 from app.models.reporting import ReportDefinition, ReportDefinitionFormat, ReportRun
 from app.models.workforce import (
@@ -50,7 +60,15 @@ __all__ = [
     "Permission",
     "Project",
     "ProjectAssignment",
+    "ProjectContact",
     "ProjectDailyMetric",
+    "ProjectDailyReport",
+    "ProjectMatchReview",
+    "ProjectPipelineRecord",
+    "ProjectQualityCharterItem",
+    "ProjectSourceRow",
+    "LanguageCode",
+    "OperationalReferenceRow",
     "ProjectMilestone",
     "ProjectPhase",
     "ReportDefinition",

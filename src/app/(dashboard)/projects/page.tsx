@@ -18,8 +18,7 @@ import { useDashboard } from "@/components/providers/dashboard-provider";
 import { useAuth } from "@/components/providers/auth-provider";
 import { apiFetch } from "@/lib/api/client";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
-import { RagBadge, PriorityBadge, MilestoneBadge } from "@/components/dashboard/status-badge";
-import { ComparisonBar, ProgressBar } from "@/components/dashboard/progress";
+import { MilestoneBadge } from "@/components/dashboard/status-badge";
 import { PortfolioTimeline } from "@/components/dashboard/portfolio-timeline";
 import { ProjectDrawer } from "@/components/dashboard/project-drawer";
 import { ExportButton } from "@/components/dashboard/export-button";
@@ -46,7 +45,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { computeCapacityPlan } from "@/lib/calculations";
-import { formatAHT, formatPercent, formatSigned } from "@/lib/utils/format";
+import { formatPercent, formatSigned } from "@/lib/utils/format";
 import { diffDays, formatDate } from "@/lib/utils/date";
 import type {
   RagStatus,
@@ -70,13 +69,12 @@ function phaseWindow(project: Project, name: ProjectPhaseName): string {
 }
 
 type SortColumn =
-  | "code"
   | "name"
-  | "progress"
-  | "variance"
+  | "client"
+  | "stage"
+  | "status"
   | "eta"
-  | "headcount"
-  | "utilization";
+  | "headcount";
 
 interface ProjectRow {
   project: Project;
@@ -113,8 +111,13 @@ function ProjectsView() {
   const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set());
   const [addOpen, setAddOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  const [importOpen, setImportOpen] = React.useState(false);
+  const [importFile, setImportFile] = React.useState<File | null>(null);
+  const [importPreview, setImportPreview] = React.useState<Record<string, unknown> | null>(null);
+  const [importing, setImporting] = React.useState(false);
+  const [committing, setCommitting] = React.useState(false);
   const [form, setForm] = React.useState({ name:"", client:"Northwind Retail", businessUnit:"Customer Experience", workType:"Voice", priority:"medium", managerId:"FKL-001", assistantManagerId:"FKL-004", operationsManagerId:"FKL-006", seniorManagerId:"FKL-008", startDate:"2026-12-03", endDate:"2027-12-03", eta:"2027-12-03", projectAHT:300, actualAHT:300, plannedProduction:10000, actualProduction:0 });
-  const table = useTableState<SortColumn>("code");
+  const table = useTableState<SortColumn>("name");
 
   const metricsByProject = React.useMemo(
     () => new Map(model.metrics.map((metric) => [metric.projectId, metric])),
@@ -124,6 +127,7 @@ function ProjectsView() {
   const rows: ProjectRow[] = React.useMemo(
     () =>
       model.projects
+        .filter((project) => project.sourceWorksheet === "Active Projects")
         .map((project) => {
           const metric = metricsByProject.get(project.id);
           if (!metric) return null;
@@ -154,20 +158,18 @@ function ProjectsView() {
     const direction = table.sort.direction === "asc" ? 1 : -1;
     const value = (row: ProjectRow): string | number => {
       switch (table.sort.column) {
-        case "code":
-          return row.project.code;
         case "name":
           return row.project.name;
-        case "progress":
-          return row.metric.actualProgress;
-        case "variance":
-          return row.metric.scheduleVariance;
+        case "client":
+          return row.project.clientNameRaw || row.project.client || "";
+        case "stage":
+          return row.project.projectCurrentStageRaw || row.project.lifecycleClassification || "";
+        case "status":
+          return row.project.projectStatusRaw || "";
         case "eta":
-          return row.metric.projectedCompletion;
+          return row.project.productionEtaDateRaw || row.project.eta || "";
         case "headcount":
-          return row.metric.totalHeadcount;
-        case "utilization":
-          return row.metric.utilization;
+          return Number(row.project.currentHeadcountReported ?? row.metric.totalHeadcount ?? 0);
       }
     };
     return [...filtered].sort((a, b) => {
@@ -428,6 +430,40 @@ function ProjectsView() {
             >
               <ListFilter className="size-3" /> Reset
             </Button>
+            {hasPermission("imports.write") ? (
+              <Dialog open={importOpen} onOpenChange={(o)=>{ setImportOpen(o); if(!o){ setImportPreview(null); setImportFile(null);} }}>
+                <DialogTrigger render={<Button size="sm" variant="outline" />}>Import workbook</DialogTrigger>
+                <DialogContent className="max-w-3xl max-h-[85vh] overflow-auto">
+                  <DialogHeader><DialogTitle>Import Project Dashboard workbook</DialogTitle></DialogHeader>
+                  <div className="space-y-3 text-xs">
+                    <Input type="file" accept=".xlsx,.xlsm,.xls" onChange={(e)=>setImportFile(e.target.files?.[0] || null)} />
+                    <div className="flex gap-2">
+                      <Button size="sm" disabled={!importFile || importing} onClick={async ()=>{ if(!importFile) return; setImporting(true); try { const fd=new FormData(); fd.append("file", importFile); const res = await apiFetch<{data?: Record<string, unknown>}>("/import/projects/preview", { method:"POST", body: fd }); setImportPreview((res.data as Record<string, unknown>) || null); toast.success("Preview ready");  } catch(err:unknown){ const msg = err instanceof Error ? err.message : String(err); toast.error("Preview failed",{description: msg});} finally { setImporting(false);} }}> {importing?"Previewing…":"Preview import"} </Button>
+                      <Button size="sm" variant="destructive" disabled={!importFile || !importPreview || committing} onClick={async ()=>{ if(!importFile || !importPreview) return; if(!confirm("Commit this workbook import to company_db? This will apply validated changes.")) return; setCommitting(true); try { const fd=new FormData(); fd.append("file", importFile); const batchId = typeof importPreview.batchId === "string" ? importPreview.batchId : ""; if(batchId) fd.append("batchId", batchId); const res = await apiFetch<{data?: {batchId?: string}}>("/import/projects/commit", { method:"POST", body: fd }); toast.success("Import committed", { description: `Batch ${res.data?.batchId || ""}` }); setImportOpen(false); setImportPreview(null); setImportFile(null); await refresh(); } catch(err:unknown){ const msg = err instanceof Error ? err.message : String(err); toast.error("Commit failed",{description: msg});} finally { setCommitting(false);} }}> {committing?"Committing…":"Confirm & Commit"} </Button>
+                    </div>
+                    {importPreview ? (
+                      <div className="space-y-2">
+                        <div className="rounded-lg border p-2">
+                          <div className="font-medium">Summary</div>
+                          <div className="text-muted-foreground">Sheets: {String((importPreview.summary as Record<string,unknown> | undefined)?.totalSheets ?? "")} · Rows: {String((importPreview.summary as Record<string,unknown> | undefined)?.totalRows ?? "")} · Issues: {String((importPreview.summary as Record<string,unknown> | undefined)?.totalIssues ?? "")} · Matched: {String((importPreview.summary as Record<string,unknown> | undefined)?.matchedRows ?? "")} · Review: {String((importPreview.summary as Record<string,unknown> | undefined)?.reviewRows ?? "")} · New: {String((importPreview.summary as Record<string,unknown> | undefined)?.newRows ?? "")}</div>
+                        </div>
+                        <div className="rounded-lg border p-2 max-h-56 overflow-auto">
+                          <div className="font-medium mb-1">Sheet reconciliation</div>
+                          <table className="w-full text-[11px]"><thead><tr><th className="text-left">Sheet</th><th>Rows</th><th>Valid</th><th>Flagged</th><th>Excluded</th><th>Issues</th></tr></thead><tbody>
+                            {((importPreview.sheetSummaries as Array<Record<string, unknown>>)||[]).map((s)=><tr key={String(s.sheet)} className="border-t"><td className="py-1">{String(s.sheet)}</td><td className="text-center">{String(s.totalRows)}</td><td className="text-center">{String(s.validRows)}</td><td className="text-center">{String(s.flaggedRows)}</td><td className="text-center">{String(s.excludedRows)}</td><td className="text-center">{String(s.issueCount)}</td></tr>)}
+                          </tbody></table>
+                        </div>
+                        <div className="rounded-lg border p-2 max-h-56 overflow-auto">
+                          <div className="font-medium mb-1">Match review (first 50)</div>
+                          {((importPreview.matchReviews as Array<Record<string, unknown>>)||[]).slice(0,50).map((m,i)=><div key={i} className="border-t py-1"><span className="font-medium">{String(m.projectName)}</span> <span className="text-muted-foreground">[{String(m.sheet)} row {String(m.rowNumber)}]</span> — <span>{String(m.status)}</span>{m.autoMatch ? <span className="text-muted-foreground"> → {String((m.autoMatch as Record<string,unknown>).code)} {String((m.autoMatch as Record<string,unknown>).name)}</span> : null}</div>)}
+                        </div>
+                        <div className="text-[11px] text-amber-700">No records are committed until you click “Confirm &amp; Commit”.</div>
+                      </div>
+                    ) : null}
+                  </div>
+                </DialogContent>
+              </Dialog>
+            ) : null}
             {hasPermission("projects.write") ? (
               <Dialog open={addOpen} onOpenChange={setAddOpen}>
                 <DialogTrigger render={<Button size="sm" />}>Add project</DialogTrigger>
@@ -452,210 +488,116 @@ function ProjectsView() {
           </div>
         ) : (
           <>
-            <Table className="min-w-[980px] text-xs">
+            <Table className="min-w-[2400px] text-xs">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <SortHeader
-                    column="code"
-                    label="Project"
-                    active={table.sort.column === "code"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                    className="pl-4"
-                  />
-                  <TableHead>Status</TableHead>
-                  <SortHeader
-                    column="progress"
-                    label="Progress"
-                    active={table.sort.column === "progress"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                  />
-                  <SortHeader
-                    column="variance"
-                    label="Variance"
-                    active={table.sort.column === "variance"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                  />
-                  <SortHeader
-                    column="eta"
-                    label="ETA / forecast"
-                    active={table.sort.column === "eta"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                  />
-                  <SortHeader
-                    column="headcount"
-                    label="Team"
-                    active={table.sort.column === "headcount"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                    align="right"
-                  />
-                  <TableHead className="text-right">AHT</TableHead>
-                  <SortHeader
-                    column="utilization"
-                    label="Util."
-                    active={table.sort.column === "utilization"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                    align="right"
-                  />
-                  <TableHead className="pr-4 text-right">
-                    <span className="sr-only">Open</span>
-                  </TableHead>
+                  <TableHead className="pl-4">S.No</TableHead>
+                  <TableHead>Client</TableHead>
+                  <SortHeader column="name" label="Project Name" active={table.sort.column === "name"} direction={table.sort.direction} onSort={table.onSort} />
+                  <TableHead>InHouse/Vendor</TableHead>
+                  <TableHead>Client Lead</TableHead>
+                  <TableHead>HD Manager</TableHead>
+                  <TableHead>Project Current Stage</TableHead>
+                  <TableHead>RFI Date</TableHead>
+                  <TableHead>RFI Closure date</TableHead>
+                  <TableHead>RFI/RFP Status</TableHead>
+                  <TableHead>RFI Comments</TableHead>
+                  <TableHead>Pilot Start Date</TableHead>
+                  <TableHead>Pilot ETA Date</TableHead>
+                  <TableHead>Pilot Actual Closure Date</TableHead>
+                  <TableHead>Pilot Status</TableHead>
+                  <TableHead>Pilot Comments</TableHead>
+                  <TableHead>Production Start Date</TableHead>
+                  <TableHead>Production ETA Date</TableHead>
+                  <TableHead>Project Actual Closure Date</TableHead>
+                  <TableHead>Project Status</TableHead>
+                  <TableHead>Work Type</TableHead>
+                  <TableHead className="text-right">Current Headcount</TableHead>
+                  <TableHead className="text-right">Total Project Volume</TableHead>
+                  <TableHead className="text-right">Closed Volume</TableHead>
+                  <TableHead className="text-right">Client Backlog</TableHead>
+                  <TableHead>SLA</TableHead>
+                  <TableHead className="pr-4 text-right"><span className="sr-only">Open</span></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {pageRows.map(({ project, metric }) => {
-                  const manager = model.allEmployees.find(
-                    (employee) => employee.id === project.managerId,
-                  );
+                {pageRows.map(({ project, metric }, idx) => {
                   const isExpanded = expanded.has(project.id);
                   const detailId = `project-phases-${project.id}`;
+                  const raw = (project.rawSource || {}) as Record<string, unknown>;
+                  const v = (key: string, ...alts: (string | undefined | null)[]) => {
+                    for (const k of [key, ...alts]) { const val = k ? raw[k] : undefined; if (val !== undefined && val !== null && String(val).trim() !== "") return String(val); }
+                    return "";
+                  };
+                  const sno = v("S.No") || String((safePage - 1) * table.pageSize + idx + 1);
+                  const client = project.clientNameRaw || project.client || v("Client");
+                  const inhouse = project.inhouseVendorRaw || v("InHouse/Vendor");
+                  const clientLead = project.clientLeadRaw || v("Client Lead");
+                  const hdManager = project.hdManagerRaw || v("HD Manager");
+                  const stage = project.projectCurrentStageRaw || project.lifecycleClassification || v("Project Current Stage");
+                  const rfiDate = project.rfiDateRaw || v("RFI Date");
+                  const rfiClosure = project.rfiClosureDateRaw || v("RFI Closure date");
+                  const rfiStatus = v("RFI/RFP Status");
+                  const rfiComments = v("RFI Comments");
+                  const pilotStart = project.pilotStartDateRaw || v("Pilot Start Date");
+                  const pilotEta = project.pilotEtaDateRaw || v("Pilot ETA Date");
+                  const pilotClose = project.pilotActualClosureDateRaw || v("Pilot Actual Closure Date");
+                  const pilotStatus = v("Pilot Status");
+                  const pilotComments = v("Pilot Comments");
+                  const prodStart = project.productionStartDateRaw || v("Production Start Date", "Project Start Date");
+                  const prodEta = project.productionEtaDateRaw || v("Production ETA Date", "Project ETA Date");
+                  const actualClose = project.projectActualClosureDateRaw || v("Project Actual Closure Date");
+                  const status = project.projectStatusRaw || v("Project Status");
+                  const workType = project.workTypeRaw || v("Work Type");
+                  const hc = project.currentHeadcountReportedRaw ?? (project.currentHeadcountReported ?? metric.totalHeadcount);
+                  const totalVol = project.totalProjectVolumeRaw ?? v("Total Project Volume") ?? project.plannedProduction ?? "";
+                  const closed = project.closedVolumeRaw ?? v("Closed Volume") ?? project.actualProduction ?? "";
+                  const backlog = project.clientBacklogRaw ?? v("Client Backlog") ?? "";
+                  const sla = project.slaRaw ?? v("SLA") ?? "";
                   return (
                     <React.Fragment key={project.id}>
-                      <TableRow
-                        className="group cursor-pointer"
-                        onClick={() => {
-                          setSelected(project.id);
-                          setDrawerOpen(true);
-                        }}
-                      >
-                        <TableCell className="py-2.5 pl-4">
-                          <div className="flex items-start gap-1.5">
-                            <button
-                              type="button"
-                              aria-expanded={isExpanded}
-                              aria-controls={detailId}
-                              aria-label={`${isExpanded ? "Collapse" : "Expand"} ${project.name} lifecycle phases`}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                toggleExpanded(project.id);
-                              }}
-                              className="mt-0.5 inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md border border-border/60 bg-card/70 px-1 text-[9px] font-medium text-muted-foreground transition-colors hover:border-primary/30 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                            >
-                              <ChevronRight
-                                className={cn(
-                                  "size-3 transition-transform",
-                                  isExpanded && "rotate-90",
-                                )}
-                              />
-                              <span>Phases</span>
+                      <TableRow className="group cursor-pointer" onClick={() => { setSelected(project.id); setDrawerOpen(true); }}>
+                        <TableCell className="pl-4">
+                          <div className="flex items-center gap-1.5">
+                            <button type="button" aria-expanded={isExpanded} aria-controls={detailId}
+                              aria-label={`${isExpanded ? "Collapse" : "Expand"} ${project.name} details`}
+                              onClick={(e) => { e.stopPropagation(); toggleExpanded(project.id); }}
+                              className="inline-flex h-5 shrink-0 items-center rounded-md border border-border/60 bg-card/70 px-1 text-[9px] text-muted-foreground hover:text-foreground">
+                              <ChevronRight className={cn("size-3 transition-transform", isExpanded && "rotate-90")} />
                             </button>
-                            <button
-                              type="button"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                setSelected(project.id);
-                                setDrawerOpen(true);
-                              }}
-                              className="text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                            >
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-mono text-[9px] text-muted-foreground">
-                                  {project.code}
-                                </span>
-                                <PriorityBadge priority={project.priority} />
-                              </div>
-                              <p className="mt-0.5 max-w-[230px] truncate text-[11.5px] font-semibold group-hover:text-primary">
-                                {project.name}
-                              </p>
-                              <p className="max-w-[230px] truncate text-[9.5px] text-muted-foreground">
-                                {project.client} · {manager?.name ?? "Unassigned"}
-                              </p>
-                            </button>
+                            <span>{sno}</span>
                           </div>
                         </TableCell>
-                        <TableCell>
-                          <RagBadge rag={metric.rag} />
-                        </TableCell>
-                        <TableCell className="w-[150px]">
-                          <ComparisonBar
-                            planned={metric.plannedProgress}
-                            actual={metric.actualProgress}
-                            label={`${project.name} progress`}
-                            size="sm"
-                          />
-                        </TableCell>
-                        <TableCell>
-                          <span
-                            className={cn(
-                              "metric-numeral text-[11px] font-semibold",
-                              metric.scheduleVariance >= 0
-                                ? "text-success"
-                                : metric.scheduleVariance <= -0.1
-                                  ? "text-danger"
-                                  : "text-warning",
-                            )}
-                          >
-                            {formatSigned(metric.scheduleVariance * 100, 1)} pts
-                          </span>
-                          <p className="text-[9px] text-muted-foreground">
-                            {metric.productivityVariance > 0.08 ? "AHT drag" : "AHT healthy"}
-                          </p>
-                        </TableCell>
-                        <TableCell>
-                          <p className="text-[10.5px] font-medium">
-                            {formatDate(project.eta, { day: "2-digit", month: "short" })}
-                          </p>
-                          <p
-                            className={cn(
-                              "text-[9px]",
-                              metric.delayDays > 0
-                                ? "font-semibold text-danger"
-                                : "text-muted-foreground",
-                            )}
-                          >
-                            {metric.delayDays > 0
-                              ? `+${metric.delayDays}d forecast`
-                              : "within ETA"}
-                          </p>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <p className="metric-numeral text-[11px] font-semibold">
-                            {metric.totalHeadcount}
-                          </p>
-                          <p className="text-[9px] text-muted-foreground">
-                            {metric.fteHeadcount}F · {metric.contractHeadcount}C
-                          </p>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <p className="metric-numeral text-[10.5px] font-medium">
-                            {formatAHT(project.actualAHT)}
-                          </p>
-                          <p
-                            className={cn(
-                              "text-[9px]",
-                              metric.productivityVariance > 0.08
-                                ? "text-warning"
-                                : "text-success",
-                            )}
-                          >
-                            {formatSigned(metric.productivityVariance * 100, 1)}%
-                          </p>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="ml-auto w-14">
-                            <ProgressBar
-                              value={metric.utilization}
-                              label={`${project.name} utilisation`}
-                              size="sm"
-                              tone={metric.utilization > 0.92 ? "warning" : "primary"}
-                            />
-                          </div>
-                          <p className="mt-0.5 text-[9px] text-muted-foreground">
-                            {formatPercent(metric.utilization, 0)}
-                          </p>
-                        </TableCell>
-                        <TableCell className="pr-4 text-right">
-                          <ChevronRight className="ml-auto size-3.5 text-muted-foreground/50 group-hover:text-primary" />
-                        </TableCell>
+                        <TableCell>{client}</TableCell>
+                        <TableCell className="max-w-[260px]"><div className="truncate font-medium group-hover:text-primary" title={project.name}>{project.name}</div><div className="text-[9px] text-muted-foreground truncate">{project.code}{project.isDraftPipeline?" · Draft":""}{project.needsReview?" · Review":""}</div></TableCell>
+                        <TableCell>{inhouse}</TableCell>
+                        <TableCell className="max-w-[160px] truncate" title={clientLead}>{clientLead}</TableCell>
+                        <TableCell className="max-w-[160px] truncate" title={hdManager}>{hdManager}</TableCell>
+                        <TableCell>{stage}</TableCell>
+                        <TableCell>{rfiDate}</TableCell>
+                        <TableCell>{rfiClosure}</TableCell>
+                        <TableCell>{rfiStatus}</TableCell>
+                        <TableCell className="max-w-[220px] truncate" title={rfiComments}>{rfiComments}</TableCell>
+                        <TableCell>{pilotStart}</TableCell>
+                        <TableCell>{pilotEta}</TableCell>
+                        <TableCell>{pilotClose}</TableCell>
+                        <TableCell>{pilotStatus}</TableCell>
+                        <TableCell className="max-w-[220px] truncate" title={pilotComments}>{pilotComments}</TableCell>
+                        <TableCell>{prodStart}</TableCell>
+                        <TableCell>{prodEta}</TableCell>
+                        <TableCell>{actualClose}</TableCell>
+                        <TableCell>{status}</TableCell>
+                        <TableCell className="max-w-[220px] truncate" title={workType}>{workType}</TableCell>
+                        <TableCell className="text-right metric-numeral">{String(hc ?? "")}</TableCell>
+                        <TableCell className="text-right metric-numeral">{String(totalVol ?? "")}</TableCell>
+                        <TableCell className="text-right metric-numeral">{String(closed ?? "")}</TableCell>
+                        <TableCell className="text-right metric-numeral">{String(backlog ?? "")}</TableCell>
+                        <TableCell>{sla}</TableCell>
+                        <TableCell className="pr-4 text-right"><ChevronRight className="ml-auto size-3.5 text-muted-foreground/50 group-hover:text-primary" /></TableCell>
                       </TableRow>
                       {isExpanded ? (
                         <TableRow className="bg-muted/15 hover:bg-muted/15">
-                          <TableCell colSpan={9} className="p-0 whitespace-normal">
+                          <TableCell colSpan={27} className="p-0 whitespace-normal">
                             <div
                               id={detailId}
                               className="border-b border-border/60 bg-muted/15 px-4 py-3"

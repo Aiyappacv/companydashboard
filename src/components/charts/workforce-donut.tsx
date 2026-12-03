@@ -7,12 +7,14 @@ import { formatNumber, formatPercent } from "@/lib/utils/format";
 import type { DashboardSummary } from "@/types";
 
 export function WorkforceDonut({ summary }: { summary: DashboardSummary }) {
+  const other = summary.otherHeadcount ?? 0;
   const data = React.useMemo(
     () => [
       { name: "FTE", value: summary.fteHeadcount, color: "var(--chart-1)" },
       { name: "Contract", value: summary.contractHeadcount, color: "var(--chart-2)" },
+      { name: "Other", value: other, color: "var(--chart-4, #94a3b8)" },
     ],
-    [summary.fteHeadcount, summary.contractHeadcount],
+    [summary.fteHeadcount, summary.contractHeadcount, other],
   );
 
   const total = summary.totalWorkforce;
@@ -63,7 +65,7 @@ export function WorkforceDonut({ summary }: { summary: DashboardSummary }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 px-2">
+      <div className="grid grid-cols-3 gap-2 px-2">
         {data.map((entry) => (
           <div key={entry.name} className="rounded-xl border border-border/60 bg-muted/25 px-2.5 py-2">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
