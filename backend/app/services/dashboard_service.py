@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.models import (
@@ -466,7 +466,12 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
             joinedload(Project.phases),
             joinedload(Project.milestones),
         )
-        .where(Project.deleted_at.is_(None))
+        .where(
+            Project.deleted_at.is_(None),
+            Project.source_worksheet == "Active Projects",
+            or_(Project.client_name_raw.is_not(None), Project.project_current_stage_raw.is_not(None)),
+            func.trim(func.coalesce(Project.client_name_raw, "")) != "" ,
+        )
         .order_by(Project.project_code)
     ).unique().scalars().all()
 

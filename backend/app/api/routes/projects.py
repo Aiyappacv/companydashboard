@@ -145,7 +145,11 @@ def list_projects(
     page: int = Query(1, ge=1),
     pageSize: int = Query(50, ge=1, le=200),
 ):
-    stmt = select(Project).where(Project.deleted_at.is_(None))
+    stmt = select(Project).where(
+        Project.deleted_at.is_(None),
+        Project.source_worksheet == "Active Projects",
+        func.trim(func.coalesce(Project.client_name_raw, "")) != "",
+    )
     if q:
         like = f"%{q}%"
         stmt = stmt.where(or_(Project.name.ilike(like), Project.project_code.ilike(like), Project.client_name_raw.ilike(like), Project.hd_manager_raw.ilike(like)))
