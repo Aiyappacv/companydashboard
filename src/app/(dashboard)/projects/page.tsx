@@ -251,7 +251,7 @@ function ProjectsView() {
             <Button variant="outline" size="sm" onClick={() => router.push("/capacity")}>
               <Gauge className="size-3.5" /> Capacity planner
             </Button>
-            <ExportButton filename="fallkm-projects.csv" rows={exportRows} label="Export projects" />
+            <ExportButton filename="fallkm-projects.xlsx" rows={exportRows} label="Export projects" />
           </>
         }
       >

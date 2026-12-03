@@ -254,7 +254,7 @@ export default function WorkforcePage() {
               <Contact className="size-3.5" /> Directory
             </Link>
             <ExportButton
-              filename="fallkm-workforce.csv"
+              filename="fallkm-workforce.xlsx"
               rows={exportRows}
               label="Export workforce"
             />
@@ -693,7 +693,7 @@ export default function WorkforcePage() {
               </SelectContent>
             </Select>
             <ExportButton
-              filename="fallkm-movements.csv"
+              filename="fallkm-movements.xlsx"
               label="Export"
               size="sm"
               rows={movements.map((movement) => ({

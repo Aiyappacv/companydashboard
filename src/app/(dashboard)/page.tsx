@@ -258,7 +258,7 @@ export default function OverviewPage() {
               <FileBarChart className="size-3.5" /> Reports
             </Link>
             <ExportButton
-              filename="fallkm-portfolio-snapshot.csv"
+              filename="fallkm-portfolio-snapshot.xlsx"
               rows={exportRows}
               label="Export snapshot"
             />

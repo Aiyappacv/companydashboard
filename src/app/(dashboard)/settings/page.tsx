@@ -913,9 +913,9 @@ export default function SettingsPage() {
               <Download className="size-3.5" /> Export JSON
             </Button>
             <ExportButton
-              filename="fallkm-notification-settings.csv"
+              filename="fallkm-notification-settings.xlsx"
               rows={settingsRows}
-              label="Export CSV"
+              label="Export Excel"
             />
           </>
         }
@@ -1517,7 +1517,7 @@ export default function SettingsPage() {
               <Download className="size-3.5" /> Export dataset JSON
             </Button>
             <ExportButton
-              filename="fallkm-demo-summary.csv"
+              filename="fallkm-demo-summary.xlsx"
               rows={datasetRows}
               label="Export summary CSV"
             />

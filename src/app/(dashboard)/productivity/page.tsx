@@ -112,7 +112,7 @@ export default function ProductivityPage() {
               <Timer className="size-3.5" /> Reset scope
             </Button>
             <ExportButton
-              filename="fallkm-productivity.csv"
+              filename="fallkm-productivity.xlsx"
               rows={exportRows}
               label="Export AHT pack"
             />

@@ -41,7 +41,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { formatAHT, formatPercent, formatSigned, toCSV, downloadFile } from "@/lib/utils/format";
+import { formatAHT, formatPercent, formatSigned } from "@/lib/utils/format";
+import * as XLSX from "xlsx";
 import { formatDate, formatDateTime } from "@/lib/utils/date";
 import type { ReportDefinition } from "@/types";
 
@@ -103,9 +104,21 @@ function downloadReport(report: ReportPack) {
     });
     return;
   }
-  const csv = toCSV(rows, report.previewColumns);
-  const filename = `${report.id}-${new Date().toISOString().slice(0, 10)}.csv`;
-  downloadFile(filename, csv);
+  const keys = report.previewColumns.map((c) => c.key);
+  const labels = report.previewColumns.map((c) => c.label);
+  const data = rows.map((row) => {
+    const out: Record<string, string | number> = {};
+    keys.forEach((key, i) => {
+      const v = row[key];
+      out[labels[i] ?? key] = v == null ? "" : typeof v === "number" ? v : String(v);
+    });
+    return out;
+  });
+  const ws = XLSX.utils.json_to_sheet(data, { header: labels });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Report");
+  const filename = `${report.id}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  XLSX.writeFile(wb, filename);
   toast.success("Export ready", {
     description: `${rows.length} rows written to ${filename}.`,
   });
@@ -749,9 +762,9 @@ export default function ReportsPage() {
                     size="sm"
                     onClick={() => downloadReport(report)}
                     disabled={isEmpty}
-                    aria-label={`Export ${report.title} as CSV`}
+                    aria-label={`Export ${report.title} as Excel`}
                   >
-                    <FileSpreadsheet className="size-3.5" /> Export CSV
+                    <FileSpreadsheet className="size-3.5" /> Export Excel
                   </Button>
                 </div>
                 {isEmpty ? (
@@ -766,7 +779,7 @@ export default function ReportsPage() {
       <Panel className="p-4 print:break-inside-avoid">
         <SectionHeading
           title="Scope and data notes"
-          description="Reports use the same filtered demo model as the dashboard. CSV exports are generated client-side from current in-memory data."
+          description="Reports use the same filtered demo model as the dashboard. Excel exports are generated client-side from current in-memory data."
         />
         <div className="mt-3 grid gap-2 sm:grid-cols-3">
           <div className="rounded-xl border border-border/60 bg-muted/20 p-3">
@@ -820,7 +833,7 @@ export default function ReportsPage() {
                   <div className="flex gap-1.5">
                     <Button variant="outline" size="sm" onClick={() => setPreviewId(null)}>Close</Button>
                     <Button variant="default" size="sm" onClick={() => downloadReport(selectedReport)} disabled={selectedRows.length === 0}>
-                      <FileSpreadsheet className="size-3.5" /> Export CSV
+                      <FileSpreadsheet className="size-3.5" /> Export Excel
                     </Button>
                   </div>
                 </div>

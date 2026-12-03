@@ -402,7 +402,7 @@ export default function CapacityPage() {
               <RotateCcw className="size-3.5" /> Reset scope
             </Button>
             <ExportButton
-              filename="fallkm-capacity-plan.csv"
+              filename="fallkm-capacity-plan.xlsx"
               rows={exportRows}
               label="Export plan"
             />

@@ -1173,7 +1173,7 @@ function AlertsView() {
               <RotateCcw className="size-3.5" /> Reset scope
             </Button>
             <ExportButton
-              filename="fallkm-alerts.csv"
+              filename="fallkm-alerts.xlsx"
               rows={exportRows}
               label="Export filtered alerts"
             />

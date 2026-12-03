@@ -3,15 +3,15 @@
 import * as React from "react";
 import { Download } from "lucide-react";
 import { toast } from "sonner";
+import * as XLSX from "xlsx";
 import { Button } from "@/components/ui/button";
-import { downloadFile, toCSV } from "@/lib/utils/format";
 import { cn } from "@/lib/utils";
 
 export function ExportButton({
   filename,
   rows,
   columns,
-  label = "Export CSV",
+  label = "Export Excel",
   size = "sm",
   variant = "outline",
   className,
@@ -33,10 +33,23 @@ export function ExportButton({
       });
       return;
     }
-    const csv = toCSV(rows, columns);
-    downloadFile(filename, csv);
+    const keys = columns?.map((column) => column.key) ?? Object.keys(rows[0] ?? {});
+    const labels = columns?.map((column) => column.label) ?? keys;
+    const data = rows.map((row) => {
+      const out: Record<string, string | number> = {};
+      keys.forEach((key, i) => {
+        const v = row[key];
+        out[labels[i] ?? key] = v == null ? "" : typeof v === "number" ? v : String(v);
+      });
+      return out;
+    });
+    const ws = XLSX.utils.json_to_sheet(data, { header: labels });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Data");
+    const outName = filename.replace(/\.csv$/i, ".xlsx").match(/\.xlsx$/i) ? filename.replace(/\.csv$/i, ".xlsx") : `${filename}.xlsx`;
+    XLSX.writeFile(wb, outName);
     toast.success("Export ready", {
-      description: `${rows.length} rows written to ${filename}.`,
+      description: `${rows.length} rows written to ${outName}.`,
     });
   }, [columns, filename, rows]);
 

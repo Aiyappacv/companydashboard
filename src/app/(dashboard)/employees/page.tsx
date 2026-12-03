@@ -238,7 +238,7 @@ export default function EmployeeDirectoryPage() {
               </Button>
             ) : null}
             <ExportButton
-              filename="fallkm-employee-directory.csv"
+              filename="fallkm-employee-directory.xlsx"
               rows={exportRows}
               label="Export directory"
             />
