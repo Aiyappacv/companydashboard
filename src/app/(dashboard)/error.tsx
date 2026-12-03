@@ -39,7 +39,7 @@ export default function DashboardError({
           <Button size="sm" onClick={reset}>
             <RefreshCw className="size-3.5" /> Retry view
           </Button>
-          <Button variant="outline" size="sm" render={<Link href="/" />}>
+          <Button variant="outline" size="sm" nativeButton={false} render={<Link href="/" />}>
             <Home className="size-3.5" /> Back to overview
           </Button>
         </div>

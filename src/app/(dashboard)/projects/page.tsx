@@ -13,7 +13,10 @@ import {
   Rows3,
   Users,
 } from "lucide-react";
+import { toast } from "sonner";
 import { useDashboard } from "@/components/providers/dashboard-provider";
+import { useAuth } from "@/components/providers/auth-provider";
+import { apiFetch } from "@/lib/api/client";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
 import { RagBadge, PriorityBadge, MilestoneBadge } from "@/components/dashboard/status-badge";
 import { ComparisonBar, ProgressBar } from "@/components/dashboard/progress";
@@ -24,6 +27,8 @@ import { NoResults } from "@/components/dashboard/states";
 import { Pagination, SearchInput, SortHeader, useTableState } from "@/components/dashboard/table-tools";
 import { Segmented } from "@/components/dashboard/segmented";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -93,7 +98,8 @@ function ProjectsFallback() {
 function ProjectsView() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { model } = useDashboard();
+  const { model, refresh } = useDashboard();
+  const { hasPermission } = useAuth();
   const [query, setQuery] = React.useState("");
   const [rag, setRag] = React.useState<RagStatus | "all">("all");
   const [priority, setPriority] = React.useState<"all" | "high" | "medium" | "low">("all");
@@ -105,6 +111,9 @@ function ProjectsView() {
     Boolean(searchParams.get("project")),
   );
   const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set());
+  const [addOpen, setAddOpen] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
+  const [form, setForm] = React.useState({ name:"", client:"Northwind Retail", businessUnit:"Customer Experience", workType:"Voice", priority:"medium", managerId:"FKL-001", assistantManagerId:"FKL-004", operationsManagerId:"FKL-006", seniorManagerId:"FKL-008", startDate:"2026-12-03", endDate:"2027-12-03", eta:"2027-12-03", projectAHT:300, actualAHT:300, plannedProduction:10000, actualProduction:0 });
   const table = useTableState<SortColumn>("code");
 
   const metricsByProject = React.useMemo(
@@ -419,6 +428,21 @@ function ProjectsView() {
             >
               <ListFilter className="size-3" /> Reset
             </Button>
+            {hasPermission("projects.write") ? (
+              <Dialog open={addOpen} onOpenChange={setAddOpen}>
+                <DialogTrigger render={<Button size="sm" />}>Add project</DialogTrigger>
+                <DialogContent>
+                  <DialogHeader><DialogTitle>Add project</DialogTitle></DialogHeader>
+                  <form className="space-y-3" onSubmit={async (e) => { e.preventDefault(); setSaving(true); try { await apiFetch("/projects", { method:"POST", body: JSON.stringify(form) }); toast.success("Project created"); setAddOpen(false); await refresh(); } catch (err: unknown) { toast.error("Create failed",{description: err instanceof Error ? err.message : String(err)}); } finally { setSaving(false);} }}>
+                    <Input placeholder="Project name" value={form.name} onChange={(e)=>setForm({...form,name:e.target.value})} required />
+                    <Input placeholder="Client" value={form.client} onChange={(e)=>setForm({...form,client:e.target.value})} required />
+                    <Input placeholder="Business unit" value={form.businessUnit} onChange={(e)=>setForm({...form,businessUnit:e.target.value})} required />
+                    <Input placeholder="ETA (YYYY-MM-DD)" value={form.eta} onChange={(e)=>setForm({...form,eta:e.target.value})} required />
+                    <div className="flex gap-2"><Button type="submit" disabled={saving}>{saving?"Saving…":"Create"}</Button><Button type="button" variant="outline" onClick={()=>setAddOpen(false)}>Cancel</Button></div>
+                  </form>
+                </DialogContent>
+              </Dialog>
+            ) : null}
           </div>
         </div>
 

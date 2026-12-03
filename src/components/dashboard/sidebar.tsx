@@ -11,14 +11,17 @@ import {
   Gauge,
   LayoutDashboard,
   LifeBuoy,
+  ScrollText,
   Settings,
   Sparkles,
   TriangleAlert,
+  UserCog,
   Users,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDashboard } from "@/components/providers/dashboard-provider";
+import { useAuth } from "@/components/providers/auth-provider";
 import { BrandLockup } from "@/components/dashboard/brand";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -118,6 +121,23 @@ const SECTIONS: NavSection[] = [
       },
     ],
   },
+  {
+    label: "Admin",
+    entries: [
+      {
+        href: "/users",
+        label: "Users & Roles",
+        icon: UserCog,
+        description: "User management and permissions",
+      },
+      {
+        href: "/audit",
+        label: "Audit Log",
+        icon: ScrollText,
+        description: "System activity and change history",
+      },
+    ],
+  },
 ];
 
 function NavRow({
@@ -180,10 +200,15 @@ function NavRow({
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const { openAlerts, model } = useDashboard();
+  const { hasPermission } = useAuth();
   const critical = openAlerts.filter((alert) => alert.severity === "critical").length;
   const needsCapacity = model.plans.filter(
     (plan) => plan.recommendation === "add" || plan.recommendation === "investigate",
   ).length;
+  const visibleSections = SECTIONS.filter((section) => {
+    if (section.label !== "Admin") return true;
+    return hasPermission("users.read") || hasPermission("audit.read");
+  }).map((section) => section.label === "Admin" ? ({...section, entries: section.entries.filter((e) => (e.href === "/users" ? hasPermission("users.read") : e.href === "/audit" ? hasPermission("audit.read") : true))}) : section);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -220,7 +245,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
       <ScrollArea className="min-h-0 flex-1 px-3">
         <nav aria-label="Primary" className="space-y-4 pb-4">
-          {SECTIONS.map((section, sectionIndex) => (
+          {visibleSections.map((section, sectionIndex) => (
             <div key={section.label}>
               <p
                 className={cn(

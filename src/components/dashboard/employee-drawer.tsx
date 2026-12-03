@@ -24,7 +24,6 @@ import { AvatarChip } from "@/components/dashboard/avatar";
 import { EmploymentBadge, MovementBadge } from "@/components/dashboard/status-badge";
 import { ProgressBar } from "@/components/dashboard/progress";
 import { ExportButton } from "@/components/dashboard/export-button";
-import { DEMO_SNAPSHOT } from "@/lib/services";
 import { computeProjectMetrics } from "@/lib/calculations";
 import { formatAHT, formatPercent } from "@/lib/utils/format";
 import { diffDays, formatDate } from "@/lib/utils/date";
@@ -72,7 +71,7 @@ export function EmployeeDrawer({
         model.assumptions,
       )
     : null;
-  const movements = DEMO_SNAPSHOT.movements
+  const movements = model.movements
     .filter((movement) => movement.employeeId === employee.id)
     .sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate));
   const efficiency =

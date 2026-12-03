@@ -9,7 +9,10 @@ import {
   UserRoundCheck,
   Users,
 } from "lucide-react";
+import { toast } from "sonner";
 import { useDashboard } from "@/components/providers/dashboard-provider";
+import { useAuth } from "@/components/providers/auth-provider";
+import { apiFetch } from "@/lib/api/client";
 import { PageHeader, Panel } from "@/components/dashboard/page-header";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { AvatarChip } from "@/components/dashboard/avatar";
@@ -20,6 +23,8 @@ import { EmployeeDrawer } from "@/components/dashboard/employee-drawer";
 import { EmptyState } from "@/components/dashboard/states";
 import { Pagination, SearchInput, SortHeader, useTableState } from "@/components/dashboard/table-tools";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectContent,
@@ -43,13 +48,17 @@ import type { Designation, EmployeeStatus } from "@/types";
 type SortColumn = "name" | "designation" | "allocation" | "aht" | "joined";
 
 export default function EmployeeDirectoryPage() {
-  const { model, projectsById, resetFilters } = useDashboard();
+  const { model, projectsById, resetFilters, refresh } = useDashboard();
+  const { hasPermission } = useAuth();
   const [query, setQuery] = React.useState("");
   const [designation, setDesignation] = React.useState<Designation | "all">("all");
   const [status, setStatus] = React.useState<EmployeeStatus | "all">("all");
   const [location, setLocation] = React.useState<string>("all");
   const [selected, setSelected] = React.useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
+  const [addOpen, setAddOpen] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
+  const [form, setForm] = React.useState({ name: "", email: "", designation: "Analyst", employmentType: "FTE", location: "Bengaluru", managerId: "FKL-001", joinedOn: "2026-12-03", weeklyCapacityHours: 40, expectedAHT: 300, actualAHT: 300 });
   const table = useTableState<SortColumn>("name");
 
   const locations = React.useMemo(
@@ -302,6 +311,32 @@ export default function EmployeeDirectoryPage() {
             >
               Clear
             </Button>
+            {hasPermission("employees.write") ? (
+              <Dialog open={addOpen} onOpenChange={setAddOpen}>
+                <DialogTrigger render={<Button size="sm" />}>Add employee</DialogTrigger>
+                <DialogContent>
+                  <DialogHeader><DialogTitle>Add employee</DialogTitle></DialogHeader>
+                  <form className="space-y-3" onSubmit={async (e) => {
+                    e.preventDefault(); setSaving(true);
+                    try {
+                      await apiFetch("/employees", { method: "POST", body: JSON.stringify({ ...form, skills: [] }) });
+                      toast.success("Employee created");
+                      setAddOpen(false);
+                      await refresh();
+                    } catch (err: any) { toast.error("Create failed", { description: err?.message }); }
+                    finally { setSaving(false); }
+                  }}>
+                    <Input placeholder="Full name" value={form.name} onChange={(e)=>setForm({...form, name:e.target.value})} required />
+                    <Input placeholder="Email" type="email" value={form.email} onChange={(e)=>setForm({...form, email:e.target.value})} required />
+                    <Input placeholder="Designation" value={form.designation} onChange={(e)=>setForm({...form, designation:e.target.value})} required />
+                    <Input placeholder="Location" value={form.location} onChange={(e)=>setForm({...form, location:e.target.value})} required />
+                    <Input placeholder="Manager code (FKL-001)" value={form.managerId} onChange={(e)=>setForm({...form, managerId:e.target.value})} />
+                    <Input placeholder="Joined on (YYYY-MM-DD)" value={form.joinedOn} onChange={(e)=>setForm({...form, joinedOn:e.target.value})} required />
+                    <div className="flex gap-2"><Button type="submit" disabled={saving}>{saving ? "Saving…" : "Create"}</Button><Button type="button" variant="outline" onClick={()=>setAddOpen(false)}>Cancel</Button></div>
+                  </form>
+                </DialogContent>
+              </Dialog>
+            ) : null}
           </div>
         </div>
 

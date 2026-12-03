@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useTheme } from "next-themes";
+import { useTheme } from "@/components/providers/theme-provider";
 import {
   Bell,
   ChevronDown,
@@ -19,7 +19,8 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useDashboard, CURRENT_USER } from "@/components/providers/dashboard-provider";
+import { useDashboard } from "@/components/providers/dashboard-provider";
+import { useAuth } from "@/components/providers/auth-provider";
 import { AvatarChip } from "@/components/dashboard/avatar";
 import { FreshnessIndicator } from "@/components/dashboard/demo-badge";
 import { DateRangeSelect, FilterPopover } from "@/components/dashboard/filter-controls";
@@ -261,6 +262,10 @@ function NotificationMenu() {
 
 function ProfileMenu() {
   const router = useRouter();
+  const { user, logout } = useAuth();
+  const name = user?.fullName ?? "User";
+  const role = user?.role === "SUPERUSER" ? "Superuser" : user?.role === "ADMIN" ? "Admin" : "Viewer";
+  const email = user?.email ?? "";
 
   return (
     <DropdownMenu>
@@ -273,21 +278,21 @@ function ProfileMenu() {
           />
         }
       >
-        <AvatarChip name={CURRENT_USER.name} tint="#c8e7d3" size="sm" />
+        <AvatarChip name={name} tint="#c8e7d3" size="sm" />
         <span className="hidden text-left leading-tight xl:block">
-          <span className="block text-[11.5px] font-semibold">{CURRENT_USER.name}</span>
-          <span className="block text-[9.5px] text-muted-foreground">{CURRENT_USER.role}</span>
+          <span className="block text-[11.5px] font-semibold">{name}</span>
+          <span className="block text-[9.5px] text-muted-foreground">{role}</span>
         </span>
         <ChevronDown aria-hidden className="hidden size-3 text-muted-foreground sm:block" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex items-center gap-2 py-1.5">
-            <AvatarChip name={CURRENT_USER.name} tint="#c8e7d3" size="sm" />
+            <AvatarChip name={name} tint="#c8e7d3" size="sm" />
             <span className="min-w-0">
-              <span className="block truncate text-[12px] font-semibold">{CURRENT_USER.name}</span>
+              <span className="block truncate text-[12px] font-semibold">{name}</span>
               <span className="block truncate text-[10px] text-muted-foreground">
-                {CURRENT_USER.email}
+                {email}
               </span>
             </span>
           </DropdownMenuLabel>
@@ -308,12 +313,7 @@ function ProfileMenu() {
         <DropdownMenuSeparator />
         <DropdownMenuItem
           variant="destructive"
-          onClick={() =>
-            toast.info("Demo session", {
-              description:
-                "Authentication is not connected in this demo. Sign-out is intentionally disabled.",
-            })
-          }
+          onClick={() => { void logout(); }}
         >
           <LogOut /> Sign out
         </DropdownMenuItem>

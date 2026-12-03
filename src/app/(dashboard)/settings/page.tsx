@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useTheme } from "next-themes";
+import { useTheme } from "@/components/providers/theme-provider";
 import type { LucideIcon } from "lucide-react";
 import {
   ArrowUpRight,
@@ -760,10 +760,10 @@ export default function SettingsPage() {
     updateNotificationSettings({ enabledCategories: next });
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!emailIsValid) {
       toast.error("Check the company email", {
-        description: "Enter a valid address before marking the notification settings as saved.",
+        description: "Enter a valid address before saving notification settings.",
       });
       return;
     }
@@ -779,12 +779,16 @@ export default function SettingsPage() {
       });
       return;
     }
-    setSavedSnapshot(settingsSignature(notificationSettings));
-    setLastSavedAt(new Date().toISOString());
-    toast.success("Notification preferences saved", {
-      description:
-        "Saved for this demo session. No email, recipient list or credential was stored or transmitted.",
-    });
+    try {
+      await saveNotificationSettings(notificationSettings);
+      setSavedSnapshot(settingsSignature(notificationSettings));
+      setLastSavedAt(new Date().toISOString());
+      toast.success("Notification preferences saved", {
+        description: "Settings were saved to the database.",
+      });
+    } catch (err: any) {
+      toast.error("Save failed", { description: err?.message || "Could not save settings." });
+    }
   };
 
   const handleDiscard = () => {
@@ -801,14 +805,16 @@ export default function SettingsPage() {
     });
   };
 
-  const handleResetNotifications = () => {
+  const handleResetNotifications = async () => {
     updateNotificationSettings(baseline);
-    setSavedSnapshot(settingsSignature(baseline));
-    setLastSavedAt(null);
-    toast.success("Notification settings reset", {
-      description:
-        "The demo baseline has been restored. No email is sent and no credentials are stored.",
-    });
+    try {
+      await saveNotificationSettings(baseline);
+      setSavedSnapshot(settingsSignature(baseline));
+      setLastSavedAt(null);
+      toast.success("Notification settings reset", { description: "The baseline settings were restored and saved." });
+    } catch (err: any) {
+      toast.error("Reset failed", { description: err?.message || "Could not reset settings." });
+    }
   };
 
   const handleEnableAll = () => {

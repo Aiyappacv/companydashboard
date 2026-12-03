@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.core.config import settings
+from app.db.base import Base
+from app.db.session import SessionLocal, engine
+import app.models  # noqa: F401
+from app.services.seed_service import seed_if_empty
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Create tables for local/dev convenience; production should use Alembic.
+    Base.metadata.create_all(bind=engine)
+    if settings.seed_demo_data:
+        db = SessionLocal()
+        try:
+            seed_if_empty(db, settings.seed_superuser_email, settings.seed_superuser_password)
+        finally:
+            db.close()
+    yield
+
+
+app = FastAPI(title="FALLKM Dashboard API", version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+from app.api.routes.auth import router as auth_router  # noqa: E402
+from app.api.routes.dashboard import router as dashboard_router  # noqa: E402
+from app.api.routes.alerts import router as alerts_router  # noqa: E402
+from app.api.routes.settings import router as settings_router  # noqa: E402
+from app.api.routes.employees import router as employees_router  # noqa: E402
+from app.api.routes.projects import router as projects_router  # noqa: E402
+from app.api.routes.audit import router as audit_router  # noqa: E402
+from app.api.routes.users import router as users_router  # noqa: E402
+from app.api.routes.reports import router as reports_router  # noqa: E402
+from app.api.routes.imports import router as imports_router  # noqa: E402
+from app.api.routes.workforce import router as workforce_router  # noqa: E402
+
+app.include_router(auth_router, prefix="/api/v1")
+app.include_router(dashboard_router, prefix="/api/v1")
+app.include_router(alerts_router, prefix="/api/v1")
+app.include_router(settings_router, prefix="/api/v1")
+app.include_router(employees_router, prefix="/api/v1")
+app.include_router(projects_router, prefix="/api/v1")
+app.include_router(audit_router, prefix="/api/v1")
+app.include_router(users_router, prefix="/api/v1")
+app.include_router(reports_router, prefix="/api/v1")
+app.include_router(imports_router, prefix="/api/v1")
+app.include_router(workforce_router, prefix="/api/v1")
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}

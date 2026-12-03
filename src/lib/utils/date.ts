@@ -8,10 +8,13 @@ const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "S
 const WEEKDAYS_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
 export function parseDate(iso: string): Date {
-  return new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+  const safe = typeof iso === "string" && iso.length >= 10 ? iso.slice(0, 10) : DATA_AS_OF_ISO;
+  const d = new Date(`${safe}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? new Date(`${DATA_AS_OF_ISO}T00:00:00Z`) : d;
 }
 
 export function toISODate(date: Date): string {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return DATA_AS_OF_ISO;
   return date.toISOString().slice(0, 10);
 }
 

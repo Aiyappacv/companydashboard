@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Numeric,
+    SmallInteger,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, TimestampMixin
+from app.models.enums import (
+    EmployeeLifecycle,
+    EmploymentType,
+    ManagerRole,
+    MovementType,
+    pg_enum,
+)
+from app.models.auth import new_uuid
+
+
+class Employee(Base, TimestampMixin):
+    __tablename__ = "employees"
+    __table_args__ = (
+        CheckConstraint("manager_id IS DISTINCT FROM id", name="ck_employees_manager_not_self"),
+        CheckConstraint("weekly_capacity_hours >= 0 AND weekly_capacity_hours <= 168", name="ck_employees_weekly_capacity"),
+        CheckConstraint("expected_aht_seconds >= 0", name="ck_employees_expected_aht"),
+        CheckConstraint("actual_aht_seconds >= 0", name="ck_employees_actual_aht"),
+        CheckConstraint("production_progress >= 0 AND production_progress <= 1.2", name="ck_employees_progress"),
+        Index("ix_employees_manager_id", "manager_id"),
+        Index("ix_employees_designation_id", "designation_id"),
+        Index("ix_employees_manager_role", "manager_role"),
+        Index("ix_employees_employment_status", "employment_status"),
+        Index("ix_employees_deleted_at", "deleted_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    employee_code: Mapped[str] = mapped_column(String(16), unique=True, nullable=False)
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    designation_id: Mapped[int] = mapped_column(
+        SmallInteger, ForeignKey("designations.id", ondelete="RESTRICT"), nullable=False
+    )
+    employment_type: Mapped[EmploymentType] = mapped_column(
+        pg_enum(EmploymentType, "employment_type"), nullable=False
+    )
+    manager_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="SET NULL")
+    )
+    manager_role: Mapped[ManagerRole | None] = mapped_column(
+        pg_enum(ManagerRole, "manager_role")
+    )
+    location_id: Mapped[int] = mapped_column(
+        SmallInteger, ForeignKey("locations.id", ondelete="RESTRICT"), nullable=False
+    )
+    joined_on: Mapped[date] = mapped_column(nullable=False)
+    weekly_capacity_hours: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("40")
+    )
+    expected_aht_seconds: Mapped[Decimal] = mapped_column(
+        Numeric(8, 2), nullable=False, default=Decimal("0")
+    )
+    actual_aht_seconds: Mapped[Decimal] = mapped_column(
+        Numeric(8, 2), nullable=False, default=Decimal("0")
+    )
+    production_progress: Mapped[Decimal] = mapped_column(
+        Numeric(6, 4), nullable=False, default=Decimal("0")
+    )
+    employment_status: Mapped[EmployeeLifecycle] = mapped_column(
+        pg_enum(EmployeeLifecycle, "employee_lifecycle"),
+        nullable=False,
+        default=EmployeeLifecycle.ACTIVE,
+    )
+    avatar_tint: Mapped[str | None] = mapped_column(String(7))
+    notes: Mapped[str | None] = mapped_column(Text)
+    deleted_at: Mapped[datetime | None] = mapped_column()
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL")
+    )
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL")
+    )
+
+    designation: Mapped["Designation"] = relationship("Designation", lazy="joined")
+    location: Mapped["Location"] = relationship("Location", lazy="joined")
+    manager: Mapped["Employee | None"] = relationship("Employee", remote_side=[id], foreign_keys=[manager_id])
+    skills: Mapped[list["EmployeeSkill"]] = relationship(
+        back_populates="employee", cascade="all, delete-orphan"
+    )
+    assignments: Mapped[list["ProjectAssignment"]] = relationship(back_populates="employee")
+
+
+class EmployeeSkill(Base):
+    __tablename__ = "employee_skills"
+
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), primary_key=True
+    )
+    skill_id: Mapped[int] = mapped_column(
+        ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True
+    )
+    proficiency: Mapped[int | None] = mapped_column(
+        SmallInteger, CheckConstraint("proficiency BETWEEN 1 AND 5", name="ck_employee_skills_proficiency")
+    )
+
+    employee: Mapped["Employee"] = relationship(back_populates="skills")
+    skill: Mapped["Skill"] = relationship("Skill", lazy="joined")
+
+
+class ProjectAssignment(Base, TimestampMixin):
+    __tablename__ = "project_assignments"
+    __table_args__ = (
+        CheckConstraint("allocation_percent >= 0 AND allocation_percent <= 100", name="ck_assignments_allocation"),
+        CheckConstraint("end_date IS NULL OR end_date >= start_date", name="ck_assignments_dates"),
+        Index("ix_assignments_project_end", "project_id", "end_date"),
+        Index("ix_assignments_employee_start", "employee_id", "start_date"),
+        Index("ix_assignments_deleted_at", "deleted_at"),
+        Index(
+            "uq_employee_active_primary_assignment",
+            "employee_id",
+            unique=True,
+            postgresql_where=text("is_primary AND end_date IS NULL AND deleted_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    legacy_id: Mapped[str | None] = mapped_column(String(40), unique=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False
+    )
+    role_designation_id: Mapped[int] = mapped_column(
+        SmallInteger, ForeignKey("designations.id", ondelete="RESTRICT"), nullable=False
+    )
+    allocation_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    start_date: Mapped[date] = mapped_column(nullable=False)
+    end_date: Mapped[date | None] = mapped_column()
+    employment_type: Mapped[EmploymentType] = mapped_column(
+        pg_enum(EmploymentType, "employment_type"), nullable=False
+    )
+    is_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    notes: Mapped[str | None] = mapped_column(Text)
+    deleted_at: Mapped[datetime | None] = mapped_column()
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL")
+    )
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL")
+    )
+
+    employee: Mapped["Employee"] = relationship(back_populates="assignments", lazy="joined")
+    project: Mapped["Project"] = relationship("Project", lazy="joined")
+    role_designation: Mapped["Designation"] = relationship("Designation", lazy="joined")
+
+
+class EmployeeMovement(Base):
+    __tablename__ = "employee_movements"
+    __table_args__ = (
+        CheckConstraint("allocation_before >= 0 AND allocation_before <= 100", name="ck_movements_alloc_before"),
+        CheckConstraint("allocation_after >= 0 AND allocation_after <= 100", name="ck_movements_alloc_after"),
+        Index("ix_movements_employee_effective", "employee_id", "effective_date"),
+        Index("ix_movements_new_project_effective", "new_project_id", "effective_date"),
+        Index("ix_movements_previous_project_effective", "previous_project_id", "effective_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    legacy_id: Mapped[str | None] = mapped_column(String(40), unique=True)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False
+    )
+    movement_type: Mapped[MovementType] = mapped_column(
+        pg_enum(MovementType, "movement_type"), nullable=False
+    )
+    previous_project_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT")
+    )
+    new_project_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT")
+    )
+    previous_designation_id: Mapped[int] = mapped_column(
+        SmallInteger, ForeignKey("designations.id", ondelete="RESTRICT"), nullable=False
+    )
+    new_designation_id: Mapped[int] = mapped_column(
+        SmallInteger, ForeignKey("designations.id", ondelete="RESTRICT"), nullable=False
+    )
+    effective_date: Mapped[date] = mapped_column(nullable=False)
+    allocation_before: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    allocation_after: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    approved_by_employee_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="SET NULL")
+    )
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL")
+    )
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    employee: Mapped["Employee"] = relationship("Employee", foreign_keys=[employee_id], lazy="joined")
+    previous_project: Mapped["Project | None"] = relationship("Project", foreign_keys=[previous_project_id], lazy="joined")
+    new_project: Mapped["Project | None"] = relationship("Project", foreign_keys=[new_project_id], lazy="joined")
+    previous_designation: Mapped["Designation"] = relationship("Designation", foreign_keys=[previous_designation_id], lazy="joined")
+    new_designation: Mapped["Designation"] = relationship("Designation", foreign_keys=[new_designation_id], lazy="joined")
+    approver: Mapped["Employee | None"] = relationship("Employee", foreign_keys=[approved_by_employee_id], lazy="joined")
+
+
+class EmployeeProductivitySnapshot(Base):
+    __tablename__ = "employee_productivity_snapshots"
+    __table_args__ = (
+        CheckConstraint("week_end_date >= week_start_date", name="ck_snapshots_week_dates"),
+        CheckConstraint("expected_aht_seconds >= 0", name="ck_snapshots_expected_aht"),
+        CheckConstraint("actual_aht_seconds >= 0", name="ck_snapshots_actual_aht"),
+        CheckConstraint("units_processed >= 0", name="ck_snapshots_units"),
+        CheckConstraint("allocation_percent >= 0 AND allocation_percent <= 100", name="ck_snapshots_allocation"),
+        Index("ix_snapshots_project_week", "project_id", "week_start_date"),
+        Index("ix_snapshots_employee_week", "employee_id", "week_start_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False
+    )
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT")
+    )
+    week_start_date: Mapped[date] = mapped_column(nullable=False)
+    week_end_date: Mapped[date] = mapped_column(nullable=False)
+    expected_aht_seconds: Mapped[Decimal] = mapped_column(Numeric(8, 2), nullable=False)
+    actual_aht_seconds: Mapped[Decimal] = mapped_column(Numeric(8, 2), nullable=False)
+    units_processed: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    allocation_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
+    source: Mapped[str] = mapped_column(String(24), nullable=False, default="system")
+    created_at: Mapped[datetime] = mapped_column(nullable=False)

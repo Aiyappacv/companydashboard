@@ -3,7 +3,6 @@
 import * as React from "react";
 import type {
   Alert,
-  AlertEvent,
   AlertStatus,
   DashboardFilters,
   EmailPreview,
@@ -12,13 +11,10 @@ import type {
   Project,
   ProjectManager,
 } from "@/types";
-import {
-  buildDashboardModel,
-  DEFAULT_FILTERS,
-  type DashboardModel,
-} from "@/lib/services";
+import { DEFAULT_FILTERS, type DashboardModel } from "@/lib/services";
+import { apiFetch } from "@/lib/api/client";
 import { formatDateTime } from "@/lib/utils/date";
-import { DEFAULT_NOTIFICATION_SETTINGS } from "@/lib/data/demo";
+import { useAuth } from "@/components/providers/auth-provider";
 
 export const CURRENT_USER = {
   name: "Ananya Rao",
@@ -27,10 +23,41 @@ export const CURRENT_USER = {
   employeeId: "FKL-001",
 };
 
-type AlertOverride = Pick<Alert, "status" | "owner" | "history">;
+const EMPTY_MODEL: DashboardModel = {
+  asOf: "2026-12-02T09:30:00+05:30",
+  asOfDate: "2026-12-02",
+  filters: DEFAULT_FILTERS,
+  projects: [],
+  allProjects: [],
+  employees: [],
+  allEmployees: [],
+  assignments: [],
+  managers: [],
+  movements: [],
+  alerts: [],
+  metrics: [],
+  allMetrics: [],
+  plans: [],
+  summary: {
+    totalActiveProjects: 0, totalWorkforce: 0, fteHeadcount: 0, contractHeadcount: 0,
+    overallUtilization: 0, onTrack: 0, atRisk: 0, delayed: 0, overallProgress: 0,
+    capacityAvailableFte: 0, capacityAvailableHours: 0, allocatedHeadcount: 0, availableHeadcount: 0,
+    plannedHours: 0, actualHours: 0, expectedAHT: 0, actualAHT: 0,
+  },
+  notificationSettings: {
+    companyEmail: "", enabledCategories: [], minimumSeverity: "high", frequency: "immediate",
+    escalationAfterMinutes: 30, escalationRecipients: "", includeProjectDetails: true,
+    sendCriticalImmediately: true, quietHoursEnabled: true, quietHoursStart: "22:00", quietHoursEnd: "07:00",
+  },
+  assumptions: { hoursPerDay: 8, targetUtilization: 0.85, contractFteFactor: 0.85, addThreshold: 1.2, reduceThreshold: 1.2, ahtTolerance: 0.08 },
+  generatedAt: "2026-12-02T09:30:00+05:30",
+};
 
 interface DashboardContextValue {
   model: DashboardModel;
+  loading: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
   filters: DashboardFilters;
   setFilters: (patch: Partial<DashboardFilters>) => void;
   resetFilters: () => void;
@@ -38,46 +65,68 @@ interface DashboardContextValue {
   alerts: Alert[];
   openAlerts: Alert[];
   alertCounts: Record<AlertStatus, number>;
-  acknowledgeAlert: (id: string, note?: string) => void;
-  assignAlert: (id: string, owner: string, note?: string) => void;
-  resolveAlert: (id: string, note?: string) => void;
-  reopenAlert: (id: string) => void;
+  acknowledgeAlert: (id: string, note?: string) => Promise<void>;
+  assignAlert: (id: string, owner: string, note?: string) => Promise<void>;
+  resolveAlert: (id: string, note?: string) => Promise<void>;
+  reopenAlert: (id: string) => Promise<void>;
   notificationSettings: NotificationSettings;
   updateNotificationSettings: (patch: Partial<NotificationSettings>) => void;
+  saveNotificationSettings: (settings?: NotificationSettings) => Promise<void>;
   buildEmailPreview: (alert: Alert) => EmailPreview;
   projectsById: Map<string, Project>;
   managersById: Map<string, ProjectManager>;
   employeesById: Map<string, Employee>;
-  getManagerHierarchy: (project: Project) => {
-    role: string;
-    manager: ProjectManager | null;
-  }[];
+  getManagerHierarchy: (project: Project) => { role: string; manager: ProjectManager | null }[];
 }
 
 const DashboardContext = React.createContext<DashboardContextValue | null>(null);
 
-function event(action: string, note?: string): AlertEvent {
-  return {
-    id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    at: new Date().toISOString(),
-    actor: CURRENT_USER.name,
-    action,
-    note,
-  };
+function qs(filters: DashboardFilters): string {
+  const p = new URLSearchParams();
+  (Object.keys(filters) as Array<keyof DashboardFilters>).forEach((k) => {
+    const v = filters[k];
+    if (v !== undefined && v !== null && String(v) !== "") p.set(k, String(v));
+  });
+  const s = p.toString();
+  return s ? `?${s}` : "";
 }
 
 export function DashboardProvider({ children }: { children: React.ReactNode }) {
+  const { user, loading: authLoading } = useAuth();
   const [filters, setFiltersState] = React.useState<DashboardFilters>(DEFAULT_FILTERS);
-  const [overrides, setOverrides] = React.useState<Record<string, AlertOverride>>({});
-  const [notificationSettings, setNotificationSettings] =
-    React.useState<NotificationSettings>(DEFAULT_NOTIFICATION_SETTINGS);
+  const [model, setModel] = React.useState<DashboardModel>(EMPTY_MODEL);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
+  const [notificationDraft, setNotificationDraft] = React.useState<NotificationSettings | null>(null);
 
-  const model = React.useMemo(() => buildDashboardModel(filters), [filters]);
+  const refresh = React.useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await apiFetch<{ data: DashboardModel }>(`/dashboard${qs(filters)}`);
+      setModel(res.data);
+      setNotificationDraft(res.data.notificationSettings);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to load dashboard");
+    } finally {
+      setLoading(false);
+    }
+  }, [user, filters]);
+
+  React.useEffect(() => {
+    if (authLoading) return;
+    if (!user) {
+      const t = setTimeout(() => { setModel(EMPTY_MODEL); setLoading(false); }, 0);
+      return () => clearTimeout(t);
+    }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch on auth/filter change
+    void refresh();
+  }, [authLoading, user, refresh]);
 
   const setFilters = React.useCallback((patch: Partial<DashboardFilters>) => {
     setFiltersState((current) => ({ ...current, ...patch }));
   }, []);
-
   const resetFilters = React.useCallback(() => setFiltersState(DEFAULT_FILTERS), []);
 
   const activeFilterCount = React.useMemo(() => {
@@ -90,218 +139,85 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     return count;
   }, [filters]);
 
-  const alerts = React.useMemo(
-    () =>
-      model.alerts.map((alert) => {
-        const override = overrides[alert.id];
-        return override ? { ...alert, ...override } : alert;
-      }),
-    [model.alerts, overrides],
-  );
+  const alerts = model.alerts;
+  const openAlerts = React.useMemo(() => alerts.filter((a) => a.status !== "resolved"), [alerts]);
+  const alertCounts = React.useMemo(() => alerts.reduce((acc, a) => { acc[a.status] += 1; return acc; }, { open: 0, acknowledged: 0, resolved: 0 } as Record<AlertStatus, number>), [alerts]);
 
-  const openAlerts = React.useMemo(
-    () => alerts.filter((alert) => alert.status !== "resolved"),
-    [alerts],
-  );
+  const mutateAlert = React.useCallback(async (id: string, action: string, body?: Record<string, unknown>) => {
+    await apiFetch(`/alerts/${encodeURIComponent(id)}/${action}`, { method: "POST", body: JSON.stringify(body ?? {}) });
+    await refresh();
+  }, [refresh]);
 
-  const alertCounts = React.useMemo(
-    () =>
-      alerts.reduce(
-        (acc, alert) => {
-          acc[alert.status] += 1;
-          return acc;
-        },
-        { open: 0, acknowledged: 0, resolved: 0 } as Record<AlertStatus, number>,
-      ),
-    [alerts],
-  );
+  const acknowledgeAlert = React.useCallback(async (id: string, note?: string) => { await mutateAlert(id, "acknowledge", { note }); }, [mutateAlert]);
+  const assignAlert = React.useCallback(async (id: string, owner: string, note?: string) => { await mutateAlert(id, "assign", { owner, note }); }, [mutateAlert]);
+  const resolveAlert = React.useCallback(async (id: string, note?: string) => { await mutateAlert(id, "resolve", { note }); }, [mutateAlert]);
+  const reopenAlert = React.useCallback(async (id: string) => { await mutateAlert(id, "reopen", {}); }, [mutateAlert]);
 
-  const acknowledgeAlert = React.useCallback((id: string, note?: string) => {
-    setOverrides((current) => {
-      const alert = model.alerts.find((candidate) => candidate.id === id);
-      if (!alert) return current;
-      const base = current[id] ?? {
-        status: alert.status,
-        owner: alert.owner,
-        history: alert.history,
-      };
-      return {
-        ...current,
-        [id]: {
-          ...base,
-          status: "acknowledged",
-          history: [...base.history, event("Acknowledged", note)],
-        },
-      };
-    });
-  }, [model.alerts]);
+  const notificationSettings = notificationDraft ?? model.notificationSettings;
+  const updateNotificationSettings = React.useCallback((patch: Partial<NotificationSettings>) => {
+    setNotificationDraft((cur) => ({ ...(cur ?? model.notificationSettings), ...patch }));
+  }, [model.notificationSettings]);
 
-  const assignAlert = React.useCallback((id: string, owner: string, note?: string) => {
-    setOverrides((current) => {
-      const alert = model.alerts.find((candidate) => candidate.id === id);
-      if (!alert) return current;
-      const base = current[id] ?? {
-        status: alert.status,
-        owner: alert.owner,
-        history: alert.history,
-      };
-      return {
-        ...current,
-        [id]: {
-          ...base,
-          owner,
-          status: base.status === "open" ? "acknowledged" : base.status,
-          history: [...base.history, event(`Assigned to ${owner}`, note)],
-        },
-      };
-    });
-  }, [model.alerts]);
+  const saveNotificationSettings = React.useCallback(async (settings?: NotificationSettings) => {
+    const next = settings ?? notificationDraft ?? model.notificationSettings;
+    await apiFetch("/notification-settings", { method: "PUT", body: JSON.stringify(next) });
+    await refresh();
+  }, [notificationDraft, model.notificationSettings, refresh]);
 
-  const resolveAlert = React.useCallback((id: string, note?: string) => {
-    setOverrides((current) => {
-      const alert = model.alerts.find((candidate) => candidate.id === id);
-      if (!alert) return current;
-      const base = current[id] ?? {
-        status: alert.status,
-        owner: alert.owner,
-        history: alert.history,
-      };
-      return {
-        ...current,
-        [id]: {
-          ...base,
-          status: "resolved",
-          history: [...base.history, event("Resolved", note ?? "Resolved from the alert centre.")],
-        },
-      };
-    });
-  }, [model.alerts]);
+  const projectsById = React.useMemo(() => new Map(model.allProjects.map((p) => [p.id, p])), [model.allProjects]);
+  const managersById = React.useMemo(() => new Map(model.managers.map((m) => [m.employeeId, m])), [model.managers]);
+  const employeesById = React.useMemo(() => new Map(model.allEmployees.map((e) => [e.id, e])), [model.allEmployees]);
 
-  const reopenAlert = React.useCallback((id: string) => {
-    setOverrides((current) => {
-      const alert = model.alerts.find((candidate) => candidate.id === id);
-      if (!alert) return current;
-      const base = current[id] ?? {
-        status: alert.status,
-        owner: alert.owner,
-        history: alert.history,
-      };
-      return {
-        ...current,
-        [id]: {
-          ...base,
-          status: "open",
-          history: [...base.history, event("Reopened")],
-        },
-      };
-    });
-  }, [model.alerts]);
+  const getManagerHierarchy = React.useCallback((project: Project) => [
+    { role: "Project Manager", manager: managersById.get(project.managerId) ?? null },
+    { role: "Assistant Manager", manager: managersById.get(project.assistantManagerId) ?? null },
+    { role: "Operations Manager", manager: managersById.get(project.operationsManagerId) ?? null },
+    { role: "Senior Manager", manager: managersById.get(project.seniorManagerId) ?? null },
+  ].filter((e) => e.manager !== null), [managersById]);
 
-  const updateNotificationSettings = React.useCallback(
-    (patch: Partial<NotificationSettings>) => {
-      setNotificationSettings((current) => ({ ...current, ...patch }));
-    },
-    [],
-  );
-
-  const projectsById = React.useMemo(
-    () => new Map(model.allProjects.map((project) => [project.id, project])),
-    [model.allProjects],
-  );
-
-  const managersById = React.useMemo(
-    () => new Map(model.managers.map((manager) => [manager.employeeId, manager])),
-    [model.managers],
-  );
-
-  const employeesById = React.useMemo(
-    () => new Map(model.allEmployees.map((employee) => [employee.id, employee])),
-    [model.allEmployees],
-  );
-
-  const getManagerHierarchy = React.useCallback(
-    (project: Project) =>
-      [
-        { role: "Project Manager", manager: managersById.get(project.managerId) ?? null },
-        {
-          role: "Assistant Manager",
-          manager: managersById.get(project.assistantManagerId) ?? null,
-        },
-        {
-          role: "Operations Manager",
-          manager: managersById.get(project.operationsManagerId) ?? null,
-        },
-        { role: "Senior Manager", manager: managersById.get(project.seniorManagerId) ?? null },
-      ].filter((entry) => entry.manager !== null),
-    [managersById],
-  );
-
-  const buildEmailPreview = React.useCallback(
-    (alert: Alert): EmailPreview => {
-      const project = projectsById.get(alert.projectId);
-      const rows = [
-        { label: "Severity", value: alert.severity.toUpperCase() },
-        { label: "Project", value: project ? `${project.code} · ${project.name}` : "—" },
-        { label: "Client", value: project?.client ?? "—" },
-        { label: "Owner", value: alert.owner },
-        { label: "Detected", value: formatDateTime(alert.detectedAt) },
-        { label: "Metric", value: alert.metric },
-        { label: "Threshold", value: alert.threshold },
-        { label: "Category", value: alert.category.replaceAll("_", " ") },
-      ];
-      if (notificationSettings.includeProjectDetails && project) {
-        rows.push(
-          { label: "Project AHT", value: `${project.actualAHT}s actual / ${project.projectAHT}s plan` },
-          {
-            label: "Production",
-            value: `${project.actualProduction.toLocaleString("en-IN")} of ${project.plannedProduction.toLocaleString("en-IN")} units`,
-          },
-          { label: "ETA", value: project.eta },
-        );
-      }
-      return {
-        to: notificationSettings.companyEmail,
-        from: "FALLKM Ops Signals <signals@fallkm.tech>",
-        subject: `[${alert.severity.toUpperCase()}] ${alert.title}`,
-        severity: alert.severity,
-        intro: alert.description,
-        rows,
-        recommendedAction: alert.recommendedAction,
-        generatedAt: new Date().toISOString(),
-      };
-    },
-    [notificationSettings, projectsById],
-  );
+  const buildEmailPreview = React.useCallback((alert: Alert): EmailPreview => {
+    const project = projectsById.get(alert.projectId);
+    const rows = [
+      { label: "Severity", value: alert.severity.toUpperCase() },
+      { label: "Project", value: project ? `${project.code} · ${project.name}` : "—" },
+      { label: "Client", value: project?.client ?? "—" },
+      { label: "Owner", value: alert.owner },
+      { label: "Detected", value: formatDateTime(alert.detectedAt) },
+      { label: "Metric", value: alert.metric },
+      { label: "Threshold", value: alert.threshold },
+      { label: "Category", value: alert.category.replaceAll("_", " ") },
+    ];
+    if (model.notificationSettings.includeProjectDetails && project) {
+      rows.push(
+        { label: "Project AHT", value: `${project.actualAHT}s actual / ${project.projectAHT}s plan` },
+        { label: "Production", value: `${project.actualProduction.toLocaleString("en-IN")} of ${project.plannedProduction.toLocaleString("en-IN")} units` },
+        { label: "ETA", value: project.eta },
+      );
+    }
+    return {
+      to: model.notificationSettings.companyEmail,
+      from: "FALLKM Ops Signals <signals@fallkm.tech>",
+      subject: `[${alert.severity.toUpperCase()}] ${alert.title}`,
+      severity: alert.severity,
+      intro: alert.description,
+      rows,
+      recommendedAction: alert.recommendedAction,
+      generatedAt: new Date().toISOString(),
+    };
+  }, [model.notificationSettings, projectsById]);
 
   const value: DashboardContextValue = {
-    model,
-    filters,
-    setFilters,
-    resetFilters,
-    activeFilterCount,
-    alerts,
-    openAlerts,
-    alertCounts,
-    acknowledgeAlert,
-    assignAlert,
-    resolveAlert,
-    reopenAlert,
-    notificationSettings,
-    updateNotificationSettings,
-    buildEmailPreview,
-    projectsById,
-    managersById,
-    employeesById,
-    getManagerHierarchy,
+    model, loading, error, refresh, filters, setFilters, resetFilters, activeFilterCount,
+    alerts, openAlerts, alertCounts, acknowledgeAlert, assignAlert, resolveAlert, reopenAlert,
+    notificationSettings, updateNotificationSettings, saveNotificationSettings, buildEmailPreview,
+    projectsById, managersById, employeesById, getManagerHierarchy,
   };
 
   return <DashboardContext.Provider value={value}>{children}</DashboardContext.Provider>;
 }
 
 export function useDashboard(): DashboardContextValue {
-  const context = React.useContext(DashboardContext);
-  if (!context) {
-    throw new Error("useDashboard must be used inside <DashboardProvider>.");
-  }
-  return context;
+  const ctx = React.useContext(DashboardContext);
+  if (!ctx) throw new Error("useDashboard must be used inside <DashboardProvider>.");
+  return ctx;
 }

@@ -518,7 +518,7 @@ function AlertDetailSheet({
 }
 
 function NotificationSettingsPanel() {
-  const { notificationSettings, updateNotificationSettings } = useDashboard();
+  const { notificationSettings, updateNotificationSettings, saveNotificationSettings } = useDashboard();
   const [draft, setDraft] = React.useState<NotificationSettings>(notificationSettings);
   const dirty = JSON.stringify(draft) !== JSON.stringify(notificationSettings);
 
@@ -535,12 +535,15 @@ function NotificationSettingsPanel() {
     }));
   };
 
-  const save = (event: React.FormEvent<HTMLFormElement>) => {
+  const save = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     updateNotificationSettings(draft);
-    toast.success("Routing rules updated", {
-      description: "UI-only: no email was sent and no credentials were stored.",
-    });
+    try {
+      await saveNotificationSettings(draft);
+      toast.success("Routing rules updated", { description: "Notification settings saved to the database." });
+    } catch (err: any) {
+      toast.error("Save failed", { description: err?.message || "Could not save routing rules." });
+    }
   };
 
   const discard = () => {
