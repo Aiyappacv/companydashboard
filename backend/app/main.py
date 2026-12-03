@@ -1,9 +1,24 @@
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+
+class _IgnoreOpenAIModelProbeFilter(logging.Filter):
+    """Suppress noisy external OpenAI-compatible discovery probes.
+
+    This app is not OpenAI-compatible; some local tools probe /v1/models.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not ('"GET /v1/models HTTP/1.1" 404' in msg or '"GET /v1/models HTTP/1.1" 404 Not Found' in msg)
+
+
+logging.getLogger("uvicorn.access").addFilter(_IgnoreOpenAIModelProbeFilter())
 
 from app.core.config import settings
 from app.db.base import Base
