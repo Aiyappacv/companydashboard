@@ -18,7 +18,6 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { toast } from "sonner";
 import { useDashboard } from "@/components/providers/dashboard-provider";
 import { useAuth } from "@/components/providers/auth-provider";
 import { AvatarChip } from "@/components/dashboard/avatar";

@@ -62,8 +62,8 @@ export default function EmployeeDirectoryPage() {
   const [form, setForm] = React.useState({ name: "", email: "", designation: "Analyst", employmentType: "FTE", location: "Bengaluru", managerId: "FKL-001", joinedOn: "2026-12-03", weeklyCapacityHours: 40, expectedAHT: 300, actualAHT: 300 });
   const [importOpen, setImportOpen] = React.useState(false);
   const [importFile, setImportFile] = React.useState<File | null>(null);
-  const [importPreview, setImportPreview] = React.useState<any | null>(null);
-  const [pivotData, setPivotData] = React.useState<any | null>(null);
+  const [importPreview, setImportPreview] = React.useState<Record<string, unknown> | null>(null);
+  const [pivotData, setPivotData] = React.useState<Record<string, unknown> | null>(null);
   const [importing, setImporting] = React.useState(false);
   const [committing, setCommitting] = React.useState(false);
   const table = useTableState<SortColumn>("name");
@@ -181,7 +181,7 @@ export default function EmployeeDirectoryPage() {
 
   async function loadPivotData() {
     try {
-      const res = await apiFetch<{ data: any }>("/imports/employees/pivot");
+      const res = await apiFetch<{ data: Record<string, unknown> }>("/imports/employees/pivot");
       setPivotData(res.data);
     } catch {
       // workbook may not be present in deployed env; preview will include pivot when available
@@ -194,11 +194,11 @@ export default function EmployeeDirectoryPage() {
     try {
       const fd = new FormData();
       fd.append("file", importFile);
-      const res = await apiFetch<{ data: any }>("/imports/employees/preview", { method: "POST", body: fd });
+      const res = await apiFetch<{ data: Record<string, unknown> }>("/imports/employees/preview", { method: "POST", body: fd });
       setImportPreview(res.data);
-      toast.success("Preview ready", { description: `${res.data.summary?.totalRows ?? 0} rows validated. Review before committing.` });
-    } catch (err: any) {
-      toast.error("Preview failed", { description: err?.message });
+      toast.success("Preview ready", { description: `${(res.data.summary as Record<string, unknown> | undefined)?.totalRows ?? 0} rows validated. Review before committing.` });
+    } catch (err: unknown) {
+      toast.error("Preview failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
       setImporting(false);
     }
@@ -209,13 +209,13 @@ export default function EmployeeDirectoryPage() {
     setCommitting(true);
     try {
       const fd = new FormData();
-      fd.append("batchId", importPreview.batchId);
-      const res = await apiFetch<{ data: any }>("/imports/employees/commit", { method: "POST", body: fd });
-      toast.success("Headcount imported", { description: `Inserted ${res.data.inserted}, updated ${res.data.updated}, skipped ${res.data.skipped}.` });
+      fd.append("batchId", String(importPreview.batchId));
+      const res = await apiFetch<{ data: Record<string, unknown> }>("/imports/employees/commit", { method: "POST", body: fd });
+      toast.success("Headcount imported", { description: `Inserted ${String(res.data.inserted ?? "")}, updated ${String(res.data.updated ?? "")}, skipped ${String(res.data.skipped ?? "")}.` });
       setImportPreview(res.data);
       await refresh();
-    } catch (err: any) {
-      toast.error("Commit failed", { description: err?.message });
+    } catch (err: unknown) {
+      toast.error("Commit failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
       setCommitting(false);
     }
@@ -393,7 +393,7 @@ export default function EmployeeDirectoryPage() {
                       toast.success("Employee created");
                       setAddOpen(false);
                       await refresh();
-                    } catch (err: any) { toast.error("Create failed", { description: err?.message }); }
+                    } catch (err: unknown) { toast.error("Create failed", { description: err instanceof Error ? err.message : String(err) }); }
                     finally { setSaving(false); }
                   }}>
                     <Input placeholder="Full name" value={form.name} onChange={(e)=>setForm({...form, name:e.target.value})} required />
@@ -652,23 +652,28 @@ export default function EmployeeDirectoryPage() {
                 {committing ? "Committing…" : "Commit reviewed import"}
               </Button>
             </div>
-            {(importPreview?.pivot || pivotData) ? (
+            {(() => {
+              const pivot = (importPreview?.pivot ?? pivotData) as { headers?: string[]; rows?: Record<string, unknown>[] } | null | undefined;
+              if (!pivot) return null;
+              const headers = pivot.headers ?? [];
+              const rows = pivot.rows ?? [];
+              return (
               <div className="space-y-1 rounded-lg border border-border/60 p-3">
                 <div className="font-medium">Pivot_Raw_data (source sheet)</div>
                 <div className="max-h-56 overflow-auto rounded border border-border/50">
                   <table className="w-full text-[10px]">
                     <thead>
                       <tr className="bg-muted/30">
-                        {(((importPreview?.pivot || pivotData).headers) || []).map((h: string, i: number) => (
+                        {headers.map((h: string, i: number) => (
                           <th key={`${h}-${i}`} className="px-2 py-1 text-left">{h || `Column ${i + 1}`}</th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {(((importPreview?.pivot || pivotData).rows) || []).map((r: any, idx: number) => (
+                      {rows.map((r: Record<string, unknown>, idx: number) => (
                         <tr key={idx} className="border-t border-border/40">
-                          {(((importPreview?.pivot || pivotData).headers) || []).map((h: string, i: number) => (
-                            <td key={`${h}-${i}`} className="px-2 py-1">{r?.[h] ?? "—"}</td>
+                          {headers.map((h: string, i: number) => (
+                            <td key={`${h}-${i}`} className="px-2 py-1">{String(r?.[h] ?? "—")}</td>
                           ))}
                         </tr>
                       ))}
@@ -676,31 +681,36 @@ export default function EmployeeDirectoryPage() {
                   </table>
                 </div>
               </div>
-            ) : null}
+              );
+            })()}
             {importPreview ? (
               <div className="space-y-2 rounded-lg border border-border/60 p-3">
                 <div className="font-medium">Reconciliation report {importPreview.batchId ? `(Batch ${importPreview.batchId})` : ""}</div>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {[
-                    ["Total rows", importPreview.summary?.totalRows ?? importPreview.reconciliation?.totalRows],
-                    ["Valid", importPreview.summary?.validRows ?? importPreview.reconciliation?.validRows],
-                    ["Review", importPreview.summary?.reviewRows ?? importPreview.reconciliation?.reviewRows],
-                    ["Errors", importPreview.summary?.errorRows ?? importPreview.reconciliation?.errorRows],
-                    ["Missing EMP ID", importPreview.reconciliation?.missingEmpIdRows ?? importPreview.summary?.missingEmpIdRows],
-                    ["Duplicate EMP ID", importPreview.reconciliation?.duplicateEmpIdRows ?? importPreview.summary?.duplicateEmpIdRows],
-                    ["Duplicate Official ID", importPreview.reconciliation?.duplicateOfficialIdRows ?? importPreview.summary?.duplicateOfficialIdRows],
-                    ["Inserted", importPreview.inserted],
-                    ["Updated", importPreview.updated],
-                    ["Skipped", importPreview.skipped],
-                  ].map(([k, v]) => (
+                  {(() => {
+                    const summary = importPreview.summary as Record<string, unknown> | undefined;
+                    const reconciliation = importPreview.reconciliation as Record<string, unknown> | undefined;
+                    return [
+                      ["Total rows", summary?.totalRows ?? reconciliation?.totalRows],
+                      ["Valid", summary?.validRows ?? reconciliation?.validRows],
+                      ["Review", summary?.reviewRows ?? reconciliation?.reviewRows],
+                      ["Errors", summary?.errorRows ?? reconciliation?.errorRows],
+                      ["Missing EMP ID", reconciliation?.missingEmpIdRows ?? summary?.missingEmpIdRows],
+                      ["Duplicate EMP ID", reconciliation?.duplicateEmpIdRows ?? summary?.duplicateEmpIdRows],
+                      ["Duplicate Official ID", reconciliation?.duplicateOfficialIdRows ?? summary?.duplicateOfficialIdRows],
+                      ["Inserted", importPreview.inserted],
+                      ["Updated", importPreview.updated],
+                      ["Skipped", importPreview.skipped],
+                    ] as [string, unknown][];
+                  })().map(([k, v]) => (
                     <div key={String(k)} className="rounded border border-border/50 bg-muted/20 px-2 py-1.5">
                       <div className="text-[10px] text-muted-foreground">{k}</div>
-                      <div className="font-semibold">{v ?? "—"}</div>
+                      <div className="font-semibold">{String(v ?? "—")}</div>
                     </div>
                   ))}
                 </div>
                 {Array.isArray(importPreview.conflicts) && importPreview.conflicts.length > 0 ? (
-                  <div className="text-[11px] text-warning">Conflicts: {importPreview.conflicts.length} (not silently merged). {importPreview.conflicts.slice(0,5).map((c:any)=>`${c.officialEmail} row ${c.row}`).join("; ")}</div>
+                  <div className="text-[11px] text-warning">Conflicts: {(importPreview.conflicts as unknown[]).length} (not silently merged). {(importPreview.conflicts as Record<string, unknown>[]).slice(0,5).map((c)=>`${String(c.officialEmail)} row ${String(c.row)}`).join("; ")}</div>
                 ) : null}
                 {Array.isArray(importPreview.missingHeaders) && importPreview.missingHeaders.length > 0 ? (
                   <div className="text-[11px] text-danger">Missing headers: {importPreview.missingHeaders.join(", ")}</div>
@@ -709,14 +719,14 @@ export default function EmployeeDirectoryPage() {
                   <table className="w-full text-[10px]">
                     <thead><tr className="bg-muted/30"><th className="px-2 py-1 text-left">Row</th><th className="px-2 py-1 text-left">Status</th><th className="px-2 py-1 text-left">EMP ID</th><th className="px-2 py-1 text-left">Name</th><th className="px-2 py-1 text-left">Official ID</th><th className="px-2 py-1 text-left">Review/Errors</th></tr></thead>
                     <tbody>
-                      {(importPreview.rows ?? []).slice(0, 100).map((r: any) => (
-                        <tr key={r.rowNumber} className="border-t border-border/40">
-                          <td className="px-2 py-1">{r.rowNumber}</td>
-                          <td className="px-2 py-1">{r.status}</td>
-                          <td className="px-2 py-1">{r.normalized?.source_employee_id ?? "—"}</td>
-                          <td className="px-2 py-1">{r.normalized?.employee_name ?? "—"}</td>
-                          <td className="px-2 py-1">{r.normalized?.official_email ?? "—"}</td>
-                          <td className="px-2 py-1">{[...(r.errors||[]), ...(r.warnings||[])].map((e:any)=>e.message).join(" | ") || "—"}</td>
+                      {((importPreview.rows as Record<string, unknown>[] | undefined) ?? []).slice(0, 100).map((r: Record<string, unknown>) => (
+                        <tr key={String(r.rowNumber)} className="border-t border-border/40">
+                          <td className="px-2 py-1">{String(r.rowNumber)}</td>
+                          <td className="px-2 py-1">{String(r.status)}</td>
+                          <td className="px-2 py-1">{String((r.normalized as Record<string, unknown> | undefined)?.source_employee_id ?? "—")}</td>
+                          <td className="px-2 py-1">{String((r.normalized as Record<string, unknown> | undefined)?.employee_name ?? "—")}</td>
+                          <td className="px-2 py-1">{String((r.normalized as Record<string, unknown> | undefined)?.official_email ?? "—")}</td>
+                          <td className="px-2 py-1">{[...((r.errors as Record<string, unknown>[] | undefined) || []), ...((r.warnings as Record<string, unknown>[] | undefined) || [])].map((e)=>String(e.message)).join(" | ") || "—"}</td>
                         </tr>
                       ))}
                     </tbody>

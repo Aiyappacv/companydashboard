@@ -28,6 +28,7 @@ from app.models.project_workbook import (
     ProjectSourceRow,
 )
 from app.models.reference import BusinessUnit, Client, Designation, Location, Skill
+from app.models.register import ProjectRegisterColumn, ProjectRegisterValue
 from app.models.reporting import ReportDefinition, ReportDefinitionFormat, ReportRun
 from app.models.workforce import (
     Employee,
@@ -66,6 +67,8 @@ __all__ = [
     "ProjectMatchReview",
     "ProjectPipelineRecord",
     "ProjectQualityCharterItem",
+    "ProjectRegisterColumn",
+    "ProjectRegisterValue",
     "ProjectSourceRow",
     "LanguageCode",
     "OperationalReferenceRow",

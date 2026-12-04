@@ -20,11 +20,16 @@ export default function AuditPage() {
     try {
       const res = await apiFetch<{ data: AuditRow[] }>("/audit-logs?limit=200");
       setRows(res.data);
-    } catch (e: any) { toast.error("Failed to load audit logs", { description: e?.message }); }
-    finally { setLoading(false); }
+    } catch (e: unknown) {
+      toast.error("Failed to load audit logs", { description: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  React.useEffect(() => { void load(); }, [load]);
+  React.useEffect(() => {
+    void (async () => { await load(); })();
+  }, [load]);
 
   if (!hasPermission("audit.read")) {
     return <div className="p-6 text-sm text-muted-foreground">You do not have permission to view audit logs.</div>;

@@ -21,12 +21,14 @@ export default function UsersPage() {
     try {
       const res = await apiFetch<{ data: UserRow[] }>("/users");
       setUsers(res.data);
-    } catch (e: any) {
-      toast.error("Failed to load users", { description: e?.message });
+    } catch (e: unknown) {
+      toast.error("Failed to load users", { description: e instanceof Error ? e.message : String(e) });
     } finally { setLoading(false); }
   }, []);
 
-  React.useEffect(() => { void load(); }, [load]);
+  React.useEffect(() => {
+    void (async () => { await load(); })();
+  }, [load]);
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,14 +37,14 @@ export default function UsersPage() {
       toast.success("User created");
       setForm({ email: "", password: "", fullName: "", role: "VIEWER", employeeId: "" });
       await load();
-    } catch (err: any) { toast.error("Create failed", { description: err?.message }); }
+    } catch (err: unknown) { toast.error("Create failed", { description: err instanceof Error ? err.message : String(err) }); }
   };
 
   const toggleActive = async (u: UserRow) => {
     try {
       await apiFetch(`/users/${u.id}`, { method: "PATCH", body: JSON.stringify({ isActive: !u.isActive }) });
       await load();
-    } catch (err: any) { toast.error("Update failed", { description: err?.message }); }
+    } catch (err: unknown) { toast.error("Update failed", { description: err instanceof Error ? err.message : String(err) }); }
   };
 
   if (!hasPermission("users.read")) {

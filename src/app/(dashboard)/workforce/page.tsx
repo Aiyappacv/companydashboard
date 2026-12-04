@@ -121,11 +121,11 @@ export default function WorkforcePage() {
   const [selectedEmployee, setSelectedEmployee] = React.useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [selectedEmploymentGroup, setSelectedEmploymentGroup] = React.useState<EmploymentType | null>(null);
-  const [pivotData, setPivotData] = React.useState<{ sheet?: string; headers?: string[]; rows?: Record<string, any>[] } | null>(null);
+  const [pivotData, setPivotData] = React.useState<{ sheet?: string; headers?: string[]; rows?: Record<string, unknown>[] } | null>(null);
 
   React.useEffect(() => {
     let mounted = true;
-    apiFetch<{ data: any }>("/imports/employees/pivot")
+    apiFetch<{ data: { sheet?: string; headers?: string[]; rows?: Record<string, unknown>[] } }>("/imports/employees/pivot")
       .then((res) => { if (mounted) setPivotData(res.data); })
       .catch(() => { /* workbook may be unavailable in deployed env */ });
     return () => { mounted = false; };
@@ -812,11 +812,11 @@ export default function WorkforcePage() {
                 </tr>
               </thead>
               <tbody>
-                {(pivotData.rows || []).map((row, idx) => (
+                {((pivotData.rows as Record<string, unknown>[] | undefined) || []).map((row, idx) => (
                   <tr key={idx} className="border-t border-border/40">
-                    {(pivotData.headers || []).map((h, i) => (
+                    {((pivotData.headers as string[] | undefined) || []).map((h, i) => (
                       <td key={`${h}-${i}`} className="px-3 py-2 text-[10.5px] text-muted-foreground">
-                        {row?.[h] ?? "—"}
+                        {String(row?.[h] ?? "—")}
                       </td>
                     ))}
                   </tr>

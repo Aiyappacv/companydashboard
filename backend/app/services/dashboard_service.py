@@ -66,7 +66,26 @@ def _f(value: Decimal | float | int | None, default: float = 0.0) -> float:
     return float(value)
 
 
+def _int_raw(value: str | None) -> int | None:
+    """Parse a workbook volume string such as "1,200" into an integer."""
+    if value is None:
+        return None
+    text = str(value).replace(",", "").strip()
+    if not text:
+        return None
+    try:
+        return int(float(text))
+    except (TypeError, ValueError):
+        return None
+
+
 def serialize_project(p: Project) -> dict:
+    planned_units = p.planned_production_units
+    if planned_units is None:
+        planned_units = _int_raw(p.planned_volume_raw)
+    actual_units = p.actual_production_units
+    if not actual_units:
+        actual_units = _int_raw(p.ingested_volume_raw) or actual_units
     return {
         "id": p.legacy_id,
         "code": p.project_code,
@@ -95,8 +114,8 @@ def serialize_project(p: Project) -> dict:
         ],
         "projectAHT": _f(p.project_aht_seconds),
         "actualAHT": _f(p.actual_aht_seconds),
-        "plannedProduction": int(p.planned_production_units) if p.planned_production_units is not None else 0,
-        "actualProduction": int(p.actual_production_units) if p.actual_production_units is not None else 0,
+        "plannedProduction": int(planned_units) if planned_units is not None else 0,
+        "actualProduction": int(actual_units) if actual_units is not None else 0,
         "lastUpdated": _dt(p.last_updated_at),
         "milestones": [
             {
@@ -171,6 +190,11 @@ def serialize_project(p: Project) -> dict:
         "needsReview": bool(p.needs_review),
         "reviewReason": p.review_reason,
         "rawSource": p.raw_source,
+        "customFields": {
+            value.column.key: value.value
+            for value in p.register_values
+            if value.column is not None
+        },
     }
 
 
@@ -469,8 +493,10 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
         .where(
             Project.deleted_at.is_(None),
             Project.source_worksheet == "Active Projects",
-            or_(Project.client_name_raw.is_not(None), Project.project_current_stage_raw.is_not(None)),
-            func.trim(func.coalesce(Project.client_name_raw, "")) != "" ,
+            or_(
+                Project.review_reason.is_(None),
+                ~Project.review_reason.ilike("%action_item_or_note%"),
+            ),
         )
         .order_by(Project.project_code)
     ).unique().scalars().all()

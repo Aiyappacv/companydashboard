@@ -231,6 +231,15 @@ export interface Project {
   needsReview?: boolean;
   reviewReason?: string | null;
   rawSource?: Record<string, unknown> | null;
+  customFields?: Record<string, string | null> | null;
+}
+
+export interface ProjectRegisterColumn {
+  id: string;
+  key: string;
+  label: string;
+  dataType: "text" | "number" | "date" | string;
+  position: number;
 }
 
 export interface ProjectAssignment {

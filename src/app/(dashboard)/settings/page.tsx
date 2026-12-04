@@ -787,8 +787,8 @@ export default function SettingsPage() {
       toast.success("Notification preferences saved", {
         description: "Settings were saved to the database.",
       });
-    } catch (err: any) {
-      toast.error("Save failed", { description: err?.message || "Could not save settings." });
+    } catch (err: unknown) {
+      toast.error("Save failed", { description: err instanceof Error ? err.message : "Could not save settings." });
     }
   };
 
@@ -813,8 +813,8 @@ export default function SettingsPage() {
       setSavedSnapshot(settingsSignature(baseline));
       setLastSavedAt(null);
       toast.success("Notification settings reset", { description: "The baseline settings were restored and saved." });
-    } catch (err: any) {
-      toast.error("Reset failed", { description: err?.message || "Could not reset settings." });
+    } catch (err: unknown) {
+      toast.error("Reset failed", { description: err instanceof Error ? err.message : "Could not reset settings." });
     }
   };
 

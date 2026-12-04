@@ -9,7 +9,7 @@ from datetime import date, datetime
 from typing import Any
 
 from openpyxl import load_workbook
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.time import utcnow
@@ -306,11 +306,12 @@ def project_match_candidates(db: Session, project_name: str | None, client: str 
                 "code": p.project_code,
                 "name": p.name,
                 "client": p_client,
+                "sourceWorksheet": p.source_worksheet,
                 "confidence": score,
                 "reason": reason,
             })
     order = {"high": 0, "medium": 1, "low": 2}
-    out.sort(key=lambda x: (order.get(x["confidence"], 9), x["name"]))
+    out.sort(key=lambda x: (0 if x.get("sourceWorksheet") == "Active Projects" else 1, order.get(x["confidence"], 9), x["name"]))
     return out
 
 
@@ -337,26 +338,57 @@ def build_project_preview(db: Session, content: bytes, filename: str) -> dict:
             continue
         for r in p.get("rows", []):
             raw = r["raw"]
+            reason = detect_non_data_row(sheet, raw)
             pn = _norm_name(raw.get(name_key))
             cl = _norm_name(raw.get(client_key)) if client_key else None
             if pn:
-                all_project_names.append({"sheet": sheet, "row": r["rowNumber"], "projectName": pn, "client": cl})
+                all_project_names.append({
+                    "sheet": sheet, "row": r["rowNumber"], "projectName": pn, "client": cl, "reason": reason,
+                })
 
     # build match proposals
     match_reviews = []
     seen_keys = set()
+    create_count = update_count = unmatched_count = skipped_count = 0
     for item in all_project_names:
+        if item.get("reason") == "legend_row":
+            skipped_count += 1
+            continue
         candidates = project_match_candidates(db, item["projectName"], item["client"])
         auto = None
-        status = "new"
-        if candidates:
-            top = candidates[0]
-            same_name = [c for c in candidates if c["confidence"] in ("high", "medium")]
-            if len(same_name) == 1 and top["confidence"] == "high":
-                auto = top
-                status = "matched"
-            else:
-                status = "review"
+        top = candidates[0] if candidates else None
+        same_name = [c for c in candidates if c["confidence"] in ("high", "medium")]
+        is_master = item["sheet"] == "Active Projects"
+
+        active_master_high = [c for c in candidates if c["confidence"] == "high" and c.get("sourceWorksheet") == "Active Projects"]
+        if item.get("reason") == "action_item_or_note":
+            status = "skipped"
+            action = "skip"
+            skipped_count += 1
+        elif top and len(same_name) == 1 and top["confidence"] == "high":
+            auto = top
+            status = "matched"
+            action = "update"
+            update_count += 1
+        elif len(active_master_high) == 1:
+            # Prefer canonical Active Projects master over phantom duplicates from old imports.
+            auto = active_master_high[0]
+            status = "matched"
+            action = "update"
+            update_count += 1
+        elif candidates:
+            status = "review"
+            action = "review"
+            unmatched_count += 1
+        elif is_master:
+            status = "new"
+            action = "create"
+            create_count += 1
+        else:
+            status = "unmatched"
+            action = "flag_review"
+            unmatched_count += 1
+
         key = (item["sheet"], item["row"])
         if key in seen_keys:
             continue
@@ -367,8 +399,15 @@ def build_project_preview(db: Session, content: bytes, filename: str) -> dict:
             "projectName": item["projectName"],
             "client": item["client"],
             "status": status,
+            "action": action,
+            "willCreateCanonical": bool(is_master and action == "create"),
             "autoMatch": auto,
             "candidates": candidates[:5],
+            "note": (
+                "Active Projects is the only sheet that creates canonical projects."
+                if is_master else
+                "Supporting sheet: will match/update existing canonical project only; never creates a new canonical project."
+            ),
         })
 
     # sheet summaries and row issues
@@ -444,9 +483,15 @@ def build_project_preview(db: Session, content: bytes, filename: str) -> dict:
             "totalSheets": len(sheetnames),
             "totalRows": sum(s["totalRows"] for s in sheet_summaries),
             "totalIssues": len(issues),
-            "reviewRows": sum(1 for m in match_reviews if m["status"] == "review"),
+            "reviewRows": sum(1 for m in match_reviews if m["status"] in {"review", "unmatched"}),
             "matchedRows": sum(1 for m in match_reviews if m["status"] == "matched"),
             "newRows": sum(1 for m in match_reviews if m["status"] == "new"),
+            "createCount": create_count,
+            "updateCount": update_count,
+            "skipCount": skipped_count,
+            "unmatchedCount": sum(1 for m in match_reviews if m["status"] == "unmatched"),
+            "canonicalCreateSheet": "Active Projects",
+            "destructiveReplace": False,
         },
     }
 
@@ -478,15 +523,40 @@ def _find_canonical_project(db: Session, project_name: str | None, client: str |
         return cache[key]
     candidates = project_match_candidates(db, project_name, client)
     high = [c for c in candidates if c["confidence"] == "high"]
-    if len(high) == 1:
-        p = db.get(Project, uuid.UUID(high[0]["projectId"]))
-        if p:
-            cache[key] = p
-            return p
+    # Prefer canonical Active Projects master records when duplicates exist.
+    if high:
+        active_master = [c for c in high if c.get("sourceWorksheet") == "Active Projects"]
+        pick = active_master[0] if len(active_master) == 1 else (high[0] if len(high) == 1 else None)
+        if pick:
+            p = db.get(Project, uuid.UUID(pick["projectId"]))
+            if p:
+                cache[key] = p
+                return p
     return None
 
 
-def _upsert_canonical_project(db: Session, raw: dict[str, Any], sheet: str, row_number: int, batch: ImportBatch, used_codes: set[str], cache: dict[str, Project]) -> Project | None:
+CANONICAL_CREATE_SHEETS = {"Active Projects"}
+MATCH_ONLY_SHEETS = {"Draft", "Dashboard", "Deprioritized Projects", "Not Feasible", "Details", "Daily Report", "Quality Charter"}
+PROJECT_NAME_SHEETS = {"Active Projects", "Draft", "Dashboard", "Deprioritized Projects", "Not Feasible", "Details"}
+
+
+def _upsert_canonical_project(
+    db: Session,
+    raw: dict[str, Any],
+    sheet: str,
+    row_number: int,
+    batch: ImportBatch,
+    used_codes: set[str],
+    cache: dict[str, Project],
+    *,
+    allow_create: bool = False,
+) -> Project | None:
+    """Create/update a canonical project.
+
+    Only Active Projects may create new canonical project records. All other
+    sheets must match existing canonical projects and enrich them; unmatched
+    rows are returned as None and should be flagged for review.
+    """
     name = _norm_name(raw.get("Project Name") or raw.get("Project"))
     if not name:
         return None
@@ -498,6 +568,11 @@ def _upsert_canonical_project(db: Session, raw: dict[str, Any], sheet: str, row_
     existing = _find_canonical_project(db, name, client_name, cache)
     p = existing
     if not p:
+        if not allow_create:
+            return None
+        # Action-item/note rows must not create phantom canonical projects.
+        if non_data == "action_item_or_note":
+            return None
         code = _ensure_project_code(db, used_codes)
         p = Project(
             id=uuid.uuid4(),
@@ -511,29 +586,40 @@ def _upsert_canonical_project(db: Session, raw: dict[str, Any], sheet: str, row_
         db.add(p)
         db.flush()
 
-    # preserve source
-    p.source_workbook = batch.original_file_name
-    p.source_worksheet = sheet
-    p.source_row_number = row_number
-    p.raw_source = {k: _raw(v) for k, v in raw.items()}
-    p.client_name_raw = client_name or p.client_name_raw
-    p.entity_raw = _norm_name(raw.get("Entity")) or p.entity_raw
-    p.project_type_raw = _norm_name(raw.get("Project Type")) or p.project_type_raw
-    p.project_sub_type_raw = _norm_name(raw.get("Project Sub Type")) or p.project_sub_type_raw
-    p.asset_type_raw = _norm_name(raw.get("Asset Type")) or p.asset_type_raw
-    p.language_count_raw = _raw(raw.get("Language Count")) or p.language_count_raw
-    p.inhouse_vendor_raw = _norm_name(raw.get("InHouse/Vendor")) or p.inhouse_vendor_raw
-    p.client_lead_raw = _norm_name(raw.get("Client Lead")) or p.client_lead_raw
-    p.hd_manager_raw = _norm_name(raw.get("HD Manager")) or p.hd_manager_raw
-    p.project_current_stage_raw = _norm_name(raw.get("Project Current Stage") or raw.get("Stage")) or p.project_current_stage_raw
-    p.project_status_raw = _norm_name(raw.get("Project Status") or raw.get("Status")) or p.project_status_raw
-    p.rag_raw = _norm_name(raw.get("RAG")) or p.rag_raw
-    p.work_type_raw = _raw(raw.get("Work Type")) or p.work_type_raw
-    p.sla_raw = _raw(raw.get("SLA")) or p.sla_raw
-    p.project_comments_raw = _raw(raw.get("Project Comments") or raw.get("Comments")) or p.project_comments_raw
-    p.hd_poc_email_raw = _raw(raw.get("HD POC Email")) or p.hd_poc_email_raw
-    p.vendor_poc_email_raw = _raw(raw.get("Vendor POC Email")) or p.vendor_poc_email_raw
-    p.client_poc_email_raw = _raw(raw.get("Client POC Email")) or p.client_poc_email_raw
+    is_master = sheet == "Active Projects"
+    is_lifecycle_sheet = sheet in {"Deprioritized Projects", "Not Feasible"}
+
+    # Preserve canonical source identity: Active Projects is authoritative master.
+    if is_master or not p.source_worksheet:
+        p.source_workbook = batch.original_file_name
+        p.source_worksheet = sheet
+        p.source_row_number = row_number
+        p.raw_source = {k: _raw(v) for k, v in raw.items()}
+
+    def set_if_master_or_empty(attr: str, value: str | None) -> None:
+        if value is None:
+            return
+        if is_master or getattr(p, attr) in (None, ""):
+            setattr(p, attr, value)
+
+    set_if_master_or_empty("client_name_raw", client_name)
+    set_if_master_or_empty("entity_raw", _norm_name(raw.get("Entity")))
+    set_if_master_or_empty("project_type_raw", _norm_name(raw.get("Project Type")))
+    set_if_master_or_empty("project_sub_type_raw", _norm_name(raw.get("Project Sub Type")))
+    set_if_master_or_empty("asset_type_raw", _norm_name(raw.get("Asset Type")))
+    set_if_master_or_empty("language_count_raw", _raw(raw.get("Language Count")))
+    set_if_master_or_empty("inhouse_vendor_raw", _norm_name(raw.get("InHouse/Vendor")))
+    set_if_master_or_empty("client_lead_raw", _norm_name(raw.get("Client Lead")))
+    set_if_master_or_empty("hd_manager_raw", _norm_name(raw.get("HD Manager")))
+    set_if_master_or_empty("project_current_stage_raw", _norm_name(raw.get("Project Current Stage") or raw.get("Stage")))
+    set_if_master_or_empty("project_status_raw", _norm_name(raw.get("Project Status") or raw.get("Status")))
+    set_if_master_or_empty("rag_raw", _norm_name(raw.get("RAG")))
+    set_if_master_or_empty("work_type_raw", _raw(raw.get("Work Type")))
+    set_if_master_or_empty("sla_raw", _raw(raw.get("SLA")))
+    set_if_master_or_empty("project_comments_raw", _raw(raw.get("Project Comments") or raw.get("Comments")))
+    set_if_master_or_empty("hd_poc_email_raw", _raw(raw.get("HD POC Email")))
+    set_if_master_or_empty("vendor_poc_email_raw", _raw(raw.get("Vendor POC Email")))
+    set_if_master_or_empty("client_poc_email_raw", _raw(raw.get("Client POC Email")))
 
     for raw_key, raw_attr, typed_attr in [
         ("RFI Date", "rfi_date_raw", "rfi_date"),
@@ -549,38 +635,40 @@ def _upsert_canonical_project(db: Session, raw: dict[str, Any], sheet: str, row_
     ]:
         if raw_key in raw and raw.get(raw_key) is not None:
             d, rv, warn = _parse_date(raw.get(raw_key))
-            setattr(p, raw_attr, rv)
-            if d and getattr(p, typed_attr) is None:
+            if is_master or getattr(p, raw_attr) in (None, ""):
+                setattr(p, raw_attr, rv)
+            if d and (is_master or getattr(p, typed_attr) is None):
                 setattr(p, typed_attr, d)
             if warn == "suspicious_year":
                 p.needs_review = True
                 p.review_reason = (p.review_reason + "; " if p.review_reason else "") + f"{raw_key} suspicious year {rv}"
 
-    # reported metrics
-    hc, hc_raw = _parse_int(raw.get("Current Headcount"))
-    p.current_headcount_reported_raw = hc_raw if hc_raw is not None else p.current_headcount_reported_raw
-    if hc is not None:
-        p.current_headcount_reported = hc
-    for k, attr in [
-        ("Total Project Volume", "total_project_volume_raw"),
-        ("Closed Volume", "closed_volume_raw"),
-        ("Client Backlog", "client_backlog_raw"),
-        ("Planned Volume", "planned_volume_raw"),
-        ("Ingested Volume", "ingested_volume_raw"),
-        ("Planned Volume (In Minutes)", "planned_volume_minutes_raw"),
-        ("Ingested Volume (In Minutes)", "ingested_volume_minutes_raw"),
-        ("Headcount Required ", "headcount_required_raw"),
-        ("Headcount Required", "headcount_required_raw"),
-        ("Headcount Allocated", "headcount_allocated_raw"),
-        ("Average AHT in Minutes", "average_aht_minutes_raw"),
-        ("Rate per task", "rate_per_task_raw"),
-        ("Billing", "billing_raw"),
-        ("SLA", "sla_raw"),
-        ("Pilot Duration in Days", "pilot_duration_days_raw"),
-        ("Project Duration in Days", "project_duration_days_raw"),
-    ]:
-        if k in raw and raw.get(k) is not None:
-            setattr(p, attr, _raw(raw.get(k)))
+    # reported metrics - Active Projects is authoritative
+    if is_master:
+        hc, hc_raw = _parse_int(raw.get("Current Headcount"))
+        p.current_headcount_reported_raw = hc_raw if hc_raw is not None else p.current_headcount_reported_raw
+        if hc is not None:
+            p.current_headcount_reported = hc
+        for k, attr in [
+            ("Total Project Volume", "total_project_volume_raw"),
+            ("Closed Volume", "closed_volume_raw"),
+            ("Client Backlog", "client_backlog_raw"),
+            ("Planned Volume", "planned_volume_raw"),
+            ("Ingested Volume", "ingested_volume_raw"),
+            ("Planned Volume (In Minutes)", "planned_volume_minutes_raw"),
+            ("Ingested Volume (In Minutes)", "ingested_volume_minutes_raw"),
+            ("Headcount Required ", "headcount_required_raw"),
+            ("Headcount Required", "headcount_required_raw"),
+            ("Headcount Allocated", "headcount_allocated_raw"),
+            ("Average AHT in Minutes", "average_aht_minutes_raw"),
+            ("Rate per task", "rate_per_task_raw"),
+            ("Billing", "billing_raw"),
+            ("SLA", "sla_raw"),
+            ("Pilot Duration in Days", "pilot_duration_days_raw"),
+            ("Project Duration in Days", "project_duration_days_raw"),
+        ]:
+            if k in raw and raw.get(k) is not None:
+                setattr(p, attr, _raw(raw.get(k)))
 
     # lifecycle classification
     if sheet == "Deprioritized Projects":
@@ -592,8 +680,9 @@ def _upsert_canonical_project(db: Session, raw: dict[str, Any], sheet: str, row_
         p.lifecycle_classification_raw = "Not Feasible"
         p.lifecycle_status = ProjectLifecycle.CANCELLED
     elif sheet == "Draft":
-        p.is_draft_pipeline = True
-        p.lifecycle_classification = p.lifecycle_classification or "rfi_rfp"
+        # Draft rows do not create canonical projects; if matched to an existing
+        # canonical project, preserve its master identity and do not mark it draft.
+        pass
     elif sheet == "Active Projects":
         stage = (p.project_current_stage_raw or "").lower()
         if "production" in stage:
@@ -604,8 +693,9 @@ def _upsert_canonical_project(db: Session, raw: dict[str, Any], sheet: str, row_
             p.lifecycle_classification = "feasibility"
         elif "rfi" in stage or "rfp" in stage:
             p.lifecycle_classification = "rfi_rfp"
+        p.is_draft_pipeline = False
 
-    if non_data == "action_item_or_note":
+    if non_data == "action_item_or_note" and is_master:
         p.needs_review = True
         p.review_reason = (p.review_reason + "; " if p.review_reason else "") + "action_item_or_note_row"
 
@@ -656,6 +746,8 @@ def commit_project_workbook(db: Session, content: bytes, filename: str, actor_us
     used_codes: set[str] = set()
     stats = defaultdict(lambda: Counter())
     errors = []
+    seen_project_ids: set[str] = set()
+    project_sheets_seen = False
 
     # canonical projects from Active Projects first, then others
     ordered_sheets = ["Active Projects", "Draft", "Deprioritized Projects", "Not Feasible", "Dashboard", "Details", "Daily Report", "Quality Charter", "Language Codes", "TL FMEA", "MOM Format"]
@@ -700,19 +792,56 @@ def commit_project_workbook(db: Session, content: bytes, filename: str, actor_us
             stats[sheet]["total"] += 1
             canonical = None
             try:
-                if sheet in {"Active Projects", "Draft", "Dashboard", "Deprioritized Projects", "Not Feasible"}:
-                    canonical = _upsert_canonical_project(db, raw, sheet, row_number, batch, used_codes, cache)
+                pname = _norm_name(raw.get("Project Name") or raw.get("Project"))
+                client = _norm_name(raw.get("Client"))
+
+                if sheet == "Active Projects":
+                    project_sheets_seen = True
+                    if reason == "action_item_or_note":
+                        # Action/note rows in Active Projects are preserved as source rows
+                        # and flagged for review, but must not create canonical projects.
+                        canonical = _find_canonical_project(db, pname, client, cache)
+                    else:
+                        canonical = _upsert_canonical_project(
+                            db, raw, sheet, row_number, batch, used_codes, cache, allow_create=True,
+                        )
+                    if canonical:
+                        seen_project_ids.add(str(canonical.id))
+                elif sheet in {"Draft", "Dashboard", "Deprioritized Projects", "Not Feasible"}:
+                    # Match-only: never create canonical project records from these sheets.
+                    canonical = _upsert_canonical_project(
+                        db, raw, sheet, row_number, batch, used_codes, cache, allow_create=False,
+                    )
+                elif sheet == "Details":
+                    # Supporting metadata: match only, update existing contacts/fields.
+                    canonical = _upsert_canonical_project(
+                        db, raw, sheet, row_number, batch, used_codes, cache, allow_create=False,
+                    )
                 else:
-                    # link by project name where possible
-                    pname = _norm_name(raw.get("Project Name") or raw.get("Project"))
-                    client = _norm_name(raw.get("Client"))
+                    # Daily Report / Quality Charter / reference sheets: link by name only.
                     canonical = _find_canonical_project(db, pname, client, cache)
-                    if not canonical and pname and sheet in {"Details"}:
-                        canonical = _upsert_canonical_project(db, raw, sheet, row_number, batch, used_codes, cache)
 
                 if canonical:
                     sr.canonical_project_id = canonical.id
                     sr.match_status = "matched"
+                else:
+                    # Unmatched non-canonical rows are preserved as source/reference
+                    # records but must not create phantom projects.
+                    if sheet == "Active Projects" and pname and reason != "action_item_or_note":
+                        sr.match_status = "unmatched"
+                        sr.review_reason = "active_project_unmatched"
+                    elif sheet == "Draft" and pname:
+                        sr.match_status = "unmatched"
+                        sr.review_reason = "draft_candidate_unmatched"
+                    elif sheet in {"Deprioritized Projects", "Not Feasible"} and pname:
+                        sr.match_status = "unmatched"
+                        sr.review_reason = "lifecycle_candidate_unmatched"
+                    elif sheet in {"Details", "Dashboard"} and pname:
+                        sr.match_status = "unmatched"
+                        sr.review_reason = "supporting_row_unmatched"
+                    elif sheet in {"Daily Report", "Quality Charter"} and pname:
+                        sr.match_status = "unmatched"
+                        sr.review_reason = "supporting_row_unmatched"
 
                 # sheet-specific records
                 if sheet == "Draft":
@@ -873,12 +1002,20 @@ def commit_project_workbook(db: Session, content: bytes, filename: str, actor_us
                     stats[sheet]["flagged"] += 1
                     sr.match_status = "review"
                     sr.review_reason = reason
+                elif sr.match_status == "unmatched":
+                    stats[sheet]["flagged"] += 1
 
             except Exception as exc:
                 stats[sheet]["errors"] += 1
                 sr.match_status = "error"
                 sr.review_reason = str(exc)[:500]
                 errors.append({"sheet": sheet, "rowNumber": row_number, "error": str(exc)[:500]})
+
+    db.flush()
+
+    # IMPORTANT: Do not silently replace the portfolio. Active Projects rows
+    # create/update canonical projects; supporting sheets enrich or link only.
+    # Existing records are preserved unless an admin explicitly uses clear-all.
 
     batch.status = ImportStatus.COMMITTED
     batch.committed_at = utcnow()
@@ -890,6 +1027,9 @@ def commit_project_workbook(db: Session, content: bytes, filename: str, actor_us
         "sheets": {k: dict(v) for k, v in stats.items()},
         "errors": errors[:200],
         "preview": preview["summary"],
+        "replacedPortfolio": False,
+        "seenProjects": len(seen_project_ids),
+        "canonicalCreateSheets": sorted(CANONICAL_CREATE_SHEETS),
     }
     db.add(AuditLog(
         actor_user_id=actor_user_id,

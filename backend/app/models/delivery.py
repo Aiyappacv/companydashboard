@@ -183,6 +183,9 @@ class Project(Base, TimestampMixin):
     daily_metrics: Mapped[list["ProjectDailyMetric"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
+    register_values: Mapped[list["ProjectRegisterValue"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan", lazy="selectin"
+    )
 
 
 class ProjectPhase(Base, TimestampMixin):

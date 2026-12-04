@@ -541,8 +541,8 @@ function NotificationSettingsPanel() {
     try {
       await saveNotificationSettings(draft);
       toast.success("Routing rules updated", { description: "Notification settings saved to the database." });
-    } catch (err: any) {
-      toast.error("Save failed", { description: err?.message || "Could not save routing rules." });
+    } catch (err: unknown) {
+      toast.error("Save failed", { description: err instanceof Error ? err.message : "Could not save routing rules." });
     }
   };
 

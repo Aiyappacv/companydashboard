@@ -37,7 +37,7 @@ export function PortfolioTimeline({
   const ticks = React.useMemo(() => {
     const count = 5;
     const startMs = new Date(`${bounds.start}T00:00:00Z`).getTime();
-    const safeStartMs = Number.isFinite(startMs) ? startMs : Date.now();
+    const safeStartMs = Number.isFinite(startMs) ? startMs : 0;
     return Array.from({ length: count }, (_, index) => {
       const offset = Math.round((bounds.total / (count - 1)) * index);
       const d = new Date(safeStartMs + offset * 86_400_000);

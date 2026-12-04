@@ -133,7 +133,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     const tick = () => {
       if (document.visibilityState === "visible") void refresh({ silent: true });
     };
-    const id = window.setInterval(tick, 15000);
+    const id = window.setInterval(tick, 10000);
     window.addEventListener("focus", tick);
     document.addEventListener("visibilitychange", tick);
     return () => {

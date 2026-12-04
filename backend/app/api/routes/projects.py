@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+import re
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text as sa_text
 from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentUser, require_permissions
@@ -15,13 +16,45 @@ from app.db.session import get_db
 from app.models import (
     AuditLog, BusinessUnit, Client, Employee, Project,
     ProjectAssignment, ProjectContact, ProjectDailyReport, ProjectQualityCharterItem,
+    ProjectRegisterColumn, ProjectRegisterValue,
 )
 from app.models.enums import AuditAction, Priority, ProjectLifecycle, WorkType
 from app.services.dashboard_service import serialize_project
+from app.services.project_workbook_export import build_project_workbook, export_reconciliation_report
+from app.services import project_analytics
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 WORK_TYPE_MAP = {"Voice":"voice","Non-voice":"non_voice","Back office":"back_office","Quality":"quality","Data":"data","Blended":"blended"}
+
+REGISTER_COLUMN_TYPES = {"text", "number", "date"}
+
+
+def _register_column_json(column: ProjectRegisterColumn) -> dict:
+    return {
+        "id": str(column.id),
+        "key": column.key,
+        "label": column.label,
+        "dataType": column.data_type,
+        "position": column.position,
+    }
+
+
+def _slugify_register_key(label: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", label.strip().lower()).strip("-")
+    return f"custom_{slug or 'column'}"
+
+
+def _next_register_project_number(db: Session) -> int:
+    codes = db.execute(
+        select(Project.project_code).where(Project.project_code.like("FKL-%"))
+    ).scalars()
+    numbers: list[int] = []
+    for code in codes:
+        suffix = code.split("-", 1)[1] if "-" in code else ""
+        if suffix.isdigit():
+            numbers.append(int(suffix))
+    return (max(numbers) if numbers else 1051) + 1
 
 
 class ProjectIn(BaseModel):
@@ -41,6 +74,23 @@ class ProjectIn(BaseModel):
     actualAHT: float
     plannedProduction: int
     actualProduction: int = 0
+
+
+class RegisterColumnIn(BaseModel):
+    label: str
+    dataType: str = "text"
+
+
+class RegisterRowsIn(BaseModel):
+    count: int = 1
+
+
+class RegisterRowsDeleteIn(BaseModel):
+    projectIds: list[str]
+
+
+class CustomFieldsIn(BaseModel):
+    values: dict[str, str | None]
 
 
 class ProjectWorkbookIn(BaseModel):
@@ -231,6 +281,7 @@ def update_project_workbook(project_id: str, payload: ProjectWorkbookIn, request
             setattr(p, field_map[k], v)
             # keep raw_source in sync for known Excel headers
             header = {
+                "name": "Project Name",
                 "clientNameRaw": "Client", "inhouseVendorRaw": "InHouse/Vendor", "clientLeadRaw": "Client Lead",
                 "hdManagerRaw": "HD Manager", "projectCurrentStageRaw": "Project Current Stage", "rfiDateRaw": "RFI Date",
                 "rfiClosureDateRaw": "RFI Closure date", "pilotStartDateRaw": "Pilot Start Date", "pilotEtaDateRaw": "Pilot ETA Date",
@@ -255,13 +306,50 @@ def update_project_workbook(project_id: str, payload: ProjectWorkbookIn, request
 @router.delete("/clear-all")
 def clear_all_projects(request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("projects.delete"))):
     now = utcnow()
-    rows = db.execute(select(Project).where(Project.deleted_at.is_(None))).scalars().all()
-    count = 0
-    for p in rows:
-        p.deleted_at = now
-        p.updated_by_user_id = current.id
-        count += 1
-    db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.DELETE, entity_type="project", entity_id="*", previous_values={"deletedCount": 0}, new_values={"deletedCount": count, "scope": "all"}, created_at=now, ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    project_ids = [str(r[0]) for r in db.execute(select(Project.id)).all()]
+    count = len(project_ids)
+
+    if project_ids:
+        # Break RESTRICT FKs before deleting projects.
+        db.execute(
+            sa_text(
+                "UPDATE employee_movements SET previous_project_id = NULL WHERE previous_project_id::text = ANY(:ids)"
+            ),
+            {"ids": project_ids},
+        )
+        db.execute(
+            sa_text(
+                "UPDATE employee_movements SET new_project_id = NULL WHERE new_project_id::text = ANY(:ids)"
+            ),
+            {"ids": project_ids},
+        )
+        db.execute(
+            sa_text(
+                "UPDATE employee_productivity_snapshots SET project_id = NULL WHERE project_id::text = ANY(:ids)"
+            ),
+            {"ids": project_ids},
+        )
+        db.execute(sa_text("DELETE FROM alert_events WHERE alert_id IN (SELECT id FROM alerts WHERE project_id::text = ANY(:ids))"), {"ids": project_ids})
+        db.execute(sa_text("DELETE FROM alerts WHERE project_id::text = ANY(:ids)"), {"ids": project_ids})
+        db.execute(sa_text("DELETE FROM project_assignments WHERE project_id::text = ANY(:ids)"), {"ids": project_ids})
+
+        # Remove project workbook/import rows that belong to project data.
+        for table in [
+            "project_source_rows",
+            "project_pipeline_records",
+            "project_daily_reports",
+            "project_contacts",
+            "project_quality_charter_items",
+            "project_match_reviews",
+            "operational_reference_rows",
+        ]:
+            db.execute(sa_text(f"DELETE FROM {table}"))
+        db.execute(sa_text("DELETE FROM import_batches WHERE entity_type = 'project_workbook'"))
+
+        # Delete projects; CASCADE handles phases/milestones/daily_metrics/register_values.
+        db.execute(sa_text("DELETE FROM projects WHERE id::text = ANY(:ids)"), {"ids": project_ids})
+
+    db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.DELETE, entity_type="project", entity_id="*", previous_values={"deletedCount": count}, new_values={"deletedCount": count, "scope": "all", "permanent": True}, created_at=now, ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
     db.commit()
     return {"ok": True, "deleted": count}
 
@@ -311,6 +399,424 @@ def list_projects(
     total = db.execute(select(func.count()).select_from(stmt.subquery())).scalar_one()
     rows = db.execute(stmt.order_by(Project.updated_at.desc()).offset((page - 1) * pageSize).limit(pageSize)).scalars().unique().all()
     return {"data": [serialize_project(p) for p in rows], "meta": {"page": page, "pageSize": pageSize, "total": total}}
+
+
+@router.get("/register/columns")
+def list_register_columns(
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("projects.read")),
+):
+    columns = (
+        db.execute(
+            select(ProjectRegisterColumn).order_by(
+                ProjectRegisterColumn.position, ProjectRegisterColumn.created_at
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {"data": [_register_column_json(column) for column in columns]}
+
+
+@router.post("/register/columns")
+def create_register_column(
+    payload: RegisterColumnIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("projects.write")),
+):
+    label = payload.label.strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="Column name is required")
+    if len(label) > 120:
+        raise HTTPException(status_code=400, detail="Column name is too long")
+    data_type = payload.dataType if payload.dataType in REGISTER_COLUMN_TYPES else "text"
+
+    base_key = _slugify_register_key(label)
+    key = base_key
+    suffix = 2
+    while db.execute(select(ProjectRegisterColumn.id).where(ProjectRegisterColumn.key == key)).first():
+        key = f"{base_key}-{suffix}"
+        suffix += 1
+    position = (
+        db.execute(select(func.max(ProjectRegisterColumn.position))).scalar() or 0
+    ) + 1
+    column = ProjectRegisterColumn(
+        id=uuid.uuid4(),
+        key=key,
+        label=label,
+        data_type=data_type,
+        position=position,
+    )
+    db.add(column)
+    db.add(
+        AuditLog(
+            actor_user_id=current.id,
+            actor_email=current.email,
+            action=AuditAction.CREATE,
+            entity_type="project_register_column",
+            entity_id=str(column.id),
+            new_values={"label": label, "dataType": data_type},
+            created_at=utcnow(),
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+    )
+    db.commit()
+    db.refresh(column)
+    return {"data": _register_column_json(column)}
+
+
+@router.delete("/register/columns/{column_id}")
+def delete_register_column(
+    column_id: uuid.UUID,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("projects.write")),
+):
+    column = db.get(ProjectRegisterColumn, column_id)
+    if column is None:
+        raise HTTPException(status_code=404, detail="Column not found")
+    label = column.label
+    db.delete(column)
+    db.add(
+        AuditLog(
+            actor_user_id=current.id,
+            actor_email=current.email,
+            action=AuditAction.DELETE,
+            entity_type="project_register_column",
+            entity_id=str(column_id),
+            previous_values={"label": label},
+            new_values={"deleted": True},
+            created_at=utcnow(),
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+        )
+    )
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/register/rows")
+def add_register_rows(
+    payload: RegisterRowsIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("projects.write")),
+):
+    count = max(1, min(payload.count, 200))
+    number = _next_register_project_number(db)
+    business_unit = (
+        db.execute(select(BusinessUnit).order_by(BusinessUnit.id)).scalars().first()
+    )
+    created: list[Project] = []
+    now = utcnow()
+    used_numbers: set[int] = set()
+    for _ in range(count):
+        while number in used_numbers or (
+            db.execute(
+                select(Project.id).where(
+                    or_(
+                        Project.project_code == f"FKL-{number}",
+                        Project.legacy_id == f"prj-{number}",
+                    )
+                )
+            ).first()
+        ):
+            number += 1
+        used_numbers.add(number)
+        name = f"Untitled row {number}"
+        project = Project(
+            id=uuid.uuid4(),
+            legacy_id=f"prj-{number}",
+            project_code=f"FKL-{number}",
+            name=name,
+            client_name_raw="Unassigned",
+            project_current_stage_raw="RFI/RFP",
+            source_workbook="manual",
+            source_worksheet="Active Projects",
+            raw_source={
+                "S.No": str(number),
+                "Client": "Unassigned",
+                "Project Name": name,
+                "Project Current Stage": "RFI/RFP",
+            },
+            lifecycle_status=ProjectLifecycle.ACTIVE,
+            priority=Priority.MEDIUM,
+            business_unit_id=business_unit.id if business_unit else None,
+            last_updated_at=now,
+            created_by_user_id=current.id,
+            updated_by_user_id=current.id,
+            tint_hex="#e8ecf3",
+        )
+        db.add(project)
+        created.append(project)
+    db.flush()
+    for project in created:
+        db.add(
+            AuditLog(
+                actor_user_id=current.id,
+                actor_email=current.email,
+                action=AuditAction.CREATE,
+                entity_type="project_register_row",
+                entity_id=project.legacy_id,
+                new_values={"name": project.name, "code": project.project_code},
+                created_at=utcnow(),
+                ip_address=request.client.host if request.client else None,
+                user_agent=request.headers.get("user-agent"),
+            )
+        )
+    db.commit()
+    for project in created:
+        db.refresh(project)
+    return {"data": [serialize_project(project) for project in created], "created": len(created)}
+
+
+@router.delete("/register/rows")
+def delete_register_rows(
+    payload: RegisterRowsDeleteIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("projects.delete")),
+):
+    ids = [project_id for project_id in payload.projectIds if project_id]
+    if not ids:
+        return {"ok": True, "deleted": 0}
+    projects = (
+        db.execute(
+            select(Project).where(
+                Project.legacy_id.in_(ids), Project.deleted_at.is_(None)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    now = utcnow()
+    for project in projects:
+        project.deleted_at = now
+        project.updated_by_user_id = current.id
+        db.add(
+            AuditLog(
+                actor_user_id=current.id,
+                actor_email=current.email,
+                action=AuditAction.DELETE,
+                entity_type="project_register_row",
+                entity_id=project.legacy_id,
+                previous_values={"deleted": False},
+                new_values={"deleted": True},
+                created_at=utcnow(),
+                ip_address=request.client.host if request.client else None,
+                user_agent=request.headers.get("user-agent"),
+            )
+        )
+    db.commit()
+    return {"ok": True, "deleted": len(projects)}
+
+
+@router.patch("/{project_id}/custom-fields")
+def update_project_custom_fields(
+    project_id: str,
+    payload: CustomFieldsIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("projects.write")),
+):
+    project = db.execute(
+        select(Project).where(
+            Project.legacy_id == project_id, Project.deleted_at.is_(None)
+        )
+    ).scalar_one_or_none()
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    columns = {
+        column.key: column
+        for column in db.execute(select(ProjectRegisterColumn)).scalars().all()
+    }
+    existing = {value.column_id: value for value in project.register_values}
+    changed: dict[str, str | None] = {}
+    for key, value in payload.values.items():
+        column = columns.get(key)
+        if column is None:
+            continue
+        text = None if value is None else str(value)
+        changed[key] = text
+        current_value = existing.get(column.id)
+        if text is None or text == "":
+            if current_value is not None:
+                db.delete(current_value)
+        elif current_value is not None:
+            current_value.value = text
+        else:
+            db.add(
+                ProjectRegisterValue(
+                    id=uuid.uuid4(),
+                    project_id=project.id,
+                    column_id=column.id,
+                    value=text,
+                )
+            )
+    project.updated_by_user_id = current.id
+    project.last_updated_at = utcnow()
+    if changed:
+        db.add(
+            AuditLog(
+                actor_user_id=current.id,
+                actor_email=current.email,
+                action=AuditAction.UPDATE,
+                entity_type="project_register_values",
+                entity_id=project.legacy_id,
+                new_values=changed,
+                created_at=utcnow(),
+                ip_address=request.client.host if request.client else None,
+                user_agent=request.headers.get("user-agent"),
+            )
+        )
+    db.commit()
+    return {"ok": True, "data": changed}
+
+
+def _analytics_filters(
+    client: str | None = None,
+    stage: str | None = None,
+    status: str | None = None,
+    vendor: str | None = None,
+    manager: str | None = None,
+    workType: str | None = None,
+    search: str | None = None,
+    health: str | None = None,
+) -> dict:
+    return {
+        "client": client or None,
+        "stage": stage or None,
+        "status": status or None,
+        "vendor": vendor or None,
+        "manager": manager or None,
+        "workType": workType or None,
+        "search": search or None,
+        "health": health or None,
+    }
+
+
+@router.get("/analytics/overview")
+def project_analytics_overview(
+    client: str | None = Query(None),
+    stage: str | None = Query(None),
+    status: str | None = Query(None),
+    vendor: str | None = Query(None),
+    manager: str | None = Query(None),
+    workType: str | None = Query(None),
+    search: str | None = Query(None),
+    health: str | None = Query(None),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("projects.read")),
+):
+    filters = _analytics_filters(client, stage, status, vendor, manager, workType, search, health)
+    return {"data": project_analytics.overview(db, filters)}
+
+
+@router.get("/analytics/pivot")
+def project_analytics_pivot(
+    rowField: str = Query("stage"),
+    columnField: str = Query("status"),
+    client: str | None = Query(None),
+    stage: str | None = Query(None),
+    status: str | None = Query(None),
+    vendor: str | None = Query(None),
+    manager: str | None = Query(None),
+    workType: str | None = Query(None),
+    search: str | None = Query(None),
+    health: str | None = Query(None),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("projects.read")),
+):
+    filters = _analytics_filters(client, stage, status, vendor, manager, workType, search, health)
+    return {"data": project_analytics.pivot(db, filters, row_field=rowField, column_field=columnField)}
+
+
+@router.get("/analytics/drilldown")
+def project_analytics_drilldown(
+    client: str | None = Query(None),
+    stage: str | None = Query(None),
+    status: str | None = Query(None),
+    vendor: str | None = Query(None),
+    manager: str | None = Query(None),
+    workType: str | None = Query(None),
+    search: str | None = Query(None),
+    health: str | None = Query(None),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("projects.read")),
+):
+    filters = _analytics_filters(client, stage, status, vendor, manager, workType, search, health)
+    return {"data": project_analytics.drilldown(db, filters)}
+
+
+@router.get("/analytics/stage-distribution")
+def project_analytics_stage_distribution(
+    client: str | None = Query(None),
+    stage: str | None = Query(None),
+    status: str | None = Query(None),
+    vendor: str | None = Query(None),
+    manager: str | None = Query(None),
+    workType: str | None = Query(None),
+    search: str | None = Query(None),
+    health: str | None = Query(None),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("projects.read")),
+):
+    filters = _analytics_filters(client, stage, status, vendor, manager, workType, search, health)
+    return {"data": project_analytics.stage_distribution(db, filters)}
+
+
+@router.get("/export")
+def export_projects_workbook(
+    scope: str = Query("all", pattern="^(all|current_view)$"),
+    client: str | None = Query(None),
+    stage: str | None = Query(None),
+    status: str | None = Query(None),
+    vendor: str | None = Query(None),
+    manager: str | None = Query(None),
+    workType: str | None = Query(None),
+    search: str | None = Query(None),
+    health: str | None = Query(None),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("projects.export")),
+):
+    """Download the Project Register workbook from PostgreSQL.
+
+    Declared before ``/{project_id}`` so that "export" is not interpreted as a
+    project id. Returns the canonical project register, including active custom
+    columns, as a valid .xlsx workbook.
+    """
+    filters = _analytics_filters(client, stage, status, vendor, manager, workType, search, health)
+    try:
+        result = build_project_workbook(
+            db,
+            include_reconciliation=False,
+            scope=scope,
+            filters=filters,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(
+        content=result.content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{result.filename}"',
+            "X-Export-Batch-Id": result.batch_id or "",
+            "X-Export-Row-Count": str(result.reconciliation.get("rowCount", "")),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/export/reconciliation")
+def export_projects_reconciliation(db: Session = Depends(get_db), _user=Depends(require_permissions("projects.export"))):
+    """Return the export reconciliation report comparing DB records to the workbook."""
+    try:
+        return {"data": export_reconciliation_report(db)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/{project_id}")

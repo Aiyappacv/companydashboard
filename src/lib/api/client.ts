@@ -47,6 +47,55 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   return res.json() as Promise<T>;
 }
 
+export type DownloadedFile = { blob: Blob; filename: string | null };
+
+function filenameFromResponse(res: Response): string | null {
+  const disposition = res.headers.get("Content-Disposition") || "";
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  if (utf8?.[1]) {
+    try {
+      return decodeURIComponent(utf8[1]);
+    } catch {
+      return utf8[1];
+    }
+  }
+  const quoted = /filename="?([^";]+)"?/i.exec(disposition);
+  return quoted?.[1] ?? null;
+}
+
+async function fetchWithAuth(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers || {});
+  if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+    credentials: "include",
+  });
+  if (res.status !== 401) return res;
+  const refreshed = await fetch(`${API_BASE}/auth/refresh`, {
+    method: "POST",
+    credentials: "include",
+  });
+  if (!refreshed.ok) return res;
+  const data = await refreshed.json();
+  accessToken = data.accessToken;
+  const retryHeaders = new Headers(init.headers || {});
+  if (accessToken) retryHeaders.set("Authorization", `Bearer ${accessToken}`);
+  return fetch(`${API_BASE}${path}`, { ...init, headers: retryHeaders, credentials: "include" });
+}
+
+/**
+ * Fetch an authenticated binary response (for example an .xlsx export).
+ * Uses the same token refresh flow as ``apiFetch`` and reads the download
+ * filename returned by the backend via Content-Disposition.
+ */
+export async function apiFetchBlob(path: string, init: RequestInit = {}): Promise<DownloadedFile> {
+  const res = await fetchWithAuth(path, init);
+  if (!res.ok) throw await toApiError(res);
+  const blob = await res.blob();
+  return { blob, filename: filenameFromResponse(res) };
+}
+
 async function toApiError(res: Response) {
   let body: unknown = null;
   try { body = await res.json(); } catch {}
