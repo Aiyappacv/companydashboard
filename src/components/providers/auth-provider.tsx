@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { apiFetch, setAccessToken } from "@/lib/api/client";
+import { apiFetch, refreshSession, setAccessToken } from "@/lib/api/client";
 
 export type AuthUser = {
   id: string;
@@ -43,20 +43,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let mounted = true;
     (async () => {
       try {
-        // try refresh to get access token cookie session
-        const refreshed = await fetch(
-          `${process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000/api/v1"}/auth/refresh`,
-          { method: "POST", credentials: "include" }
-        );
-        if (refreshed.ok) {
-          const data = await refreshed.json();
-          setAccessToken(data.accessToken);
-          if (mounted) setUser(data.user);
-        } else {
-          setAccessToken(null);
-          if (mounted) setUser(null);
-        }
+        // Try refresh to restore an access token from the HttpOnly refresh cookie.
+        const session = await refreshSession();
+        if (mounted) setUser(session?.user ?? null);
       } catch {
+        setAccessToken(null);
         if (mounted) setUser(null);
       } finally {
         if (mounted) setLoading(false);

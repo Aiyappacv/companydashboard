@@ -40,7 +40,15 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="FALLKM Dashboard API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(
+    title="FALLKM Dashboard API",
+    version="0.1.0",
+    lifespan=lifespan,
+    # Keep docs/OpenAPI under the same /api/v1 prefix used by the frontend and Vercel rewrites.
+    openapi_url="/api/v1/openapi.json",
+    docs_url="/api/v1/docs",
+    redoc_url="/api/v1/redoc",
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -83,5 +91,7 @@ app.add_api_route("/api/v1/import/projects/history", project_workbook_import_his
 
 
 @app.get("/health")
+@app.get("/api/v1/health")
 def health():
-    return {"ok": True}
+    # Simple availability check only; do not expose secrets or internal config.
+    return {"ok": True, "status": "healthy", "service": "fallkm-dashboard-api"}

@@ -1,5 +1,34 @@
-export const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000/api/v1";
+const LOCAL_API_BASE = "http://localhost:8000/api/v1";
+
+function resolveApiBase(): string {
+  const configured = process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/$/, "");
+  if (configured) {
+    // Guard against accidentally shipping a localhost API URL in a production build.
+    if (
+      process.env.NODE_ENV === "production" &&
+      /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?($|\/)/i.test(configured)
+    ) {
+      throw new Error(
+        "NEXT_PUBLIC_API_URL points to localhost in a production build. Set it to the deployed /api/v1 URL.",
+      );
+    }
+    return configured;
+  }
+
+  // Local development fallback only.
+  if (process.env.NODE_ENV !== "production") return LOCAL_API_BASE;
+
+  // Production must never fall back to localhost. Default to same-origin /api/v1 so
+  // Vercel rewrites keep working, but surface the misconfiguration loudly.
+  if (typeof window !== "undefined") {
+    console.error(
+      "NEXT_PUBLIC_API_URL is missing in production; using same-origin /api/v1. Configure NEXT_PUBLIC_API_URL in Vercel.",
+    );
+  }
+  return "/api/v1";
+}
+
+export const API_BASE = resolveApiBase();
 
 let accessToken: string | null = null;
 
@@ -9,6 +38,45 @@ export function setAccessToken(token: string | null) {
 
 export function getAccessToken() {
   return accessToken;
+}
+
+export type AuthSession = {
+  accessToken: string;
+  user: {
+    id: string;
+    email: string;
+    fullName: string;
+    role: "SUPERUSER" | "ADMIN" | "VIEWER";
+    employeeId: string | null;
+    permissions: string[];
+  };
+};
+
+async function requestRefresh(): Promise<AuthSession | null> {
+  try {
+    const res = await fetch(`${API_BASE}/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!res.ok) {
+      setAccessToken(null);
+      return null;
+    }
+    const data = (await res.json()) as AuthSession;
+    setAccessToken(data.accessToken ?? null);
+    return data;
+  } catch {
+    setAccessToken(null);
+    return null;
+  }
+}
+
+/**
+ * Refreshes the access token using the HttpOnly refresh cookie.
+ * Used by AuthProvider bootstrap and by 401 retries.
+ */
+export async function refreshSession(): Promise<AuthSession | null> {
+  return requestRefresh();
 }
 
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -24,18 +92,13 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   });
   if (res.status === 401) {
     // try refresh once
-    const refreshed = await fetch(`${API_BASE}/auth/refresh`, {
-      method: "POST",
-      credentials: "include",
-    });
-    if (refreshed.ok) {
-      const data = await refreshed.json();
-      accessToken = data.accessToken;
+    const refreshed = await requestRefresh();
+    if (refreshed?.accessToken) {
       const retryHeaders = new Headers(init.headers || {});
       if (!retryHeaders.has("Content-Type") && init.body && !(init.body instanceof FormData)) {
         retryHeaders.set("Content-Type", "application/json");
       }
-      if (accessToken) retryHeaders.set("Authorization", `Bearer ${accessToken}`);
+      retryHeaders.set("Authorization", `Bearer ${refreshed.accessToken}`);
       const retry = await fetch(`${API_BASE}${path}`, { ...init, headers: retryHeaders, credentials: "include" });
       if (!retry.ok) throw await toApiError(retry);
       if (retry.status === 204) return undefined as T;
@@ -72,15 +135,10 @@ async function fetchWithAuth(path: string, init: RequestInit = {}): Promise<Resp
     credentials: "include",
   });
   if (res.status !== 401) return res;
-  const refreshed = await fetch(`${API_BASE}/auth/refresh`, {
-    method: "POST",
-    credentials: "include",
-  });
-  if (!refreshed.ok) return res;
-  const data = await refreshed.json();
-  accessToken = data.accessToken;
+  const refreshed = await requestRefresh();
+  if (!refreshed?.accessToken) return res;
   const retryHeaders = new Headers(init.headers || {});
-  if (accessToken) retryHeaders.set("Authorization", `Bearer ${accessToken}`);
+  retryHeaders.set("Authorization", `Bearer ${refreshed.accessToken}`);
   return fetch(`${API_BASE}${path}`, { ...init, headers: retryHeaders, credentials: "include" });
 }
 
