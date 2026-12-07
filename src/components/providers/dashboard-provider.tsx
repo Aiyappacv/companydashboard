@@ -58,6 +58,7 @@ interface DashboardContextValue {
   loading: boolean;
   error: string | null;
   refresh: (opts?: { silent?: boolean }) => Promise<void>;
+  lastRefreshedAt: string | null;
   filters: DashboardFilters;
   setFilters: (patch: Partial<DashboardFilters>) => void;
   resetFilters: () => void;
@@ -97,6 +98,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const [model, setModel] = React.useState<DashboardModel>(EMPTY_MODEL);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const [lastRefreshedAt, setLastRefreshedAt] = React.useState<string | null>(null);
   const [notificationDraft, setNotificationDraft] = React.useState<NotificationSettings | null>(null);
 
   const refresh = React.useCallback(async (opts?: { silent?: boolean }) => {
@@ -106,6 +108,8 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await apiFetch<{ data: DashboardModel }>(`/dashboard${qs(filters)}`);
       setModel(res.data);
+      // Snapshot indicator reflects the last successful data refresh, not the live clock.
+      setLastRefreshedAt(new Date().toISOString());
       if (!opts?.silent) setNotificationDraft(res.data.notificationSettings);
     } catch (err: unknown) {
       if (opts?.silent) {
@@ -226,7 +230,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   }, [model.notificationSettings, projectsById]);
 
   const value: DashboardContextValue = {
-    model, loading, error, refresh, filters, setFilters, resetFilters, activeFilterCount,
+    model, loading, error, refresh, lastRefreshedAt, filters, setFilters, resetFilters, activeFilterCount,
     alerts, openAlerts, alertCounts, acknowledgeAlert, assignAlert, resolveAlert, reopenAlert,
     notificationSettings, updateNotificationSettings, saveNotificationSettings, buildEmailPreview,
     projectsById, managersById, employeesById, getManagerHierarchy,

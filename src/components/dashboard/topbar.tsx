@@ -22,6 +22,7 @@ import { useDashboard } from "@/components/providers/dashboard-provider";
 import { useAuth } from "@/components/providers/auth-provider";
 import { AvatarChip } from "@/components/dashboard/avatar";
 import { FreshnessIndicator } from "@/components/dashboard/demo-badge";
+import { LiveDateTime } from "@/components/dashboard/live-date-time";
 import { DateRangeSelect, FilterPopover } from "@/components/dashboard/filter-controls";
 import { BrandMark } from "@/components/dashboard/brand";
 import { SeverityBadge } from "@/components/dashboard/status-badge";
@@ -322,7 +323,7 @@ function ProfileMenu() {
 }
 
 export function Topbar({ onOpenNav }: { onOpenNav: () => void }) {
-  const { model, filters, setFilters } = useDashboard();
+  const { model, filters, setFilters, lastRefreshedAt, loading } = useDashboard();
 
   return (
     <header className="glass-bar sticky top-0 z-20 border-b border-border/60 print:hidden">
@@ -357,8 +358,20 @@ export function Topbar({ onOpenNav }: { onOpenNav: () => void }) {
           ) : null}
         </div>
 
-        <div className="ml-auto flex items-center gap-1 sm:gap-1.5">
-          <FreshnessIndicator asOf={model.asOf} className="mr-1 hidden xl:flex" />
+        <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-1.5">
+          <div className="mr-1 hidden min-w-0 items-center gap-2 lg:flex">
+            <LiveDateTime />
+            <span className="hidden text-muted-foreground/35 xl:inline" aria-hidden>·</span>
+            <FreshnessIndicator
+              asOf={model.projects.length > 0 ? model.asOf : null}
+              refreshedAt={lastRefreshedAt}
+              isRefreshing={loading}
+              className="hidden xl:flex"
+            />
+          </div>
+          <div className="mr-1 flex min-w-0 items-center lg:hidden">
+            <LiveDateTime className="max-w-[9.5rem] sm:max-w-none" />
+          </div>
           <MobileSearch />
           <div className="hidden sm:block">
             <DateRangeSelect />

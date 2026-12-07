@@ -30,23 +30,86 @@ export function DemoBadge({ className }: { className?: string }) {
   );
 }
 
+function formatRelativeAge(iso: string, nowMs: number): string | null {
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return null;
+  const diffSec = Math.max(0, Math.floor((nowMs - t) / 1000));
+  if (diffSec < 45) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} min ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} hr${diffHr === 1 ? "" : "s"} ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay} day${diffDay === 1 ? "" : "s"} ago`;
+}
+
 export function FreshnessIndicator({
   asOf,
+  refreshedAt,
+  isRefreshing = false,
   className,
 }: {
-  asOf: string;
+  asOf?: string | null;
+  refreshedAt?: string | null;
+  isRefreshing?: boolean;
   className?: string;
 }) {
+  // Defer current-time reads to effects to avoid Next.js prerender blocking on Date.now().
+  const [nowMs, setNowMs] = React.useState<number | null>(null);
+
+  React.useEffect(() => {
+    const tick = () => setNowMs(Date.now());
+    tick();
+    const id = window.setInterval(tick, 30_000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+
+  const snapshotSource = refreshedAt || asOf || null;
+  const absolute = snapshotSource ? formatDateTime(snapshotSource) : null;
+  const relative = snapshotSource && nowMs !== null ? formatRelativeAge(snapshotSource, nowMs) : null;
+  const ageMs = snapshotSource && nowMs !== null ? nowMs - new Date(snapshotSource).getTime() : null;
+  const stale =
+    !snapshotSource ||
+    Number.isNaN(new Date(snapshotSource).getTime()) ||
+    (ageMs !== null && ageMs > 30 * 60 * 1000);
+  const label = !snapshotSource
+    ? "Snapshot unavailable"
+    : relative && relative !== "just now"
+      ? `Snapshot · Updated ${relative}`
+      : `Snapshot · ${absolute ?? "unavailable"}`;
+
+  const dotClass = !snapshotSource
+    ? "bg-muted-foreground/50"
+    : isRefreshing
+      ? "bg-primary"
+      : stale
+        ? "bg-warning"
+        : "bg-success";
+
   return (
     <div className={cn("flex items-center gap-2", className)}>
-      <div className="hidden items-center gap-2 text-[11px] text-muted-foreground lg:flex">
-        <span className="relative flex size-2">
-          <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60" />
-          <span className="relative inline-flex size-2 rounded-full bg-success" />
+      <div className="hidden items-center gap-2 text-[11px] text-muted-foreground lg:flex" title={absolute ? `Data snapshot: ${absolute}` : "Data snapshot unavailable"}>
+        <span className="relative flex size-2 shrink-0" aria-hidden>
+          {!stale && snapshotSource ? (
+            <span className={cn("absolute inline-flex size-full animate-ping rounded-full opacity-60", dotClass)} />
+          ) : null}
+          <span className={cn("relative inline-flex size-2 rounded-full", dotClass)} />
         </span>
-        <span className="tabular-nums">Snapshot · {formatDateTime(asOf)}</span>
+        <span className="tabular-nums">
+          {label}
+          {stale && snapshotSource ? <span className="ml-1 text-warning">(stale)</span> : null}
+        </span>
       </div>
-      <span className="hidden text-muted-foreground/40 lg:inline">·</span>
+      <span className="hidden text-muted-foreground/40 lg:inline" aria-hidden>·</span>
       <span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-card px-2 py-1 text-[10px] font-semibold tracking-wide text-muted-foreground">
         <Database aria-hidden className="size-3" />
         DEMO

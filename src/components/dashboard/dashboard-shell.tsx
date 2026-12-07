@@ -7,7 +7,7 @@ import { useDashboard } from "@/components/providers/dashboard-provider";
 import { Sidebar, MobileSidebar } from "@/components/dashboard/sidebar";
 import { Topbar } from "@/components/dashboard/topbar";
 import { Button } from "@/components/ui/button";
-import { DATE_RANGE_OPTIONS } from "@/lib/utils/date";
+import { DATE_RANGE_OPTIONS, formatDateTime } from "@/lib/utils/date";
 import { cn } from "@/lib/utils";
 
 function ContextBar() {
@@ -124,6 +124,28 @@ function ContextBar() {
   );
 }
 
+function DashboardFooter() {
+  const { model, lastRefreshedAt } = useDashboard();
+  // Use the actual last successful refresh time when available; fall back to the
+  // dataset's as-of timestamp only after data has been loaded.
+  const snapshotIso = lastRefreshedAt ?? (model.asOf && model.projects.length > 0 ? model.asOf : null);
+  const snapshotLabel = snapshotIso ? `Snapshot · ${formatDateTime(snapshotIso)}` : "Snapshot unavailable";
+
+  return (
+    <footer className="border-t border-border/50 px-4 py-4 sm:px-6 print:hidden">
+      <div className="mx-auto flex max-w-[98rem] flex-col gap-1.5 text-[10px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
+        <p>
+          FALLKM TECH LLP · Operations Command · {snapshotLabel}
+        </p>
+        <p className="flex items-center gap-1.5">
+          <span className="status-dot bg-warning" />
+          Demonstration environment — no live customer or employee data.
+        </p>
+      </div>
+    </footer>
+  );
+}
+
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const [navOpen, setNavOpen] = React.useState(false);
 
@@ -137,17 +159,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         <main id="main-content" className="flex-1 px-3 py-4 sm:px-5 sm:py-5 print:p-0">
           <div className="mx-auto w-full max-w-[98rem]">{children}</div>
         </main>
-        <footer className="border-t border-border/50 px-4 py-4 sm:px-6 print:hidden">
-          <div className="mx-auto flex max-w-[98rem] flex-col gap-1.5 text-[10px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
-            <p>
-              FALLKM TECH LLP · Operations Command · Snapshot 02 Dec 2026, 09:30 IST
-            </p>
-            <p className="flex items-center gap-1.5">
-              <span className="status-dot bg-warning" />
-              Demonstration environment — no live customer or employee data.
-            </p>
-          </div>
-        </footer>
+        <DashboardFooter />
       </div>
     </div>
   );
