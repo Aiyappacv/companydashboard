@@ -61,7 +61,6 @@ function formatNow(timeZone: string, now: Date): DateTimeParts {
 }
 
 export function LiveDateTime({ className }: { className?: string }) {
-  const [mounted, setMounted] = React.useState(false);
   const [timeZone] = React.useState<string>(() => {
     if (typeof window === "undefined") return FALLBACK_TIME_ZONE;
     return resolveTimeZone();
@@ -69,8 +68,6 @@ export function LiveDateTime({ className }: { className?: string }) {
   const [parts, setParts] = React.useState<DateTimeParts | null>(null);
 
   React.useEffect(() => {
-    setMounted(true);
-
     const tick = () => {
       setParts(formatNow(resolveTimeZone(), new Date()));
     };
@@ -97,7 +94,7 @@ export function LiveDateTime({ className }: { className?: string }) {
   }, []);
 
   // Stable placeholder to avoid hydration mismatch and layout shift.
-  if (!mounted || !parts) {
+  if (!parts) {
     return (
       <div
         className={cn(
