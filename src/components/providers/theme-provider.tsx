@@ -27,21 +27,25 @@ function applyTheme(theme: Theme) {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = React.useState<Theme>(() => {
-    if (typeof window === "undefined") return "light";
-    return (localStorage.getItem("theme") as Theme | null) || "light";
-  });
-  const [resolvedTheme, setResolvedTheme] = React.useState<"light" | "dark">(() => {
-    if (typeof window === "undefined") return "light";
+  const [theme, setThemeState] = React.useState<Theme>("light");
+  const [resolvedTheme, setResolvedTheme] = React.useState<"light" | "dark">("light");
+  const [mounted, setMounted] = React.useState(false);
+
+  React.useEffect(() => {
     const stored = (localStorage.getItem("theme") as Theme | null) || "light";
-    return stored === "system" ? getSystemTheme() : stored;
-  });
+    const resolved = stored === "system" ? getSystemTheme() : stored;
+    setThemeState(stored);
+    setResolvedTheme(resolved);
+    setMounted(true);
+  }, []);
 
   React.useEffect(() => {
+    if (!mounted) return;
     applyTheme(theme);
-  }, [theme]);
+  }, [theme, mounted]);
 
   React.useEffect(() => {
+    if (!mounted) return;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => {
       if (theme === "system") {
@@ -52,7 +56,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     };
     media.addEventListener?.("change", onChange);
     return () => media.removeEventListener?.("change", onChange);
-  }, [theme]);
+  }, [theme, mounted]);
 
   const setTheme = React.useCallback((next: Theme) => {
     setThemeState(next);

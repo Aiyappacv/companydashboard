@@ -52,21 +52,31 @@ import { cn } from "@/lib/utils";
 
 function ThemeToggle() {
   const { resolvedTheme, setTheme } = useTheme();
-  const dark = resolvedTheme === "dark";
+  const [mounted, setMounted] = React.useState(false);
+
+  React.useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const dark = mounted ? resolvedTheme === "dark" : false;
 
   return (
     <Button
       variant="ghost"
       size="icon-sm"
-      aria-label={`Switch to ${dark ? "light" : "dark"} theme`}
-      title={`Switch to ${dark ? "light" : "dark"} theme`}
+      aria-label={mounted ? `Switch to ${dark ? "light" : "dark"} theme` : "Toggle theme"}
+      title={mounted ? `Switch to ${dark ? "light" : "dark"} theme` : "Toggle theme"}
       onClick={() => setTheme(dark ? "light" : "dark")}
       className="text-muted-foreground hover:text-foreground"
     >
-      {dark ? (
-        <Sun aria-hidden className="size-4" />
+      {mounted ? (
+        dark ? (
+          <Sun aria-hidden className="size-4" />
+        ) : (
+          <Moon aria-hidden className="size-4" />
+        )
       ) : (
-        <Moon aria-hidden className="size-4" />
+        <span aria-hidden className="size-4" />
       )}
     </Button>
   );
