@@ -85,6 +85,7 @@ export interface Employee {
   expectedAHT: number; // seconds per unit
   productionProgress: number; // 0..1
   status: EmployeeStatus;
+  employmentLifecycle?: "ACTIVE" | "ON_LEAVE" | "EXITED";
   joinedOn: string; // ISO date
   lastMovementOn: string | null;
   location: string;
@@ -391,6 +392,8 @@ export interface DashboardSummary {
   fteHeadcount: number;
   contractHeadcount: number;
   otherHeadcount?: number;
+  activeEmployees?: number;
+  inactiveEmployees?: number;
   overallUtilization: number; // 0..1
   onTrack: number;
   atRisk: number;

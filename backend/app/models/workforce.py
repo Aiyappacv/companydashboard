@@ -17,7 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
@@ -128,6 +128,9 @@ class Employee(Base, TimestampMixin):
         back_populates="employee", cascade="all, delete-orphan"
     )
     assignments: Mapped[list["ProjectAssignment"]] = relationship(back_populates="employee")
+    contractor_profile: Mapped["ContractorProfile | None"] = relationship(
+        "ContractorProfile", back_populates="employee", uselist=False, cascade="all, delete-orphan"
+    )
 
 
 class EmployeeSkill(Base):
@@ -279,3 +282,159 @@ class EmployeeProductivitySnapshot(Base):
     allocation_percent: Mapped[Decimal] = mapped_column(Numeric(5, 2), nullable=False)
     source: Mapped[str] = mapped_column(String(24), nullable=False, default="system")
     created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+
+class ContractorProfile(Base, TimestampMixin):
+    __tablename__ = "contractor_profiles"
+    __table_args__ = (
+        Index("ix_contractor_profiles_employee_id", "employee_id", unique=True),
+        Index("ix_contractor_profiles_contract_end", "contract_end_date"),
+        Index("ix_contractor_profiles_extension_status", "extension_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    contract_start_date: Mapped[date] = mapped_column(nullable=False)
+    contract_end_date: Mapped[date] = mapped_column(nullable=False)
+    initial_end_date: Mapped[date] = mapped_column(nullable=False)
+    extension_status: Mapped[str] = mapped_column(String(40), nullable=False, default="NONE")
+    extended_end_date: Mapped[date | None] = mapped_column()
+    exceptional_extension_days: Mapped[int | None] = mapped_column()
+    exceptional_extension_reason: Mapped[str | None] = mapped_column(Text)
+    exceptional_extension_approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    first_reminder_sent_at: Mapped[datetime | None] = mapped_column()
+    second_reminder_sent_at: Mapped[datetime | None] = mapped_column()
+    rehire_eligible: Mapped[bool | None] = mapped_column()  # None = not evaluated
+    rehire_reliable: Mapped[bool | None] = mapped_column()
+    rehire_recommendation: Mapped[str | None] = mapped_column(Text)
+    rehire_comments: Mapped[str | None] = mapped_column(Text)
+    closed_at: Mapped[datetime | None] = mapped_column()
+    closed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+
+    employee: Mapped["Employee"] = relationship("Employee", back_populates="contractor_profile")
+    extensions: Mapped[list["ContractorExtensionEvent"]] = relationship(
+        "ContractorExtensionEvent", back_populates="profile", cascade="all, delete-orphan", order_by="ContractorExtensionEvent.created_at"
+    )
+    closure: Mapped["ContractorClosure | None"] = relationship(
+        "ContractorClosure", back_populates="profile", uselist=False, cascade="all, delete-orphan"
+    )
+
+
+class ContractorExtensionEvent(Base):
+    __tablename__ = "contractor_extension_events"
+    __table_args__ = (
+        Index("ix_contractor_extension_events_profile_id", "profile_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    profile_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("contractor_profiles.id", ondelete="CASCADE"), nullable=False
+    )
+    action: Mapped[str] = mapped_column(String(40), nullable=False)  # extend_15, exceptional_extend, do_not_extend
+    previous_end_date: Mapped[date] = mapped_column(nullable=False)
+    new_end_date: Mapped[date] = mapped_column(nullable=False)
+    days_added: Mapped[int] = mapped_column(nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    acted_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    acted_by_email: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    profile: Mapped["ContractorProfile"] = relationship("ContractorProfile", back_populates="extensions")
+
+
+class ContractorClosure(Base):
+    __tablename__ = "contractor_closures"
+    __table_args__ = (
+        Index("ix_contractor_closures_profile_id", "profile_id", unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    profile_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("contractor_profiles.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    last_working_date: Mapped[date] = mapped_column(nullable=False)
+    contract_closure_date: Mapped[date] = mapped_column(nullable=False)
+    reason_code: Mapped[str] = mapped_column(String(60), nullable=False)
+    reason_other_comment: Mapped[str | None] = mapped_column(Text)
+    reliable_resource: Mapped[bool] = mapped_column(nullable=False, default=False)
+    rehire_eligible: Mapped[bool] = mapped_column(nullable=False, default=False)
+    rehire_recommendation: Mapped[str | None] = mapped_column(Text)
+    admin_comments: Mapped[str | None] = mapped_column(Text)
+    closed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    closed_by_email: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    profile: Mapped["ContractorProfile"] = relationship("ContractorProfile", back_populates="closure")
+
+
+class ContractorProjectHistory(Base, TimestampMixin):
+    __tablename__ = "contractor_project_history"
+    __table_args__ = (
+        Index("ix_contractor_project_history_employee_id", "employee_id"),
+        Index("ix_contractor_project_history_project_id", "project_id"),
+        Index("ix_contractor_project_history_start", "start_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True
+    )
+    project_name_snapshot: Mapped[str] = mapped_column(String(255), nullable=False)
+    client_snapshot: Mapped[str | None] = mapped_column(String(255))
+    project_manager_snapshot: Mapped[str | None] = mapped_column(String(255))
+    start_date: Mapped[date] = mapped_column(nullable=False)
+    end_date: Mapped[date | None] = mapped_column()
+    assignment_status: Mapped[str] = mapped_column(String(40), nullable=False, default="active")  # active/completed
+
+    employee: Mapped["Employee"] = relationship("Employee")
+
+
+class ContractorNotification(Base):
+    __tablename__ = "contractor_notifications"
+    __table_args__ = (
+        Index("ix_contractor_notifications_employee_id", "employee_id"),
+        Index("ix_contractor_notifications_stage", "stage"),
+        Index("ix_contractor_notifications_read", "is_read"),
+        Index("ix_contractor_notifications_created", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False
+    )
+    stage: Mapped[str] = mapped_column(String(40), nullable=False)  # initial_15, extended_7, expired, awaiting_decision, duplicate
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    action_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    read_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    read_at: Mapped[datetime | None] = mapped_column()
+    payload_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+
+    employee: Mapped["Employee"] = relationship("Employee")
+
+
+class ContractorDuplicateWarning(Base):
+    __tablename__ = "contractor_duplicate_warnings"
+    __table_args__ = (
+        Index("ix_contractor_duplicate_warnings_employee_id", "employee_id"),
+        Index("ix_contractor_duplicate_warnings_resolved", "resolved_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False
+    )
+    project_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    overlap_start: Mapped[date] = mapped_column(nullable=False)
+    overlap_end: Mapped[date | None] = mapped_column()
+    detected_at: Mapped[datetime] = mapped_column(nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column()
+    resolved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    resolution_note: Mapped[str | None] = mapped_column(Text)

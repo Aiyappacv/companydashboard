@@ -39,7 +39,8 @@ const EMPTY_MODEL: DashboardModel = {
   allMetrics: [],
   plans: [],
   summary: {
-    totalActiveProjects: 0, totalWorkforce: 0, fteHeadcount: 0, contractHeadcount: 0,
+    totalActiveProjects: 0, totalWorkforce: 0, fteHeadcount: 0, contractHeadcount: 0, otherHeadcount: 0,
+    activeEmployees: 0, inactiveEmployees: 0,
     overallUtilization: 0, onTrack: 0, atRisk: 0, delayed: 0, overallProgress: 0,
     capacityAvailableFte: 0, capacityAvailableHours: 0, allocatedHeadcount: 0, availableHeadcount: 0,
     plannedHours: 0, actualHours: 0, expectedAHT: 0, actualAHT: 0,

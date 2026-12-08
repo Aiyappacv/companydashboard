@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   ChartSpline,
+  ChevronDown,
   Contact,
   FileBarChart,
   FolderKanban,
@@ -32,6 +33,7 @@ interface NavEntry {
   icon: LucideIcon;
   badge?: "alerts";
   description: string;
+  children?: { href: string; label: string; description: string }[];
 }
 
 interface NavSection {
@@ -72,6 +74,9 @@ const SECTIONS: NavSection[] = [
         label: "Workforce",
         icon: Users,
         description: "FTE, contract and designation mix",
+        children: [
+          { href: "/workforce/contractors", label: "Contractors", description: "Contractor lifecycle and reminders" },
+        ],
       },
       {
         href: "/employees",
@@ -145,42 +150,38 @@ function NavRow({
   active,
   alertCount,
   onNavigate,
+  isChild,
+  expanded,
 }: {
-  entry: NavEntry;
+  entry: NavEntry | { href: string; label: string; description: string };
   active: boolean;
   alertCount: number;
   onNavigate?: () => void;
+  isChild?: boolean;
+  expanded?: boolean;
 }) {
-  const Icon = entry.icon;
-  return (
-    <Link
-      href={entry.href}
-      onClick={onNavigate}
-      aria-current={active ? "page" : undefined}
-      title={entry.description}
-      className={cn(
-        "group relative flex h-9 items-center gap-2.5 rounded-[10px] px-2.5 text-[12.5px] font-medium transition-all duration-150",
-        active
-          ? "bg-card text-foreground shadow-[0_1px_0_var(--shadow-light),0_8px_18px_-14px_var(--shadow-dark)] ring-1 ring-border/70"
-          : "text-muted-foreground hover:bg-card/65 hover:text-foreground",
-      )}
-    >
+  const Icon = "icon" in entry ? entry.icon : null;
+  const hasChildren = !isChild && "children" in entry && Array.isArray((entry as NavEntry).children) && (entry as NavEntry).children!.length > 0;
+  const content = (
+    <>
       {active ? (
         <span
           aria-hidden
           className="absolute top-2 bottom-2 left-0 w-[3px] rounded-full bg-primary"
         />
       ) : null}
-      <Icon
-        aria-hidden
-        className={cn(
-          "size-[15px] shrink-0 transition-colors",
-          active ? "text-primary" : "text-muted-foreground/80 group-hover:text-foreground",
-        )}
-        strokeWidth={active ? 2.1 : 1.8}
-      />
+      {Icon ? (
+        <Icon
+          aria-hidden
+          className={cn(
+            "size-[15px] shrink-0 transition-colors",
+            active ? "text-primary" : "text-muted-foreground/80 group-hover:text-foreground",
+          )}
+          strokeWidth={active ? 2.1 : 1.8}
+        />
+      ) : null}
       <span className="truncate">{entry.label}</span>
-      {entry.badge === "alerts" && alertCount > 0 ? (
+      {"badge" in entry && entry.badge === "alerts" && alertCount > 0 ? (
         <span
           className={cn(
             "ml-auto grid h-4 min-w-4 place-items-center rounded-full px-1 text-[9px] font-bold tabular-nums",
@@ -193,6 +194,29 @@ function NavRow({
           {alertCount}
         </span>
       ) : null}
+      {hasChildren ? (
+        <ChevronDown
+          className={cn("ml-auto size-4 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-180")}
+        />
+      ) : null}
+    </>
+  );
+  const className = cn(
+    "group relative flex h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[12.5px] font-medium transition-all duration-150",
+    isChild && "pl-8 text-[11.5px]",
+    active
+      ? "bg-card text-foreground shadow-[0_1px_0_var(--shadow-light),0_8px_18px_-14px_var(--shadow-dark)] ring-1 ring-border/70"
+      : "text-muted-foreground hover:bg-card/65 hover:text-foreground",
+  );
+  return (
+    <Link
+      href={entry.href}
+      onClick={onNavigate}
+      aria-current={active ? "page" : undefined}
+      title={entry.description}
+      className={className}
+    >
+      {content}
     </Link>
   );
 }
@@ -205,6 +229,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const needsCapacity = model.plans.filter(
     (plan) => plan.recommendation === "add" || plan.recommendation === "investigate",
   ).length;
+  const [expandedKeys, setExpandedKeys] = React.useState<Record<string, boolean>>({});
   const visibleSections = SECTIONS.filter((section) => {
     if (section.label !== "Admin") return true;
     return hasPermission("users.read") || hasPermission("audit.read");
@@ -257,18 +282,30 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
               </p>
               <div className="space-y-0.5">
                 {section.entries.map((entry) => {
-                  const active =
-                    entry.href === "/"
-                      ? pathname === "/"
-                      : pathname.startsWith(entry.href);
+                  const isParentActive = entry.href === "/"
+                    ? pathname === "/"
+                    : pathname === entry.href || (entry.children?.some((c) => pathname.startsWith(c.href)) ?? false);
+                  const isExpanded = !!expandedKeys[entry.href] || (entry.children?.some((c) => pathname.startsWith(c.href)) ?? false);
                   return (
-                    <NavRow
-                      key={entry.href}
-                      entry={entry}
-                      active={active}
-                      alertCount={openAlerts.length}
-                      onNavigate={onNavigate}
-                    />
+                    <div key={entry.href}>
+                      <NavRow
+                        entry={entry}
+                        active={isParentActive}
+                        alertCount={openAlerts.length}
+                        onNavigate={entry.children?.length ? () => { setExpandedKeys((k) => ({ ...k, [entry.href]: true })); onNavigate?.(); } : onNavigate}
+                        expanded={isExpanded}
+                      />
+                      {entry.children && isExpanded ? entry.children.map((child) => (
+                        <NavRow
+                          key={child.href}
+                          entry={child}
+                          active={pathname.startsWith(child.href)}
+                          alertCount={openAlerts.length}
+                          onNavigate={onNavigate}
+                          isChild
+                        />
+                      )) : null}
+                    </div>
                   );
                 })}
               </div>

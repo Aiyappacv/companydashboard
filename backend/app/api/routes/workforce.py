@@ -3,8 +3,9 @@ from __future__ import annotations
 import uuid
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -137,4 +138,87 @@ def workforce_movements(db: Session = Depends(get_db), _user=Depends(require_per
     from app.services.dashboard_service import build_dashboard_model
     model = build_dashboard_model(db, {})
     return {"data": model["movements"]}
+
+
+@router.get("/workforce/employee-status-summary")
+def workforce_employee_status_summary(db: Session = Depends(get_db), _user=Depends(require_permissions("projects.read"))):
+    from app.services.dashboard_service import build_dashboard_model
+    model = build_dashboard_model(db, {})
+    emps = model.get("allEmployees") or model.get("employees") or []
+    total = len(emps)
+    active = 0
+    inactive = 0
+    for e in emps:
+        lc = (e.get("employmentLifecycle") or "ACTIVE").upper()
+        if lc == "EXITED":
+            inactive += 1
+        else:
+            # ACTIVE and ON_LEAVE count as active per instruction intent? 
+            # "Active Employees" usually means currently employed/active in system; ON_LEAVE is still active employee.
+            active += 1
+    return {
+        "data": {
+            "totalWorkforce": total,
+            "activeEmployees": active,
+            "inactiveEmployees": inactive,
+            "activePercent": (active / total) if total else 0,
+            "inactivePercent": (inactive / total) if total else 0,
+        }
+    }
+
+
+@router.get("/workforce/employees-by-status")
+def workforce_employees_by_status(
+    status: Literal["active", "inactive"] = Query("active"),
+    search: str | None = Query(None),
+    designation: str | None = Query(None),
+    employmentType: str | None = Query(None),
+    projectId: str | None = Query(None),
+    sort: str | None = Query(None),  # e.g. name_asc, name_desc, designation_asc, joinedOn_desc
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("projects.read")),
+):
+    from app.services.dashboard_service import build_dashboard_model
+    model = build_dashboard_model(db, {})
+    emps = list(model.get("allEmployees") or [])
+
+    # Filter by status: inactive = EXITED; active = ACTIVE or ON_LEAVE (still employed/active context)
+    def is_inactive(e):
+        lc = (e.get("employmentLifecycle") or "ACTIVE").upper()
+        return lc == "EXITED"
+
+    if status == "inactive":
+        emps = [e for e in emps if is_inactive(e)]
+    else:
+        emps = [e for e in emps if not is_inactive(e)]
+
+    if search:
+        q = search.strip().lower()
+        emps = [e for e in emps if q in (e.get("name") or "").lower() or q in (e.get("email") or "").lower() or q in (e.get("id") or "").lower() or q in (e.get("officialEmail") or "").lower()]
+
+    if designation and designation != "all":
+        emps = [e for e in emps if (e.get("designation") or "") == designation]
+
+    if employmentType and employmentType != "all":
+        emps = [e for e in emps if (e.get("employmentType") or "") == employmentType]
+
+    if projectId and projectId != "all":
+        emps = [e for e in emps if (e.get("currentProjectId") or None) == projectId]
+
+    # sort
+    if sort == "name_desc":
+        emps.sort(key=lambda x: (x.get("name") or "").lower(), reverse=True)
+    elif sort == "designation_asc":
+        emps.sort(key=lambda x: (x.get("designation") or "").lower())
+    elif sort == "designation_desc":
+        emps.sort(key=lambda x: (x.get("designation") or "").lower(), reverse=True)
+    elif sort == "joinedOn_asc":
+        emps.sort(key=lambda x: x.get("joinedOn") or "")
+    elif sort == "joinedOn_desc":
+        emps.sort(key=lambda x: x.get("joinedOn") or "", reverse=True)
+    else:
+        # default name_asc
+        emps.sort(key=lambda x: (x.get("name") or "").lower())
+
+    return {"data": emps}
 

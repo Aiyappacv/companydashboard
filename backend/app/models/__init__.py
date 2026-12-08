@@ -31,6 +31,12 @@ from app.models.reference import BusinessUnit, Client, Designation, Location, Sk
 from app.models.register import ProjectRegisterColumn, ProjectRegisterValue
 from app.models.reporting import ReportDefinition, ReportDefinitionFormat, ReportRun
 from app.models.workforce import (
+    ContractorClosure,
+    ContractorDuplicateWarning,
+    ContractorExtensionEvent,
+    ContractorNotification,
+    ContractorProfile,
+    ContractorProjectHistory,
     Employee,
     EmployeeMovement,
     EmployeeProductivitySnapshot,
@@ -46,6 +52,12 @@ __all__ = [
     "BusinessUnit",
     "CapacityAssumption",
     "Client",
+    "ContractorClosure",
+    "ContractorDuplicateWarning",
+    "ContractorExtensionEvent",
+    "ContractorNotification",
+    "ContractorProfile",
+    "ContractorProjectHistory",
     "Designation",
     "Employee",
     "EmployeeMovement",

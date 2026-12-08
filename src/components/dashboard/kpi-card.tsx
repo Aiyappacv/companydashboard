@@ -88,6 +88,7 @@ export interface KpiCardProps {
   hint?: string;
   icon: LucideIcon;
   href?: string;
+  onClick?: () => void;
   tone?: Tone;
   delta?: {
     value: string;
@@ -97,6 +98,7 @@ export interface KpiCardProps {
   };
   sparkline?: number[];
   meta?: React.ReactNode;
+  action?: React.ReactNode;
   className?: string;
 }
 
@@ -106,10 +108,12 @@ export function KpiCard({
   hint,
   icon: Icon,
   href,
+  onClick,
   tone = "primary",
   delta,
   sparkline,
   meta,
+  action,
   className,
 }: KpiCardProps) {
   const body = (
@@ -124,7 +128,10 @@ export function KpiCard({
           >
             <Icon aria-hidden className="size-4" strokeWidth={1.9} />
           </span>
-          <span className="truncate text-[10.5px] font-semibold tracking-[0.13em] text-muted-foreground uppercase">
+          <span
+            className="min-w-0 truncate text-[10.5px] font-semibold tracking-[0.13em] text-muted-foreground uppercase"
+            title={label}
+          >
             {label}
           </span>
         </div>
@@ -134,6 +141,7 @@ export function KpiCard({
             className="size-3.5 shrink-0 text-muted-foreground/0 transition-all duration-200 group-hover:text-muted-foreground group-hover:translate-x-0.5 group-hover:-translate-y-0.5"
           />
         ) : null}
+        {action ? <span className="shrink-0">{action}</span> : null}
       </div>
 
       <div className="flex items-end justify-between gap-2">
@@ -176,14 +184,32 @@ export function KpiCard({
   const classes = cn(
     "group relative flex min-h-[118px] flex-col gap-2.5 overflow-hidden rounded-2xl border border-border/70 bg-card px-3.5 py-3.5 text-left transition-[box-shadow,border-color] duration-200",
     "shadow-[0_1px_0_var(--shadow-light),0_16px_34px_-26px_var(--shadow-dark)]",
-    href && "hover:border-primary/25 hover:shadow-[0_1px_0_var(--shadow-light),0_24px_44px_-24px_var(--shadow-dark)]",
+    (href || onClick) && "hover:border-primary/25 hover:shadow-[0_1px_0_var(--shadow-light),0_24px_44px_-24px_var(--shadow-dark)] cursor-pointer",
     className,
   );
+
+  if (onClick) {
+    return (
+      <motion.button
+        type="button"
+        className={classes}
+        onClick={onClick}
+        title={label}
+        initial={reduce ? false : { opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        whileHover={reduce ? undefined : { y: -2 }}
+        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+      >
+        {body}
+      </motion.button>
+    );
+  }
 
   if (!href) {
     return (
       <motion.div
         className={classes}
+        title={label}
         initial={reduce ? false : { opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
@@ -197,6 +223,7 @@ export function KpiCard({
     <MotionLink
       href={href}
       className={classes}
+      title={label}
       aria-label={`${label}: ${value}. View details.`}
       initial={reduce ? false : { opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}

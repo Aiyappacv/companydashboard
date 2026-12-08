@@ -257,6 +257,7 @@ def serialize_employee(
         "expectedAHT": _f(e.expected_aht_seconds),
         "productionProgress": _f(e.production_progress),
         "status": status,
+        "employmentLifecycle": e.employment_status.value if e.employment_status else "ACTIVE",
         "joinedOn": _d(e.joined_on),
         "lastMovementOn": _d(last_movement.effective_date) if last_movement else None,
         "location": e.location_name or (e.location.name if e.location else ""),

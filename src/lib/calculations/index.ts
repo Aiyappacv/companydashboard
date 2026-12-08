@@ -4,7 +4,6 @@ import type {
   CapacityPlan,
   DashboardFilters,
   DashboardSummary,
-  Designation,
   DesignationStat,
   Employee,
   EmployeeMovement,
@@ -786,12 +785,13 @@ export function productivitySeries(
 }
 
 export function designationStats(employees: Employee[]): DesignationStat[] {
-  const groups = new Map<Designation, Employee[]>();
+  const groups = new Map<string, Employee[]>();
   employees.forEach((employee) => {
-    const des = employee.designation as Designation;
-    const list = groups.get(des) ?? [];
+    const des = (employee.designation || "").trim();
+    const key = des || "Unassigned";
+    const list = groups.get(key) ?? [];
     list.push(employee);
-    groups.set(des, list);
+    groups.set(key, list);
   });
 
   return [...groups.entries()]
@@ -815,6 +815,43 @@ export function designationStats(employees: Employee[]): DesignationStat[] {
       };
     })
     .sort((a, b) => b.headcount - a.headcount);
+}
+
+function normalizeDesignationKey(raw: string): string {
+  const s = (raw || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!s) return "Unassigned";
+  if (s === "associate") return "Associate";
+  if (s === "sme") return "SME";
+  if (s === "quality analyst" || s === "qa" || s === "qualityanalyst") return "Quality Analyst";
+  if (s === "team lead" || s === "teamlead" || s === "tl") return "Team Lead";
+  // Any other designation (or unmapped) is treated as Unassigned per requirement.
+  return "Unassigned";
+}
+
+export function targetDesignationBreakdown(employees: Employee[]): { items: { designation: string; headcount: number; percent: number }[]; total: number } {
+  const counts: Record<string, number> = {
+    "Associate": 0,
+    "SME": 0,
+    "Quality Analyst": 0,
+    "Team Lead": 0,
+    "Unassigned": 0,
+  };
+  employees.forEach((e) => {
+    const key = normalizeDesignationKey(e.designation || "");
+    counts[key] = (counts[key] || 0) + 1;
+  });
+  const total = employees.length;
+  const items = [
+    { designation: "Associate", headcount: counts["Associate"] || 0 },
+    { designation: "SME", headcount: counts["SME"] || 0 },
+    { designation: "Quality Analyst", headcount: counts["Quality Analyst"] || 0 },
+    { designation: "Team Lead", headcount: counts["Team Lead"] || 0 },
+    { designation: "Unassigned", headcount: counts["Unassigned"] || 0 },
+  ].map((it) => ({
+    ...it,
+    percent: total > 0 ? it.headcount / total : 0,
+  }));
+  return { items, total };
 }
 
 export function buildHeatmap(
