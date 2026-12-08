@@ -8,9 +8,7 @@ import {
   BriefcaseBusiness,
   Contact,
   Filter,
-  Gauge,
   SearchX,
-  Sparkles,
   Timer,
   UserRoundCheck,
   Users,
@@ -37,7 +35,7 @@ import {
 } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { designationStats } from "@/lib/calculations";
-import { formatAHT, formatNumber, formatPercent } from "@/lib/utils/format";
+import { formatNumber, formatPercent } from "@/lib/utils/format";
 import { formatDate } from "@/lib/utils/date";
 import { cn } from "@/lib/utils";
 import type { EmploymentType, MovementType } from "@/types";
@@ -209,14 +207,7 @@ export default function WorkforcePage() {
     0,
   );
   const hasAllocationData = model.assignments.length > 0;
-  const hasAhtData = model.employees.some((e) => e.actualAHT > 0 && e.expectedAHT > 0);
-  const averageAllocation = hasAllocationData && model.employees.length
-    ? model.employees.reduce((acc, employee) => acc + employee.allocationPercent, 0) /
-      model.employees.length /
-      100
-    : 0;
-  const ahtEfficiency =
-    hasAhtData && summary.actualAHT > 0 ? summary.expectedAHT / summary.actualAHT : 1;
+
 
   const exportRows = model.employees.map((employee) => {
     const project = employee.currentProjectId
@@ -285,7 +276,7 @@ export default function WorkforcePage() {
         </div>
       </PageHeader>
 
-      <section aria-label="Workforce indicators" className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-7">
+      <section aria-label="Workforce indicators" className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-5">
         <KpiCard
           label="Total workforce"
           value={formatNumber(summary.totalWorkforce)}
@@ -330,28 +321,6 @@ export default function WorkforcePage() {
           href="/capacity"
           tone="info"
           meta={<span className="text-[9.5px] text-muted-foreground">{hasAllocationData ? "redeployable" : "no data"}</span>}
-        />
-        <KpiCard
-          label="Avg allocation"
-          value={hasAllocationData ? formatPercent(averageAllocation, 0) : "N/A"}
-          hint={hasAllocationData ? "weighted across scope" : "Allocation data unavailable"}
-          icon={Gauge}
-          href="/capacity"
-          tone="primary"
-          sparkline={hasAllocationData ? stats.map((stat) => stat.avgAllocation * 100) : undefined}
-        />
-        <KpiCard
-          label="AHT efficiency"
-          value={hasAhtData ? formatPercent(ahtEfficiency, 1) : "N/A"}
-          hint={hasAhtData ? `${formatAHT(summary.actualAHT)} actual vs ${formatAHT(summary.expectedAHT)}` : "AHT data unavailable"}
-          icon={Sparkles}
-          href="/productivity"
-          tone={hasAhtData ? (ahtEfficiency >= 1 ? "success" : "warning") : "info"}
-          meta={
-            <span className={cn("text-[9.5px] font-semibold", hasAhtData ? (ahtEfficiency >= 1 ? "text-success" : "text-warning") : "text-muted-foreground")}>
-              {hasAhtData ? (ahtEfficiency >= 1 ? "above plan" : "below plan") : "no data"}
-            </span>
-          }
         />
       </section>
 
@@ -405,7 +374,7 @@ export default function WorkforcePage() {
             <table className="w-full min-w-[620px] text-xs">
               <thead>
                 <tr className="border-y border-border/60 bg-muted/20">
-                  {["Designation", "Headcount", "FTE / Contract / Other", "Allocated", "Avg alloc.", "AHT effector"].map(
+                  {["Designation", "Headcount", "FTE / Contract / Other", "Allocated"].map(
                     (heading) => (
                       <th
                         key={heading}
@@ -460,33 +429,6 @@ export default function WorkforcePage() {
                         / {stat.headcount}
                       </span>
                     </td>
-                    <td className="px-3 py-2.5">
-                      <span
-                        className={cn(
-                          "metric-numeral text-[11px] font-semibold",
-                          stat.avgAllocation >= 0.9
-                            ? "text-warning"
-                            : stat.avgAllocation >= 0.6
-                              ? "text-foreground"
-                              : "text-muted-foreground",
-                        )}
-                      >
-                        {formatPercent(stat.avgAllocation, 0)}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <span
-                        className={cn(
-                          "metric-numeral text-[11px] font-semibold",
-                          stat.ahtEfficiency >= 1 ? "text-success" : "text-warning",
-                        )}
-                      >
-                        {formatPercent(stat.ahtEfficiency, 1)}
-                      </span>
-                      <p className="text-[9px] text-muted-foreground">
-                        {stat.ahtEfficiency >= 1 ? "faster than plan" : "slower than plan"}
-                      </p>
-                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -495,8 +437,8 @@ export default function WorkforcePage() {
           </div>
           <div className="border-t border-border/60 px-4 py-2.5 text-[10px] text-muted-foreground">
             {hasDesignationData
-              ? "AHT effector is expected handle time divided by actual handle time. Above 100% means the team is handling units faster than plan."
-              : "Designation, allocation and AHT metrics will populate when actual source records are available."}
+              ? "Allocation is shown as deployed headcount over total headcount for each designation."
+              : "Designation and allocation metrics will populate when actual source records are available."}
           </div>
         </Panel>
       </div>
@@ -523,17 +465,9 @@ export default function WorkforcePage() {
               hint: `${employmentGroups.permanent.bench} on bench`,
             },
             {
-              label: "Avg allocation",
-              value: formatPercent(employmentGroups.permanent.averageAllocation, 0),
-              hint: `${formatNumber(employmentGroups.permanent.availableHours)}h available`,
-            },
-            {
-              label: "AHT efficiency",
-              value: formatPercent(employmentGroups.permanent.ahtEfficiency, 1),
-              hint:
-                employmentGroups.permanent.ahtEfficiency >= 1
-                  ? "faster than plan"
-                  : "slower than plan",
+              label: "Available hours",
+              value: `${formatNumber(employmentGroups.permanent.availableHours)}h`,
+              hint: "unallocated capacity this week",
             },
           ]}
           footer={
@@ -582,20 +516,13 @@ export default function WorkforcePage() {
               hint: `${employmentGroups.freelance.bench} on bench`,
             },
             {
-              label: "Avg allocation",
-              value: formatPercent(employmentGroups.freelance.averageAllocation, 0),
-              hint: `${formatNumber(employmentGroups.freelance.availableHours)}h available`,
+              label: "Available hours",
+              value: `${formatNumber(employmentGroups.freelance.availableHours)}h`,
+              hint: "unallocated capacity this week",
             },
           ]}
           footer={
             <>
-              <span>
-                AHT efficiency{" "}
-                <span className="font-semibold text-foreground">
-                  {formatPercent(employmentGroups.freelance.ahtEfficiency, 1)}
-                </span>
-              </span>
-              <span aria-hidden>·</span>
               <span>
                 <span className="font-semibold text-foreground">
                   {employmentGroups.freelance.bench}
@@ -633,17 +560,9 @@ export default function WorkforcePage() {
               hint: `${employmentGroups.other.bench} on bench`,
             },
             {
-              label: "Avg allocation",
-              value: formatPercent(employmentGroups.other.averageAllocation, 0),
-              hint: `${formatNumber(employmentGroups.other.availableHours)}h available`,
-            },
-            {
-              label: "AHT efficiency",
-              value: formatPercent(employmentGroups.other.ahtEfficiency, 1),
-              hint:
-                employmentGroups.other.ahtEfficiency >= 1
-                  ? "faster than plan"
-                  : "slower than plan",
+              label: "Available hours",
+              value: `${formatNumber(employmentGroups.other.availableHours)}h`,
+              hint: "unallocated capacity this week",
             },
           ]}
           footer={
