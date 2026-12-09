@@ -112,6 +112,9 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
       // Snapshot indicator reflects the last successful data refresh, not the live clock.
       setLastRefreshedAt(new Date().toISOString());
       if (!opts?.silent) setNotificationDraft(res.data.notificationSettings);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("dashboard:data-refreshed"));
+      }
     } catch (err: unknown) {
       if (opts?.silent) {
         console.warn("Dashboard background refresh failed", err);

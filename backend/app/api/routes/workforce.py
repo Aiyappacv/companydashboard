@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import CurrentUser, require_permissions
 from app.core.time import utcnow
 from app.db.session import get_db
-from app.models import AuditLog, Designation, Employee, EmployeeMovement, Project, ProjectAssignment
+from app.models import AuditLog, Designation, Employee, EmployeeMovement, EmployeeProjectHistory, Project, ProjectAssignment
 from sqlalchemy.orm import aliased, joinedload
 from app.models.enums import AuditAction, EmploymentType, MovementType
 
@@ -261,6 +261,7 @@ def workforce_designation_allocations(
     designation: str = Query(..., description="Designation bucket name"),
     search: str | None = Query(None),
     project: str | None = Query(None),
+    projectName: str | None = Query(None),
     manager: str | None = Query(None),
     workMode: str | None = Query(None),
     status: Literal["all", "active", "inactive"] = Query("all"),
@@ -370,7 +371,7 @@ def workforce_designation_allocations(
     # flatten into table rows (one row per assignment; one row for no-assignment employees)
     table_rows = []
     employees_payload = []
-    all_projects = set()
+    all_projects: dict[str, str] = {}
     all_managers = set()
     all_work_modes = set()
     allocated_count = 0
@@ -378,13 +379,16 @@ def workforce_designation_allocations(
 
     for item in emp_map.values():
         assignments = item["assignments"]
-        # Fallback: employee has a Current Project (Dashboard_Template) but no assignment row.
-        # Resolve project dates from Mark_HC_Split by normalized project name.
-        if not assignments:
-            cp = (item.get("currentProject") or "").strip()
-            if cp:
-                hc = mark_hc.get(_norm_project_name(cp))
-                assignments = [{
+
+        # Always include Employee Registry Current Project (employees.lob) as an assignment source.
+        # This is the single source of truth for the directory and ensures project filters match
+        # actual imported/edited registry values even when project_assignments rows are missing/mismatched.
+        cp = (item.get("currentProject") or "").strip()
+        if cp:
+            cp_norm = _norm_project_name(cp)
+            if cp_norm and not any(_norm_project_name(a.get("projectName")) == cp_norm for a in assignments):
+                hc = mark_hc.get(cp_norm)
+                assignments.append({
                     "projectName": cp,
                     "projectId": None,
                     "projectStartDate": hc.start_date.isoformat() if hc and hc.start_date else None,
@@ -396,7 +400,7 @@ def workforce_designation_allocations(
                     "manager": item.get("manager"),
                     "source": "employee_current_project",
                     "projectMatched": hc is not None,
-                }]
+                })
                 item["assignments"] = assignments
 
         if item["manager"]:
@@ -405,13 +409,18 @@ def workforce_designation_allocations(
             all_work_modes.add(item["workMode"])
         active_assignments = [a for a in assignments if a["isActiveAssignment"]]
         effective = active_assignments or assignments
-        distinct_project_count = len({a["projectId"] for a in effective})
+        # Distinct projects by normalized name (handles id-less current-project rows).
+        distinct_project_keys = {(_norm_project_name(a.get("projectName")) or str(a.get("projectId") or "")) for a in effective if (a.get("projectName") or a.get("projectId"))}
+        distinct_project_keys.discard("")
+        distinct_project_count = len(distinct_project_keys)
         if distinct_project_count > 0:
             allocated_count += 1
         if distinct_project_count > 1:
             multiple_count += 1
         for a in effective:
-            all_projects.add(a["projectName"])
+            pname = (a.get("projectName") or "").strip()
+            if pname:
+                all_projects.setdefault(_norm_project_name(pname), pname)
             if a.get("manager"):
                 all_managers.add(a["manager"])
 
@@ -424,38 +433,61 @@ def workforce_designation_allocations(
             "workMode": item["workMode"],
             "employmentStatus": item["employmentStatus"],
             "manager": item["manager"],
+            "currentProject": item.get("currentProject"),
             "projectCount": distinct_project_count,
             "multipleProjects": distinct_project_count > 1,
             "assignments": effective,
         })
 
-    # apply row-level filters
+    # apply row-level filters (backend, before pagination)
     q = (search or "").strip().lower()
+    selected_project = (projectName or project or "").strip()
+    project_norm = _norm_project_name(selected_project) if selected_project and selected_project.lower() != "all" else ""
+    manager_norm = (manager or "").strip().casefold() if manager and manager != "all" else ""
+    work_mode_norm = (workMode or "").strip().casefold() if workMode and workMode != "all" else ""
     filtered = []
     for emp in employees_payload:
-        if q and q not in emp["employeeName"].lower() and q not in (emp["employeeId"] or "").lower():
+        if q and q not in emp["employeeName"].lower() and q not in (emp["employeeId"] or "").lower() and q not in (emp.get("officialEmail") or "").lower():
             continue
-        if manager and manager != "all" and (emp.get("manager") or "") != manager:
-            # also match if any assignment manager matches
-            if not any((a.get("manager") or "") == manager for a in emp["assignments"]):
+        if manager_norm:
+            emp_manager_norm = (emp.get("manager") or "").strip().casefold()
+            assignment_manager_match = any(((a.get("manager") or "").strip().casefold() == manager_norm) for a in emp["assignments"])
+            if emp_manager_norm != manager_norm and not assignment_manager_match:
                 continue
-        if workMode and workMode != "all" and (emp.get("workMode") or "") != workMode:
+        if work_mode_norm and (emp.get("workMode") or "").strip().casefold() != work_mode_norm:
             continue
-        if project and project != "all":
-            if not any(a["projectName"] == project for a in emp["assignments"]):
+        if project_norm:
+            # Match against actual assignment/current-project names (normalized). No hardcoded names.
+            assignment_match = any(_norm_project_name(a.get("projectName")) == project_norm for a in emp["assignments"])
+            current_project_match = _norm_project_name(emp.get("currentProject")) == project_norm
+            if not assignment_match and not current_project_match:
                 continue
         if projectId and projectId != "all":
             if not any(str(a.get("projectId") or "") == str(projectId) for a in emp["assignments"]):
-                # also allow current project match by project id lookup is not available here; keep strict
                 continue
         filtered.append(emp)
 
-    # build final rows
+    # build final rows (only allocated employees are returned when a project filter is selected)
     for emp in filtered:
-        if emp["assignments"]:
-            for a in emp["assignments"]:
-                if project and project != "all" and a["projectName"] != project:
+        assignments = emp["assignments"]
+        if project_norm:
+            assignments = [a for a in assignments if _norm_project_name(a.get("projectName")) == project_norm]
+            if not assignments:
+                # Fallback: match came from Employee Registry currentProject but no explicit assignment row object.
+                cp = (emp.get("currentProject") or "").strip()
+                if _norm_project_name(cp) == project_norm and cp:
+                    hc = mark_hc.get(project_norm)
+                    assignments = [{
+                        "projectName": cp,
+                        "projectId": None,
+                        "projectStartDate": hc.start_date.isoformat() if hc and hc.start_date else None,
+                        "projectEndDate": hc.end_date.isoformat() if hc and hc.end_date else None,
+                        "manager": emp.get("manager"),
+                    }]
+                else:
                     continue
+        if assignments:
+            for a in assignments:
                 table_rows.append({
                     "employeeId": emp["employeeId"],
                     "employeeUuid": emp["employeeUuid"],
@@ -471,6 +503,7 @@ def workforce_designation_allocations(
                     "projectCount": emp["projectCount"],
                 })
         else:
+            # "All projects" view: show unallocated employees as a single row.
             table_rows.append({
                 "employeeId": emp["employeeId"],
                 "employeeUuid": emp["employeeUuid"],
@@ -486,13 +519,20 @@ def workforce_designation_allocations(
                 "projectCount": 0,
             })
 
-    # KPI counts based on filtered employees (matching view)
-    filtered_allocated = sum(1 for e in filtered if e["projectCount"] > 0)
-    filtered_multiple = sum(1 for e in filtered if e["multipleProjects"])
-    filtered_unallocated = len(filtered) - filtered_allocated
-    distinct_projects = len({r["projectName"] for r in table_rows if r.get("projectName")})
-
     total_rows = len(table_rows)
+
+    # KPI counts based on filtered dataset (same dataset as table/pagination)
+    # When project filter is active, counts reflect that filtered project view.
+    if project_norm:
+        filtered_allocated = len(filtered)
+        filtered_unallocated = 0
+        distinct_projects = 1 if total_rows > 0 else 0
+        filtered_multiple = sum(1 for e in filtered if e["multipleProjects"])
+    else:
+        filtered_allocated = sum(1 for e in filtered if e["projectCount"] > 0)
+        filtered_multiple = sum(1 for e in filtered if e["multipleProjects"])
+        filtered_unallocated = len(filtered) - filtered_allocated
+        distinct_projects = len({ _norm_project_name(r.get("projectName")) for r in table_rows if r.get("projectName") })
     start = (page - 1) * pageSize
     end = start + pageSize
     paged_rows = table_rows[start:end]
@@ -508,7 +548,7 @@ def workforce_designation_allocations(
                 "distinctProjects": distinct_projects,
             },
             "filters": {
-                "projects": sorted(all_projects),
+                "projects": sorted(all_projects.values(), key=lambda x: x.lower()),
                 "managers": sorted(all_managers),
                 "workModes": sorted(all_work_modes),
             },
@@ -551,21 +591,171 @@ def _mark_hc_lookup(db: Session) -> dict[str, ProjectHeadcountRow]:
     return out
 
 
+def _employee_project_headcount_source(db: Session) -> dict[str, dict]:
+    """Derive project headcount from Employee Directory (single source of truth).
+
+    Source field (inspected): employees.lob ("Current Project" from Dashboard_Template /
+    directory field). This is the field edited by the employee directory UI and set by
+    employee import; it represents the employee's current project assignment.
+
+    Fallback (only when lob is blank): active primary ProjectAssignment -> Project.name.
+    This keeps counts consistent when assignments are managed via assignment records but
+    the directory Current Project text was not populated. No values are fabricated.
+
+    Counting rules:
+    - Include non-deleted employees only (deleted_at IS NULL).
+    - Include ACTIVE and ON_LEAVE employees (current workforce). Exclude EXITED employees
+      from active project headcount so departed employees do not inflate project totals.
+    - Group by normalized project name (_norm_project_name: trim + casefold + collapse spaces).
+    - Employees with blank/unmatched project names are not assigned to any project.
+    - Each employee counts once per normalized project name (distinct employee id).
+    - "Duplicate allocation" is surfaced separately: employees whose Project 1-5 history
+      contains multiple distinct project names (or current project differs from history)
+      indicate cross-project allocation; they are counted in the current project headcount
+      and flagged in metadata. (No fabricated split percentages.)
+    """
+    from app.models.enums import EmployeeLifecycle
+
+    employees = db.execute(
+        select(Employee.id, Employee.employee_code, Employee.full_name, Employee.lob, Employee.employment_status)
+        .where(Employee.deleted_at.is_(None))
+    ).all()
+
+    # Fallback: active primary assignment project name when employee.lob is blank.
+    assignment_rows = db.execute(
+        select(ProjectAssignment.employee_id, Project.name)
+        .join(Project, ProjectAssignment.project_id == Project.id)
+        .where(
+            ProjectAssignment.deleted_at.is_(None),
+            ProjectAssignment.end_date.is_(None),
+            ProjectAssignment.is_primary.is_(True),
+            Project.deleted_at.is_(None),
+        )
+    ).all()
+    assignment_project_by_emp: dict[uuid.UUID, str] = {}
+    for emp_id, pname in assignment_rows:
+        if emp_id not in assignment_project_by_emp and pname and str(pname).strip():
+            assignment_project_by_emp[emp_id] = str(pname).strip()
+
+    # Precompute duplicate-allocation flag from project history (Project 1-5 slots).
+    history_rows = db.execute(
+        select(EmployeeProjectHistory.employee_id, EmployeeProjectHistory.project_name_snapshot)
+    ).all()
+    history_names: dict[uuid.UUID, set[str]] = {}
+    for emp_id, name in history_rows:
+        norm = _norm_project_name(name)
+        if not norm:
+            continue
+        history_names.setdefault(emp_id, set()).add(norm)
+
+    grouped: dict[str, dict] = {}
+    for emp_id, _code, _name, lob, status in employees:
+        if status == EmployeeLifecycle.EXITED:
+            continue
+        project_name = (lob or "").strip() or assignment_project_by_emp.get(emp_id, "")
+        norm = _norm_project_name(project_name)
+        if not norm:
+            continue
+        bucket = grouped.setdefault(norm, {
+            "project_name": project_name,  # preserve a display name
+            "employee_ids": set(),
+            "duplicate_allocation_employee_ids": set(),
+        })
+        bucket["employee_ids"].add(emp_id)
+        # mark duplicate allocation if employee has >1 distinct project names in history
+        # or history contains a different project than current.
+        hist = history_names.get(emp_id, set())
+        distinct_projects = set(hist)
+        distinct_projects.add(norm)
+        if len(distinct_projects) > 1:
+            bucket["duplicate_allocation_employee_ids"].add(emp_id)
+    # finalize counts
+    result: dict[str, dict] = {}
+    for norm, bucket in grouped.items():
+        result[norm] = {
+            "project_name": bucket["project_name"],
+            "head_count": len(bucket["employee_ids"]),
+            "duplicate_allocation_count": len(bucket["duplicate_allocation_employee_ids"]),
+        }
+    return result
+
+
 @router.get("/workforce/project-headcount")
 def get_project_headcount_overview(db: Session = Depends(get_db), _user=Depends(require_permissions("projects.read"))):
-    rows = list_project_headcount_rows(db)
-    items = [serialize_project_headcount_row(r, i + 1) for i, r in enumerate(rows)]
-    total_headcount = sum((r.head_count or 0) for r in rows)
-    stages = sorted({(r.stage or "").strip() for r in rows if (r.stage or "").strip()})
-    projects_requiring_action = sum(1 for r in rows if (r.action_needed or "").strip())
+    """Project Headcount Overview.
+
+    Head Count is derived from Employee Directory (employees.lob / Current Project),
+    not from imported Mark_HC_Split HC values. Mark_HC_Split/project_headcount_rows
+    are retained only as project metadata (start/end/stage/action needed).
+    """
+    meta_rows = list_project_headcount_rows(db)
+    employee_counts = _employee_project_headcount_source(db)
+
+    # Project list is derived from Employee Directory assignments (source of truth).
+    # Mark_HC_Split/project_headcount_rows provide metadata only (dates/stage/action).
+    meta_by_norm: dict[str, ProjectHeadcountRow] = {}
+    for r in meta_rows:
+        key = _norm_project_name(r.project_name)
+        if key and key not in meta_by_norm:
+            meta_by_norm[key] = r
+
+    ordered_keys: list[str] = []
+    seen: set[str] = set()
+    # Employee-derived projects only.
+    for k, v in sorted(employee_counts.items(), key=lambda kv: kv[1]["project_name"].lower()):
+        if k and k not in seen:
+            seen.add(k)
+            ordered_keys.append(k)
+
+    items: list[dict[str, Any]] = []
+    total_headcount = 0
+    projects_requiring_action = 0
+    stages: set[str] = set()
+    for idx, key in enumerate(ordered_keys, start=1):
+        meta = meta_by_norm.get(key)
+        emp = employee_counts.get(key)
+        head_count = int(emp["head_count"]) if emp else 0
+        total_headcount += head_count
+        stage = (meta.stage if meta and meta.stage else None)
+        action_needed = (meta.action_needed if meta and meta.action_needed else None)
+        if stage:
+            stages.add(stage.strip())
+        if action_needed and action_needed.strip():
+            projects_requiring_action += 1
+        items.append({
+            "id": str(meta.id) if meta else f"emp-project-{key}",
+            "sno": idx,
+            "projectName": meta.project_name if meta else (emp["project_name"] if emp else key),
+            "headCount": head_count,
+            "startDate": meta.start_date.isoformat() if meta and meta.start_date else None,
+            "endDate": meta.end_date.isoformat() if meta and meta.end_date else None,
+            "stage": stage,
+            "actionNeeded": action_needed,
+            "sourceSheet": CANONICAL_SOURCE_SHEET,
+            "sourceWorkbook": meta.source_workbook if meta else None,
+            "actionNeededIsManual": bool(meta.action_needed_is_manual) if meta else False,
+            "headcountSource": "employee_directory",
+            "duplicateAllocationCount": int(emp["duplicate_allocation_count"]) if emp else 0,
+            "hasMetadata": meta is not None,
+        })
+
     return {
         "data": {
             "items": items,
             "totalProjects": len(items),
             "totalHeadcount": total_headcount,
             "projectsRequiringAction": projects_requiring_action,
-            "stages": stages,
+            "stages": sorted(s for s in stages if s),
             "sourceSheet": CANONICAL_SOURCE_SHEET,
+            "headcountSource": "employee_directory",
+            "headcountSourceField": "employees.lob (Current Project / Dashboard_Template.Current Project)",
+            "countingRules": {
+                "includes": "Non-deleted employees with employment_status ACTIVE or ON_LEAVE and a non-empty Current Project",
+                "excludes": "Deleted employees, EXITED employees, employees with blank Current Project",
+                "grouping": "Normalized project name (trim + casefold + collapse whitespace)",
+                "multiProjectAllocation": "Counted once per current project; duplicate_allocation_count flags employees with >1 distinct project names in Project 1-5 history/current project",
+                "uniqueWorkforceTotals": "Dashboard workforce KPIs remain unique-employee totals; this table shows project allocations derived from employee records",
+            },
         }
     }
 
@@ -577,35 +767,37 @@ def export_project_headcount(db: Session = Depends(get_db), _user=Depends(requir
     from openpyxl.utils import get_column_letter
     from openpyxl.worksheet.table import Table, TableStyleInfo
 
-    rows = list_project_headcount_rows(db)
+    # Export uses the same Employee Directory-derived headcount as the API/UI.
+    overview = get_project_headcount_overview(db=db, _user=_user)
+    items = overview["data"]["items"]
     wb = Workbook()
     ws = wb.active
     ws.title = "Project Headcount"
-    headers = ["Project Name", "Head Count", "Start Date", "End Date", "Stage", "Action Needed"]
+    headers = ["Project Name", "Head Count (Employee Directory)", "Start Date", "End Date", "Stage", "Action Needed"]
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
-    for r in rows:
+    for r in items:
         ws.append([
-            r.project_name,
-            r.head_count,
-            r.start_date,
-            r.end_date,
-            r.stage or "",
-            r.action_needed or "",
+            r.get("projectName"),
+            r.get("headCount"),
+            r.get("startDate"),
+            r.get("endDate"),
+            r.get("stage") or "",
+            r.get("actionNeeded") or "",
         ])
     # widths
     widths = {1: 28, 2: 12, 3: 12, 4: 12, 5: 24, 6: 52}
     for col, width in widths.items():
         ws.column_dimensions[get_column_letter(col)].width = width
     ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:F{max(len(rows) + 1, 1)}"
-    if len(rows) >= 1:
-        tab = Table(displayName="ProjectHeadcount", ref=f"A1:F{len(rows) + 1}")
+    ws.auto_filter.ref = f"A1:F{max(len(items) + 1, 1)}"
+    if len(items) >= 1:
+        tab = Table(displayName="ProjectHeadcount", ref=f"A1:F{len(items) + 1}")
         tab.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=True)
         ws.add_table(tab)
-    # date format
-    for row in ws.iter_rows(min_row=2, min_col=3, max_col=4, max_row=len(rows) + 1):
+    # date format (best-effort for ISO strings)
+    for row in ws.iter_rows(min_row=2, min_col=3, max_col=4, max_row=len(items) + 1):
         for cell in row:
             cell.number_format = "yyyy-mm-dd"
 
@@ -660,6 +852,7 @@ async def commit_project_headcount_import(
     return {"data": {**result, "summary": preview["summary"], "mapping": preview["mapping"]}}
 
 class ProjectHeadcountUpdateIn(BaseModel):
+    # Head Count is derived from Employee Directory and is not editable here.
     projectName: str | None = None
     headCount: int | None = None
     startDate: str | None = None
@@ -679,6 +872,9 @@ def update_project_headcount_row(
     row = db.get(ProjectHeadcountRow, row_id)
     if not row:
         raise HTTPException(status_code=404, detail="Project headcount row not found")
+    if "headCount" in payload.model_fields_set and payload.headCount is not None:
+        # Explicitly reject: headcount is derived from Employee Directory.
+        raise HTTPException(status_code=422, detail="Head Count is derived from Employee Directory (Current Project). Update employee assignments instead.")
     if payload.projectName is not None:
         name = payload.projectName.strip()
         if not name:
@@ -689,8 +885,7 @@ def update_project_headcount_row(
             raise HTTPException(status_code=409, detail="Another project with this name already exists")
         row.project_name = name
         row.project_name_normalized = norm
-    if "headCount" in payload.model_fields_set:
-        row.head_count = payload.headCount
+    # headCount ignored/blocked above (Employee Directory is source of truth)
     if "startDate" in payload.model_fields_set:
         row.start_date = date.fromisoformat(payload.startDate) if payload.startDate else None
     if "endDate" in payload.model_fields_set:

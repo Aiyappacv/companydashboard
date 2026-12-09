@@ -65,7 +65,7 @@ export default function WorkforcePage() {
   const distinctLanguages = React.useMemo(() => new Set(model.employees.flatMap((e) => e.skills || [])).size, [model.employees]);
   const designationBreakdown = React.useMemo(() => targetDesignationBreakdown(model.employees), [model.employees]);
 
-  type ProjectHeadcountRow = { id: string; sno: number; projectName: string; headCount: number | null; startDate: string | null; endDate: string | null; stage: string | null; actionNeeded: string | null; sourceSheet?: string | null };
+  type ProjectHeadcountRow = { id: string; sno: number; projectName: string; headCount: number | null; startDate: string | null; endDate: string | null; stage: string | null; actionNeeded: string | null; sourceSheet?: string | null; hasMetadata?: boolean; headcountSource?: string; duplicateAllocationCount?: number };
   const [phRows, setPhRows] = React.useState<ProjectHeadcountRow[]>([]);
   const [phImporting, setPhImporting] = React.useState(false);
   const [phSearch, setPhSearch] = React.useState("");
@@ -79,7 +79,7 @@ export default function WorkforcePage() {
 
   const loadProjectHeadcount = React.useCallback(async () => {
     try {
-      const res = await apiFetch<{ data: { items: ProjectHeadcountRow[] } }>("/workforce/project-headcount");
+      const res = await apiFetch<{ data: { items: ProjectHeadcountRow[]; headcountSource?: string } }>("/workforce/project-headcount");
       setPhRows(res.data.items || []);
     } catch {
       setPhRows([]);
@@ -90,14 +90,29 @@ export default function WorkforcePage() {
     let cancelled = false;
     (async () => {
       try {
-        const res = await apiFetch<{ data: { items: ProjectHeadcountRow[] } }>("/workforce/project-headcount");
-        if (!cancelled) setPhRows(res.data.items || []);
+        const res = await apiFetch<{ data: { items: ProjectHeadcountRow[]; headcountSource?: string } }>("/workforce/project-headcount");
+        if (!cancelled) {
+          setPhRows(res.data.items || []);
+        }
       } catch {
         if (!cancelled) setPhRows([]);
       }
     })();
     return () => { cancelled = true; };
   }, []);
+
+  // Real-time sync: refresh project headcount whenever dashboard data refreshes
+  // (employee import/add/edit/delete/status/assignment changes trigger dashboard refresh).
+  React.useEffect(() => {
+    const handler = () => { void loadProjectHeadcount(); };
+    window.addEventListener("dashboard:data-refreshed", handler);
+    const onFocus = () => { if (document.visibilityState === "visible") void loadProjectHeadcount(); };
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("dashboard:data-refreshed", handler);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [loadProjectHeadcount]);
 
   const projectHeadcountRows = React.useMemo(() => {
     let rows = [...phRows];
@@ -152,9 +167,14 @@ export default function WorkforcePage() {
     setPhSaving(true);
     try {
       for (const [id, patch] of entries) {
+        const row = phRows.find((r) => r.id === id);
+        // Head count is derived from Employee Directory; only metadata is editable.
+        if (row && row.hasMetadata === false) {
+          continue; // employee-only project (no metadata row to persist)
+        }
         const payload: Record<string, unknown> = {};
         if (patch.projectName !== undefined) payload.projectName = patch.projectName;
-        if (patch.headCount !== undefined) payload.headCount = patch.headCount === null || patch.headCount === ("" as unknown) ? null : Number(patch.headCount);
+        // headCount intentionally ignored (derived from Employee Directory)
         if (patch.startDate !== undefined) payload.startDate = patch.startDate || null;
         if (patch.endDate !== undefined) payload.endDate = patch.endDate || null;
         if (patch.stage !== undefined) payload.stage = patch.stage;
@@ -227,6 +247,11 @@ export default function WorkforcePage() {
   const [desigPage, setDesigPage] = React.useState(1);
   const [desigTotalRows, setDesigTotalRows] = React.useState(0);
   const desigPageSize = 25;
+  // Refs keep latest filter values so Apply/Clear work even before React commits state.
+  const desigFiltersRef = React.useRef({ search: "", project: "all", manager: "all", workMode: "all", status: "all" as "all"|"active"|"inactive" });
+  React.useEffect(() => {
+    desigFiltersRef.current = { search: desigSearch, project: desigProject, manager: desigManager, workMode: desigWorkMode, status: desigStatus };
+  }, [desigSearch, desigProject, desigManager, desigWorkMode, desigStatus]);
 
   const loadDesignationAllocations = React.useCallback(async (designation: string, opts?: {search?:string;project?:string;manager?:string;workMode?:string;status?:string;page?:number}) => {
     setDesigLoading(true);
@@ -240,7 +265,7 @@ export default function WorkforcePage() {
       const status = opts?.status ?? desigStatus;
       const page = opts?.page ?? desigPage;
       if (search.trim()) params.set("search", search.trim());
-      if (project !== "all") params.set("project", project);
+      if (project !== "all") { params.set("project", project); params.set("projectName", project); }
       if (manager !== "all") params.set("manager", manager);
       if (workMode !== "all") params.set("workMode", workMode);
       if (status !== "all") params.set("status", status);
@@ -267,17 +292,21 @@ export default function WorkforcePage() {
   }, [desigManager, desigPage, desigProject, desigSearch, desigStatus, desigWorkMode, model.filters.employmentType, model.filters.managerId, model.filters.projectId]);
 
   async function openDesignationAllocation(designation: string) {
+    const cleared = { search: "", project: "all", manager: "all", workMode: "all", status: "all" as const };
     setDesigDesignation(designation);
     setDesigOpen(true);
     setDesigSearch(""); setDesigProject("all"); setDesigManager("all"); setDesigWorkMode("all"); setDesigStatus("all"); setDesigPage(1);
-    await loadDesignationAllocations(designation, {search:"",project:"all",manager:"all",workMode:"all",status:"all",page:1});
+    desigFiltersRef.current = cleared;
+    await loadDesignationAllocations(designation, { ...cleared, page: 1 });
   }
 
-  // Keep opened designation breakdown in sync with workforce scope/data refreshes.
+  // Keep opened designation breakdown in sync with workforce scope/data refreshes (preserve active modal filters).
   React.useEffect(() => {
     if (!desigOpen || !desigDesignation) return;
     const t = window.setTimeout(() => {
-      void loadDesignationAllocations(desigDesignation, { page: 1, search: "", project: "all", manager: "all", workMode: "all", status: "all" });
+      const f = desigFiltersRef.current;
+      void loadDesignationAllocations(desigDesignation, { ...f, page: 1 });
+      setDesigPage(1);
     }, 0);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -521,7 +550,7 @@ export default function WorkforcePage() {
           <div className="px-4 pt-4 pb-3">
             <SectionHeading
               title="Project Headcount Overview"
-              description="Project-level allocation headcount from imported workbook data. Allocation totals may overlap and are not unique workforce totals."
+              description="Head count is derived from Employee Directory (Current Project). Project metadata (dates/stage/action) is retained from the imported workbook. Allocation totals may overlap and are not unique workforce totals."
               action={
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex cursor-pointer items-center">
@@ -537,7 +566,7 @@ export default function WorkforcePage() {
                       }}
                     />
                     <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-[10.5px] font-semibold hover:bg-muted">
-                      {phImporting ? "Importing…" : "Import Headcount Details"}
+                      {phImporting ? "Importing…" : "Import Project Metadata"}
                     </span>
                   </label>
                   <Button size="sm" variant="outline" onClick={() => { setPhEditing((v) => !v); setPhDraft({}); }}>
@@ -564,13 +593,14 @@ export default function WorkforcePage() {
               <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-muted-foreground">
                 <span>Projects: <span className="font-semibold text-foreground">{phRows.length}</span></span>
                 <span>Total HC (allocation): <span className="font-semibold text-foreground">{projectHeadcountTotal}</span></span>
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground">Source: Employee Directory</span>
               </div>
             </div>
             {phImportMsg ? <div className="mb-2 rounded-md bg-muted/30 px-2.5 py-2 text-[10.5px] text-muted-foreground">{phImportMsg}</div> : null}
             <div className="overflow-x-auto">
               {projectHeadcountRows.length === 0 ? (
                 <div className="px-2 py-6 text-center text-sm text-muted-foreground">
-                  {phRows.length === 0 ? "No project headcount records found. Import a Mark_HC_Split workbook to populate this table." : "No projects match the current search/filter."}
+                  {phRows.length === 0 ? "No project headcount records found. Import employee records with Current Project assignments (or import project metadata workbook) to populate this table." : "No projects match the current search/filter."}
                 </div>
               ) : (
                 <table className="w-full min-w-[860px] text-xs">
@@ -593,22 +623,27 @@ export default function WorkforcePage() {
                         <tr key={r.id} className="border-b border-border/40 align-top">
                           <td className="px-3 py-2 text-muted-foreground tabular-nums">{r.sno}</td>
                           <td className="px-3 py-2 font-medium text-foreground min-w-[180px]">
-                            {phEditing ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.projectName ?? ""} onChange={(e) => updatePhDraft(r.id, { projectName: e.target.value })} /> : r.projectName}
+                            {phEditing ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.projectName ?? ""} onChange={(e) => updatePhDraft(r.id, { projectName: e.target.value })} /> : (
+                              <div className="flex items-center gap-2">
+                                <span>{r.projectName}</span>
+                                {r.duplicateAllocationCount ? <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-medium text-amber-700" title="Employees in this project also appear in other project history slots">dup alloc: {r.duplicateAllocationCount}</span> : null}
+                              </div>
+                            )}
                           </td>
-                          <td className="px-3 py-2 text-right font-semibold tabular-nums min-w-[100px]">
-                            {phEditing ? <input type="number" min={0} className="h-8 w-24 rounded-md border border-input bg-background px-2 text-right text-xs" value={v.headCount ?? ""} onChange={(e) => updatePhDraft(r.id, { headCount: e.target.value === "" ? null : Number(e.target.value) })} /> : (r.headCount ?? "—")}
+                          <td className="px-3 py-2 text-right font-semibold tabular-nums min-w-[100px]" title="Derived from Employee Directory (Current Project). Edit employee assignments to change.">
+                            {(r.headCount ?? 0)}
                           </td>
                           <td className="px-3 py-2 text-muted-foreground min-w-[130px]">
-                            {phEditing ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.startDate ?? ""} onChange={(e) => updatePhDraft(r.id, { startDate: e.target.value || null })} /> : (r.startDate ?? "—")}
+                            {phEditing && r.hasMetadata !== false ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.startDate ?? ""} onChange={(e) => updatePhDraft(r.id, { startDate: e.target.value || null })} /> : (r.startDate ?? "—")}
                           </td>
                           <td className="px-3 py-2 text-muted-foreground min-w-[130px]">
-                            {phEditing ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.endDate ?? ""} onChange={(e) => updatePhDraft(r.id, { endDate: e.target.value || null })} /> : (r.endDate ?? "—")}
+                            {phEditing && r.hasMetadata !== false ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.endDate ?? ""} onChange={(e) => updatePhDraft(r.id, { endDate: e.target.value || null })} /> : (r.endDate ?? "—")}
                           </td>
                           <td className="px-3 py-2 text-muted-foreground min-w-[150px]">
-                            {phEditing ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.stage ?? ""} onChange={(e) => updatePhDraft(r.id, { stage: e.target.value })} /> : (r.stage || "—")}
+                            {phEditing && r.hasMetadata !== false ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.stage ?? ""} onChange={(e) => updatePhDraft(r.id, { stage: e.target.value })} /> : (r.stage || "—")}
                           </td>
                           <td className="px-3 py-2 text-muted-foreground min-w-[260px]">
-                            {phEditing ? <input className="h-8 w-full min-w-[240px] rounded-md border border-input bg-background px-2 text-xs" value={v.actionNeeded ?? ""} onChange={(e) => updatePhDraft(r.id, { actionNeeded: e.target.value })} /> : <span className="block whitespace-normal break-words" title={r.actionNeeded || ""}>{r.actionNeeded || "—"}</span>}
+                            {phEditing && r.hasMetadata !== false ? <input className="h-8 w-full min-w-[240px] rounded-md border border-input bg-background px-2 text-xs" value={v.actionNeeded ?? ""} onChange={(e) => updatePhDraft(r.id, { actionNeeded: e.target.value })} /> : <span className="block whitespace-normal break-words" title={r.actionNeeded || ""}>{r.actionNeeded || "—"}</span>}
                           </td>
                         </tr>
                       );
@@ -626,7 +661,7 @@ export default function WorkforcePage() {
                 </table>
               )}
             </div>
-            <p className="mt-2 text-[10px] text-muted-foreground">Source: imported project headcount workbook (Project Name / HC or Head Count / Start Date / End Date / Stage / Action Needed or Comments). “Action Needed” uses the Action Needed column when present; otherwise falls back to Comments. No values fabricated.</p>
+            <p className="mt-2 text-[10px] text-muted-foreground">Head Count source: Employee Directory (<span className="font-medium">Current Project / employees.lob</span>) — calculated from actual employee records (non-deleted, ACTIVE/ON_LEAVE). Project metadata (Start/End/Stage/Action Needed) is retained from imported workbook when available; missing values show “—”. “dup alloc” flags employees whose Project 1-5 history indicates multiple project associations. Totals are project-allocation counts and may overlap; unique workforce totals remain in KPI cards.</p>
           </div>
         </Panel>
       </div>
@@ -848,27 +883,27 @@ export default function WorkforcePage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <input className="h-8 w-full max-w-[240px] rounded-md border border-input bg-transparent px-2 text-xs" placeholder="Search name or employee ID…" value={desigSearch} onChange={(e) => setDesigSearch(e.target.value)} />
-            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigProject} onChange={(e) => setDesigProject(e.target.value)}>
+            <input className="h-8 w-full max-w-[240px] rounded-md border border-input bg-transparent px-2 text-xs" placeholder="Search name or employee ID…" value={desigSearch} onChange={(e) => { const v = e.target.value; setDesigSearch(v); setDesigPage(1); desigFiltersRef.current = { ...desigFiltersRef.current, search: v }; }} onKeyDown={(e) => { if (e.key === "Enter" && desigDesignation) { const v = e.currentTarget.value; desigFiltersRef.current = { ...desigFiltersRef.current, search: v }; setDesigPage(1); void loadDesignationAllocations(desigDesignation, { ...desigFiltersRef.current, page: 1 }); } }} />
+            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigProject} onChange={(e) => { const v = e.target.value; const next = { ...desigFiltersRef.current, project: v }; setDesigProject(v); setDesigPage(1); desigFiltersRef.current = next; if (desigDesignation) void loadDesignationAllocations(desigDesignation, { ...next, page: 1 }); }}>
               <option value="all">All projects</option>
               {desigFilterOptions.projects.map((p) => <option key={p} value={p}>{p}</option>)}
             </select>
-            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigManager} onChange={(e) => setDesigManager(e.target.value)}>
+            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigManager} onChange={(e) => { const v = e.target.value; const next = { ...desigFiltersRef.current, manager: v }; setDesigManager(v); setDesigPage(1); desigFiltersRef.current = next; if (desigDesignation) void loadDesignationAllocations(desigDesignation, { ...next, page: 1 }); }}>
               <option value="all">All managers</option>
               {desigFilterOptions.managers.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
-            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigWorkMode} onChange={(e) => setDesigWorkMode(e.target.value)}>
+            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigWorkMode} onChange={(e) => { const v = e.target.value; const next = { ...desigFiltersRef.current, workMode: v }; setDesigWorkMode(v); setDesigPage(1); desigFiltersRef.current = next; if (desigDesignation) void loadDesignationAllocations(desigDesignation, { ...next, page: 1 }); }}>
               <option value="all">All work modes</option>
               {desigFilterOptions.workModes.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
-            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigStatus} onChange={(e) => setDesigStatus(e.target.value as "all"|"active"|"inactive")}>
+            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigStatus} onChange={(e) => { const v = e.target.value as "all"|"active"|"inactive"; const next = { ...desigFiltersRef.current, status: v }; setDesigStatus(v); setDesigPage(1); desigFiltersRef.current = next; if (desigDesignation) void loadDesignationAllocations(desigDesignation, { ...next, page: 1 }); }}>
               <option value="all">All statuses</option>
               <option value="active">Active</option>
               <option value="inactive">Inactive</option>
             </select>
-            <Button size="sm" variant="outline" disabled={!desigDesignation || desigLoading} onClick={() => { setDesigPage(1); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { page: 1 }); }}>Apply</Button>
-            <Button size="sm" variant="ghost" disabled={desigLoading} onClick={() => { setDesigSearch(""); setDesigProject("all"); setDesigManager("all"); setDesigWorkMode("all"); setDesigStatus("all"); setDesigPage(1); if (desigDesignation) void loadDesignationAllocations(desigDesignation,{search:"",project:"all",manager:"all",workMode:"all",status:"all",page:1}); }}>Clear</Button>
-            <div className="ml-auto text-[10.5px] text-muted-foreground">{desigLoading ? "Loading…" : `${desigRows.length} row(s) · ${desigSummary.totalEmployees} employee(s)`}</div>
+            <Button size="sm" variant="outline" disabled={!desigDesignation || desigLoading} onClick={() => { const f = { ...desigFiltersRef.current }; setDesigPage(1); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { ...f, page: 1 }); }}>Apply</Button>
+            <Button size="sm" variant="ghost" disabled={desigLoading} onClick={() => { const cleared = { search: "", project: "all", manager: "all", workMode: "all", status: "all" as const }; setDesigSearch(""); setDesigProject("all"); setDesigManager("all"); setDesigWorkMode("all"); setDesigStatus("all"); setDesigPage(1); desigFiltersRef.current = cleared; if (desigDesignation) void loadDesignationAllocations(desigDesignation,{...cleared,page:1}); }}>Clear</Button>
+            <div className="ml-auto text-[10.5px] text-muted-foreground">{desigLoading ? "Loading…" : `${desigTotalRows} row(s) · ${desigSummary.totalEmployees} employee(s)`}</div>
           </div>
 
           <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
@@ -912,8 +947,8 @@ export default function WorkforcePage() {
           <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-[10.5px] text-muted-foreground">
             <span>Page {desigPage} · {desigTotalRows} total row(s) · {desigSummary.totalEmployees} employee(s)</span>
             <div className="flex items-center gap-2">
-              <Button size="sm" variant="outline" disabled={desigLoading || desigPage <= 1} onClick={() => { const p = Math.max(1, desigPage - 1); setDesigPage(p); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { page: p }); }}>Previous</Button>
-              <Button size="sm" variant="outline" disabled={desigLoading || desigPage * desigPageSize >= desigTotalRows} onClick={() => { const p = desigPage + 1; setDesigPage(p); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { page: p }); }}>Next</Button>
+              <Button size="sm" variant="outline" disabled={desigLoading || desigPage <= 1} onClick={() => { const p = Math.max(1, desigPage - 1); const f = desigFiltersRef.current; setDesigPage(p); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { ...f, page: p }); }}>Previous</Button>
+              <Button size="sm" variant="outline" disabled={desigLoading || desigPage * desigPageSize >= desigTotalRows} onClick={() => { const p = desigPage + 1; const f = desigFiltersRef.current; setDesigPage(p); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { ...f, page: p }); }}>Next</Button>
             </div>
           </div>
         </DialogContent>
