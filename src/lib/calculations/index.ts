@@ -817,36 +817,47 @@ export function designationStats(employees: Employee[]): DesignationStat[] {
     .sort((a, b) => b.headcount - a.headcount);
 }
 
+export const DESIGNATION_MIX_ORDER = [
+  "Associate",
+  "Sr. Associate",
+  "SME",
+  "Quality",
+  "Team Lead",
+  "Trainer",
+  "Asst Manager",
+  "Sr Manager",
+  "Ops Manager",
+] as const;
+
 function normalizeDesignationKey(raw: string): string {
   const s = (raw || "").trim().toLowerCase().replace(/\s+/g, " ");
   if (!s) return "Unassigned";
+  const compact = s.replace(/[^a-z0-9]+/g, "");
   if (s === "associate") return "Associate";
-  if (s === "sme") return "SME";
-  if (s === "quality analyst" || s === "qa" || s === "qualityanalyst") return "Quality Analyst";
-  if (s === "team lead" || s === "teamlead" || s === "tl") return "Team Lead";
-  // Any other designation (or unmapped) is treated as Unassigned per requirement.
+  if (s === "sr associate" || s === "senior associate" || s === "sr. associate" || compact === "srassociate" || compact === "seniorassociate") return "Sr. Associate";
+  if (s === "sme" || s === "subject matter expert") return "SME";
+  if (s === "quality" || s === "quality analyst" || s === "qa" || compact === "qualityanalyst") return "Quality";
+  if (s === "team lead" || s === "tl" || compact === "teamlead") return "Team Lead";
+  if (s === "trainer") return "Trainer";
+  if (s === "asst manager" || s === "assistant manager" || s === "asst. manager" || compact === "asstmanager" || compact === "assistantmanager") return "Asst Manager";
+  if (s === "sr manager" || s === "senior manager" || s === "sr. manager" || compact === "srmanager" || compact === "seniormanager") return "Sr Manager";
+  if (s === "ops manager" || s === "operations manager" || s === "operation manager" || compact === "opsmanager" || compact === "operationsmanager") return "Ops Manager";
   return "Unassigned";
 }
 
 export function targetDesignationBreakdown(employees: Employee[]): { items: { designation: string; headcount: number; percent: number }[]; total: number } {
-  const counts: Record<string, number> = {
-    "Associate": 0,
-    "SME": 0,
-    "Quality Analyst": 0,
-    "Team Lead": 0,
-    "Unassigned": 0,
-  };
+  const counts: Record<string, number> = {};
+  for (const d of DESIGNATION_MIX_ORDER) counts[d] = 0;
+  counts["Unassigned"] = 0;
+
   employees.forEach((e) => {
     const key = normalizeDesignationKey(e.designation || "");
     counts[key] = (counts[key] || 0) + 1;
   });
   const total = employees.length;
   const items = [
-    { designation: "Associate", headcount: counts["Associate"] || 0 },
-    { designation: "SME", headcount: counts["SME"] || 0 },
-    { designation: "Quality Analyst", headcount: counts["Quality Analyst"] || 0 },
-    { designation: "Team Lead", headcount: counts["Team Lead"] || 0 },
-    { designation: "Unassigned", headcount: counts["Unassigned"] || 0 },
+    ...DESIGNATION_MIX_ORDER.map((designation) => ({ designation, headcount: counts[designation] || 0 })),
+    ...(counts["Unassigned"] > 0 ? [{ designation: "Unassigned", headcount: counts["Unassigned"] }] : []),
   ].map((it) => ({
     ...it,
     percent: total > 0 ? it.headcount / total : 0,

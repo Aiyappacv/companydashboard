@@ -13,6 +13,7 @@ from app.models import (
     CapacityAssumption,
     Employee,
     EmployeeMovement,
+    EmployeeProjectHistory,
     EmployeeSkill,
     NotificationSetting,
     NotificationSettingCategory,
@@ -242,6 +243,7 @@ def serialize_employee(
 
     return {
         "id": e.employee_code,
+        "employeeCode": e.employee_code,
         "name": e.full_name,
         "email": e.email,
         "designation": e.designation.name if e.designation else "",
@@ -259,6 +261,18 @@ def serialize_employee(
         "status": status,
         "employmentLifecycle": e.employment_status.value if e.employment_status else "ACTIVE",
         "joinedOn": _d(e.joined_on),
+        "employmentEndDate": _d(e.employment_end_date),
+        "workMode": e.work_mode,
+        "sapStatus": e.sap_status,
+        "language": e.language,
+        "projectHistory": [
+            {
+                "slot": history.slot,
+                "projectId": history.project.legacy_id if history.project else None,
+                "projectName": history.project_name_snapshot,
+            }
+            for history in sorted(e.project_history, key=lambda item: item.slot)
+        ],
         "lastMovementOn": _d(last_movement.effective_date) if last_movement else None,
         "location": e.location_name or (e.location.name if e.location else ""),
         "skills": [s.skill.name for s in e.skills if s.skill],
@@ -504,7 +518,7 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
 
     employees_rows = db.execute(
         select(Employee)
-        .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager), joinedload(Employee.skills).joinedload(EmployeeSkill.skill))
+        .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager), joinedload(Employee.skills).joinedload(EmployeeSkill.skill), joinedload(Employee.project_history).joinedload(EmployeeProjectHistory.project))
         .where(Employee.deleted_at.is_(None))
         .order_by(Employee.employee_code)
     ).unique().scalars().all()

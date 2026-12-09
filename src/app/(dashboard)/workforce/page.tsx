@@ -1,15 +1,15 @@
 "use client";
 
 import * as React from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
 import Link from "next/link";
 import {
-  ArrowRightLeft,
+  ArrowUpRight,
   BadgeCheck,
   BriefcaseBusiness,
   Contact,
-  Filter,
   Languages,
-  SearchX,
   Timer,
   UserRoundCheck,
   Users,
@@ -17,18 +17,14 @@ import {
   UserX,
   Download,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 import { useDashboard } from "@/components/providers/dashboard-provider";
-import { apiFetch } from "@/lib/api/client";
+import { apiFetch, apiFetchBlob } from "@/lib/api/client";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
 import { WorkforceDonut } from "@/components/charts/workforce-donut";
-import { AvatarChip } from "@/components/dashboard/avatar";
-import { MovementBadge } from "@/components/dashboard/status-badge";
 import { ExportButton } from "@/components/dashboard/export-button";
-import { EmployeeDrawer } from "@/components/dashboard/employee-drawer";
-import { EmptyState } from "@/components/dashboard/states";
 import { SearchInput } from "@/components/dashboard/table-tools";
+import { EmployeeDrawer } from "@/components/dashboard/employee-drawer";
 import {
   Select,
   SelectContent,
@@ -40,94 +36,17 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { targetDesignationBreakdown } from "@/lib/calculations";
 import { formatNumber, formatPercent } from "@/lib/utils/format";
 import * as XLSX from "xlsx";
-import { formatDate } from "@/lib/utils/date";
 import { cn } from "@/lib/utils";
-import type { Employee, EmploymentType, MovementType } from "@/types";
+import type { Employee, EmploymentType } from "@/types";
 
-const MOVEMENT_TYPES: { value: MovementType | "all"; label: string }[] = [
-  { value: "all", label: "All movements" },
-  { value: "transfer", label: "Transfers" },
-  { value: "promotion", label: "Promotions" },
-  { value: "allocation_change", label: "Allocation changes" },
-  { value: "onboarding", label: "Onboarding" },
-  { value: "release", label: "Releases" },
-];
-
-interface EmploymentGroupStats {
-  headcount: number;
-  deployed: number;
-  bench: number;
-  averageAllocation: number;
-  availableHours: number;
-  ahtEfficiency: number;
-}
-
-function WorkforceGroupCard({
-  title,
-  description,
-  icon: Icon,
-  accent,
-  stats,
-  footer,
-  onClick,
-}: {
-  title: string;
-  description: string;
-  icon: LucideIcon;
-  accent: string;
-  stats: { label: string; value: string; hint: string }[];
-  footer: React.ReactNode;
-  onClick?: () => void;
-}) {
-  return (
-    <Panel
-      className={cn("p-4", onClick && "cursor-pointer transition-colors hover:border-primary/30 hover:bg-card/80")}
-      onClick={onClick}
-      onKeyDown={onClick ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } : undefined}
-      role={onClick ? "button" : undefined}
-      tabIndex={onClick ? 0 : undefined}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <SectionHeading title={title} description={description} />
-        <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg", accent)}>
-          <Icon className="size-4" />
-        </span>
-      </div>
-      <div className="mt-3 grid grid-cols-2 gap-2">
-        {stats.map((stat) => (
-          <div
-            key={stat.label}
-            className="rounded-xl border border-border/60 bg-muted/25 px-2.5 py-2"
-          >
-            <p className="text-[9px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
-              {stat.label}
-            </p>
-            <p className="metric-numeral mt-1 text-base leading-none font-semibold">
-              {stat.value}
-            </p>
-            <p className="mt-1 text-[9px] text-muted-foreground">{stat.hint}</p>
-          </div>
-        ))}
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-border/60 bg-muted/20 px-2.5 py-2 text-[10px] text-muted-foreground">
-        {footer}
-      </div>
-    </Panel>
-  );
-}
 
 type StatusFilter = "active" | "inactive";
 
 export default function WorkforcePage() {
   const { model, projectsById, resetFilters } = useDashboard();
-  const [query, setQuery] = React.useState("");
-  const [movementType, setMovementType] = React.useState<MovementType | "all">("all");
   const [selectedEmployee, setSelectedEmployee] = React.useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [selectedEmploymentGroup, setSelectedEmploymentGroup] = React.useState<EmploymentType | null>(null);
-  const [pivotData, setPivotData] = React.useState<{ sheet?: string; headers?: string[]; rows?: Record<string, unknown>[] } | null>(null);
-  const [lobSearch, setLobSearch] = React.useState("");
-  const [lobSort, setLobSort] = React.useState<{ key: "lob" | "start" | "end" | "count"; dir: "asc" | "desc" }>({ key: "count", dir: "desc" });
 
   // Status panel state
   const [statusPanelOpen, setStatusPanelOpen] = React.useState(false);
@@ -142,40 +61,229 @@ export default function WorkforcePage() {
   const [statusPage, setStatusPage] = React.useState(1);
   const STATUS_PAGE_SIZE = 25;
 
-  React.useEffect(() => {
-    let mounted = true;
-    apiFetch<{ data: { sheet?: string; headers?: string[]; rows?: Record<string, unknown>[] } }>("/imports/employees/pivot")
-      .then((res) => { if (mounted) setPivotData(res.data); })
-      .catch(() => { /* workbook may be unavailable in deployed env */ });
-    return () => { mounted = false; };
-  }, []);
-
   const summary = model.summary;
   const distinctLanguages = React.useMemo(() => new Set(model.employees.flatMap((e) => e.skills || [])).size, [model.employees]);
   const designationBreakdown = React.useMemo(() => targetDesignationBreakdown(model.employees), [model.employees]);
-  const lobRows = React.useMemo(() => {
-    const map = new Map<string, { lob: string; count: number }>();
-    for (const e of model.employees) {
-      const name = (e.lob || "").trim() || "Unassigned";
-      const cur = map.get(name) || { lob: name, count: 0 };
-      cur.count += 1;
-      map.set(name, cur);
+
+  type ProjectHeadcountRow = { id: string; sno: number; projectName: string; headCount: number | null; startDate: string | null; endDate: string | null; stage: string | null; actionNeeded: string | null; sourceSheet?: string | null };
+  const [phRows, setPhRows] = React.useState<ProjectHeadcountRow[]>([]);
+  const [phImporting, setPhImporting] = React.useState(false);
+  const [phSearch, setPhSearch] = React.useState("");
+  const [phStage, setPhStage] = React.useState("all");
+  const [phSort, setPhSort] = React.useState<{ key: "projectName" | "headCount" | "startDate" | "endDate" | "stage"; dir: "asc" | "desc" }>({ key: "projectName", dir: "asc" });
+  const [phImportMsg, setPhImportMsg] = React.useState<string | null>(null);
+  const [phEditing, setPhEditing] = React.useState(false);
+  const [phSaving, setPhSaving] = React.useState(false);
+  const [phExporting, setPhExporting] = React.useState(false);
+  const [phDraft, setPhDraft] = React.useState<Record<string, Partial<ProjectHeadcountRow>>>({});
+
+  const loadProjectHeadcount = React.useCallback(async () => {
+    try {
+      const res = await apiFetch<{ data: { items: ProjectHeadcountRow[] } }>("/workforce/project-headcount");
+      setPhRows(res.data.items || []);
+    } catch {
+      setPhRows([]);
     }
-    let rows = Array.from(map.values()).map((r) => ({ lob: r.lob, startDate: null as string | null, endDate: null as string | null, count: r.count }));
-    if (lobSearch.trim()) {
-      const q = lobSearch.trim().toLowerCase();
-      rows = rows.filter((r) => r.lob.toLowerCase().includes(q));
+  }, []);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch<{ data: { items: ProjectHeadcountRow[] } }>("/workforce/project-headcount");
+        if (!cancelled) setPhRows(res.data.items || []);
+      } catch {
+        if (!cancelled) setPhRows([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const projectHeadcountRows = React.useMemo(() => {
+    let rows = [...phRows];
+    if (phSearch.trim()) {
+      const q = phSearch.trim().toLowerCase();
+      rows = rows.filter((r) => r.projectName.toLowerCase().includes(q));
     }
+    if (phStage !== "all") rows = rows.filter((r) => (r.stage || "") === phStage);
+    const dir = phSort.dir === "asc" ? 1 : -1;
     rows.sort((a, b) => {
-      const dir = lobSort.dir === "asc" ? 1 : -1;
-      if (lobSort.key === "lob") return a.lob.localeCompare(b.lob) * dir;
-      if (lobSort.key === "count") return (a.count - b.count) * dir;
-      // start/end not available
-      return 0;
+      if (phSort.key === "headCount") return ((a.headCount ?? -1) - (b.headCount ?? -1)) * dir;
+      if (phSort.key === "startDate") return String(a.startDate ?? "").localeCompare(String(b.startDate ?? "")) * dir;
+      if (phSort.key === "endDate") return String(a.endDate ?? "").localeCompare(String(b.endDate ?? "")) * dir;
+      if (phSort.key === "stage") return String(a.stage ?? "").localeCompare(String(b.stage ?? "")) * dir;
+      return a.projectName.localeCompare(b.projectName) * dir;
     });
-    return rows;
-  }, [model.employees, lobSearch, lobSort]);
-  const lobTotal = React.useMemo(() => lobRows.reduce((s, r) => s + r.count, 0), [lobRows]);
+    return rows.map((r, idx) => ({ ...r, sno: idx + 1 }));
+  }, [phRows, phSearch, phStage, phSort]);
+  const projectHeadcountTotal = React.useMemo(() => phRows.reduce((sum, r) => sum + (r.headCount ?? 0), 0), [phRows]);
+  const projectHeadcountStages = React.useMemo(() => Array.from(new Set(phRows.map((r) => (r.stage || "").trim()).filter(Boolean))).sort(), [phRows]);
+
+  async function importProjectHeadcount(file: File) {
+    setPhImporting(true);
+    setPhImportMsg(null);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const preview = await apiFetch<{ data: { summary: { totalRows: number; validRows: number; errorRows: number; insertCandidates: number; updateCandidates: number; skippedRows: number }; mapping: Record<string,string>; errors?: Array<{message:string}> } }>("/workforce/project-headcount/import/preview", { method: "POST", body: fd });
+      const s = preview.data.summary;
+      const mapLines = Object.entries(preview.data.mapping || {}).map(([k,v]) => `${k}: ${v}`).join(" | ");
+      const ok = window.confirm(`Import Headcount Details preview\n\nRows: ${s.totalRows} (valid ${s.validRows}, errors ${s.errorRows}, skipped ${s.skippedRows})\nInsert: ${s.insertCandidates}, Update: ${s.updateCandidates}\n\nMapping: ${mapLines}\n\nCommit this import? Existing projects are updated by name (no duplicates).`);
+      if (!ok) return;
+      const fd2 = new FormData(); fd2.append("file", file);
+      const res = await apiFetch<{ data: { inserted: number; updated: number; skipped: number; totalHeadcount: number; totalProjects: number } }>("/workforce/project-headcount/import/commit", { method: "POST", body: fd2 });
+      setPhImportMsg(`Imported: ${res.data.inserted} inserted, ${res.data.updated} updated, ${res.data.skipped} skipped. Project allocation HC total: ${res.data.totalHeadcount} (not unique workforce).`);
+      toast.success("Project headcount imported", { description: `${res.data.inserted} inserted, ${res.data.updated} updated.` });
+      await loadProjectHeadcount();
+    } catch (err: unknown) {
+      toast.error("Import failed", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setPhImporting(false);
+    }
+  }
+
+  function updatePhDraft(id: string, patch: Partial<ProjectHeadcountRow>) {
+    setPhDraft((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }));
+  }
+
+  async function saveProjectHeadcountEdits() {
+    const entries = Object.entries(phDraft);
+    if (entries.length === 0) { setPhEditing(false); return; }
+    setPhSaving(true);
+    try {
+      for (const [id, patch] of entries) {
+        const payload: Record<string, unknown> = {};
+        if (patch.projectName !== undefined) payload.projectName = patch.projectName;
+        if (patch.headCount !== undefined) payload.headCount = patch.headCount === null || patch.headCount === ("" as unknown) ? null : Number(patch.headCount);
+        if (patch.startDate !== undefined) payload.startDate = patch.startDate || null;
+        if (patch.endDate !== undefined) payload.endDate = patch.endDate || null;
+        if (patch.stage !== undefined) payload.stage = patch.stage;
+        if (patch.actionNeeded !== undefined) payload.actionNeeded = patch.actionNeeded;
+        if (Object.keys(payload).length === 0) continue;
+        await apiFetch(`/workforce/project-headcount/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+      }
+      toast.success("Project headcount saved");
+      setPhEditing(false);
+      setPhDraft({});
+      await loadProjectHeadcount();
+    } catch (err: unknown) {
+      toast.error("Save failed", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setPhSaving(false);
+    }
+  }
+
+  async function exportProjectHeadcount() {
+    setPhExporting(true);
+    try {
+      const { blob, filename } = await apiFetchBlob("/workforce/project-headcount/export");
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename || `project-headcount-overview-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Export ready", { description: "All project headcount records exported." });
+    } catch (err: unknown) {
+      const status = (err as { status?: number } | null)?.status;
+      const message = err instanceof Error ? err.message : String(err);
+      if (status === 401) {
+        toast.error("Authentication required", { description: "Your session expired. Please sign in again and retry the export." });
+      } else {
+        toast.error("Export failed", { description: message });
+      }
+    } finally {
+      setPhExporting(false);
+    }
+  }
+
+  type DesignationAllocationRow = {
+    employeeId: string;
+    employeeUuid: string;
+    employeeName: string;
+    designation: string;
+    projectName: string | null;
+    projectStartDate: string | null;
+    projectEndDate: string | null;
+    manager: string | null;
+    workMode: string | null;
+    employmentStatus: string | null;
+    multipleProjects: boolean;
+    projectCount: number;
+  };
+  const [desigOpen, setDesigOpen] = React.useState(false);
+  const [desigLoading, setDesigLoading] = React.useState(false);
+  const [desigDesignation, setDesigDesignation] = React.useState<string | null>(null);
+  const [desigRows, setDesigRows] = React.useState<DesignationAllocationRow[]>([]);
+  const [desigSummary, setDesigSummary] = React.useState({ totalEmployees: 0, allocatedEmployees: 0, unallocatedEmployees: 0, multipleProjectEmployees: 0, distinctProjects: 0 });
+  const [desigFilterOptions, setDesigFilterOptions] = React.useState<{projects:string[];managers:string[];workModes:string[]}>({projects:[],managers:[],workModes:[]});
+  const [desigSearch, setDesigSearch] = React.useState("");
+  const [desigProject, setDesigProject] = React.useState("all");
+  const [desigManager, setDesigManager] = React.useState("all");
+  const [desigWorkMode, setDesigWorkMode] = React.useState("all");
+  const [desigStatus, setDesigStatus] = React.useState<"all"|"active"|"inactive">("all");
+  const [desigPage, setDesigPage] = React.useState(1);
+  const [desigTotalRows, setDesigTotalRows] = React.useState(0);
+  const desigPageSize = 25;
+
+  const loadDesignationAllocations = React.useCallback(async (designation: string, opts?: {search?:string;project?:string;manager?:string;workMode?:string;status?:string;page?:number}) => {
+    setDesigLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set("designation", designation);
+      const search = opts?.search ?? desigSearch;
+      const project = opts?.project ?? desigProject;
+      const manager = opts?.manager ?? desigManager;
+      const workMode = opts?.workMode ?? desigWorkMode;
+      const status = opts?.status ?? desigStatus;
+      const page = opts?.page ?? desigPage;
+      if (search.trim()) params.set("search", search.trim());
+      if (project !== "all") params.set("project", project);
+      if (manager !== "all") params.set("manager", manager);
+      if (workMode !== "all") params.set("workMode", workMode);
+      if (status !== "all") params.set("status", status);
+      // respect Workforce/dashboard scope filters so counts/details match current scope
+      if (model.filters.employmentType && model.filters.employmentType !== "all") params.set("employmentType", String(model.filters.employmentType));
+      if (model.filters.projectId && model.filters.projectId !== "all") params.set("projectId", String(model.filters.projectId));
+      if (model.filters.managerId && model.filters.managerId !== "all") params.set("managerId", String(model.filters.managerId));
+      params.set("page", String(page));
+      params.set("pageSize", String(desigPageSize));
+      const res = await apiFetch<{ data: { rows: DesignationAllocationRow[]; summary: typeof desigSummary; filters: {projects:string[];managers:string[];workModes:string[]}; totalRows?: number; page?: number } }>(`/workforce/designation-allocations?${params.toString()}`);
+      setDesigRows(res.data.rows || []);
+      setDesigSummary(res.data.summary || { totalEmployees: 0, allocatedEmployees: 0, unallocatedEmployees: 0, multipleProjectEmployees: 0, distinctProjects: 0 });
+      setDesigFilterOptions(res.data.filters || {projects:[],managers:[],workModes:[]});
+      setDesigTotalRows(res.data.totalRows ?? (res.data.rows || []).length);
+      setDesigPage(res.data.page ?? page);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      toast.error("Could not load designation allocation", { description: message });
+      setDesigRows([]);
+      setDesigTotalRows(0);
+    } finally {
+      setDesigLoading(false);
+    }
+  }, [desigManager, desigPage, desigProject, desigSearch, desigStatus, desigWorkMode, model.filters.employmentType, model.filters.managerId, model.filters.projectId]);
+
+  async function openDesignationAllocation(designation: string) {
+    setDesigDesignation(designation);
+    setDesigOpen(true);
+    setDesigSearch(""); setDesigProject("all"); setDesigManager("all"); setDesigWorkMode("all"); setDesigStatus("all"); setDesigPage(1);
+    await loadDesignationAllocations(designation, {search:"",project:"all",manager:"all",workMode:"all",status:"all",page:1});
+  }
+
+  // Keep opened designation breakdown in sync with workforce scope/data refreshes.
+  React.useEffect(() => {
+    if (!desigOpen || !desigDesignation) return;
+    const t = window.setTimeout(() => {
+      void loadDesignationAllocations(desigDesignation, { page: 1, search: "", project: "all", manager: "all", workMode: "all", status: "all" });
+    }, 0);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [model.asOf, model.filters.projectId, model.filters.managerId, model.filters.employmentType, model.filters.designation, model.filters.dateRange, desigOpen, desigDesignation]);
+
+
   const employeesById = React.useMemo(
     () => new Map(model.allEmployees.map((employee) => [employee.id, employee])),
     [model.allEmployees],
@@ -202,65 +310,6 @@ export default function WorkforcePage() {
       setStatusLoading(false);
     }
   }, []);
-
-  const employmentGroups = React.useMemo(() => {
-    const build = (type: EmploymentType): EmploymentGroupStats => {
-      const people = model.employees.filter(
-        (employee) => employee.employmentType === type,
-      );
-      const production = people.filter((employee) => employee.actualAHT > 0);
-      const expectedAHT = production.reduce(
-        (acc, employee) => acc + employee.expectedAHT,
-        0,
-      );
-      const actualAHT = production.reduce(
-        (acc, employee) => acc + employee.actualAHT,
-        0,
-      );
-
-      return {
-        headcount: people.length,
-        deployed: people.filter((employee) => employee.allocationPercent > 0).length,
-        bench: people.filter((employee) => employee.allocationPercent === 0).length,
-        averageAllocation: people.length
-          ? people.reduce((acc, employee) => acc + employee.allocationPercent, 0) /
-            people.length /
-            100
-          : 0,
-        availableHours: people.reduce(
-          (acc, employee) => acc + employee.availableCapacityHours,
-          0,
-        ),
-        ahtEfficiency: actualAHT > 0 ? expectedAHT / actualAHT : 1,
-      };
-    };
-
-    return {
-      permanent: build("FTE"),
-      freelance: build("Contract"),
-      other: build("Other"),
-    };
-  }, [model.employees]);
-
-  const movements = React.useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return [...model.movements]
-      .filter((movement) => {
-        if (movementType !== "all" && movement.type !== movementType) return false;
-        if (!needle) return true;
-        const employee = employeesById.get(movement.employeeId);
-        const from = movement.previousProjectId
-          ? projectsById.get(movement.previousProjectId)?.name ?? ""
-          : "bench";
-        const to = movement.newProjectId
-          ? projectsById.get(movement.newProjectId)?.name ?? ""
-          : "bench";
-        return `${employee?.name ?? ""} ${movement.reason} ${from} ${to} ${movement.approvedBy}`
-          .toLowerCase()
-          .includes(needle);
-      })
-      .sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate));
-  }, [model.movements, movementType, query, employeesById, projectsById]);
 
   const available = model.employees.filter(
     (employee) => employee.allocationPercent === 0,
@@ -327,11 +376,6 @@ export default function WorkforcePage() {
             <span className="font-semibold">{summary.availableHeadcount}</span>
             <span className="text-muted-foreground">available for deployment</span>
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="status-dot bg-warning" />
-            <span className="font-semibold">{model.movements.length}</span>
-            <span className="text-muted-foreground">movements in scope</span>
-          </span>
           <span className="hidden items-center gap-1.5 text-muted-foreground sm:inline-flex">
             <Timer className="size-3" /> {formatNumber(totalAvailableHours)}h available this week
           </span>
@@ -374,7 +418,7 @@ export default function WorkforcePage() {
           meta={<span className="text-[9.5px] text-muted-foreground">flex</span>}
         />
         <KpiCard
-          label="Other"
+          label="Support System"
           value={formatNumber(summary.otherHeadcount ?? 0)}
           hint="Ongoing / Internship - not in FTE or Contract totals"
           icon={Users}
@@ -422,501 +466,170 @@ export default function WorkforcePage() {
       </section>
 
       <div className="grid gap-3 xl:grid-cols-12">
-        <Panel className="p-4 xl:col-span-4">
-          <SectionHeading
-            title="Employment mix"
-            description="FTE and contract composition for the current filter set."
-            action={
-              <Link href="/employees" className="text-[10.5px] font-semibold text-primary hover:underline">
-                People
-              </Link>
-            }
-          />
-          <div className="mt-2">
+        <Panel className="flex flex-col p-4 xl:col-span-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="font-heading text-[13px] font-semibold tracking-[-0.01em] text-foreground">Employment mix</h2>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">FTE and contract composition for the current filter set.</p>
+            </div>
+            <div className="shrink-0 text-right">
+              <p className="text-[9px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">Total filtered</p>
+              <p className="metric-numeral text-[1.2rem] font-semibold leading-none text-foreground">{formatNumber(summary.totalWorkforce)}</p>
+            </div>
+          </div>
+
+          <div className="mt-3">
             <WorkforceDonut summary={summary} />
           </div>
-          <div className="mt-3 rounded-xl border border-border/60 bg-muted/25 p-2.5">
-            <p className="text-[9px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
-              Contract weighting
-            </p>
-            <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">
-              Contract headcount is weighted at{" "}
-              <span className="font-semibold text-foreground">
-                {model.assumptions.contractFteFactor} FTE
-              </span>{" "}
-              for capacity calculations. {summary.contractHeadcount} contract colleagues contribute{" "}
-              <span className="font-semibold text-foreground">
-                {(summary.contractHeadcount * model.assumptions.contractFteFactor).toFixed(1)} FTE
-              </span>
-              .
-            </p>
-          </div>
-        </Panel>
 
-        <Panel className="overflow-hidden xl:col-span-8">
-          <div className="px-4 pt-4 pb-3">
-            <SectionHeading
-              title="Designation mix"
-              description="Headcount, allocation and AHT efficiency by role."
-            />
-          </div>
-          <div className="border-t border-border/60 px-4 py-4">
-            <div className="mb-3 flex items-center justify-between text-[10.5px] text-muted-foreground">
-              <span>Total filtered workforce</span>
-              <span className="font-semibold tabular-nums text-foreground">{designationBreakdown.total}</span>
+          <div className="mt-6 border-t border-border/50 pt-4">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-[9px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">Designation mix</p>
+              <span className="text-[9px] text-muted-foreground">Click a designation to open full employee breakdown</span>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="flex flex-col gap-1.5">
               {designationBreakdown.items.map((item) => {
-                const palette =
-                  item.designation === "Associate"
-                    ? { bar: "bg-primary/60", badge: "bg-primary/10 text-primary" }
-                    : item.designation === "SME"
-                      ? { bar: "bg-success/60", badge: "bg-success/10 text-success" }
-                      : item.designation === "Quality Analyst"
-                        ? { bar: "bg-info/60", badge: "bg-info/10 text-info" }
-                        : item.designation === "Team Lead"
-                          ? { bar: "bg-warning/60", badge: "bg-warning/10 text-warning" }
-                          : { bar: "bg-muted-foreground/50", badge: "bg-muted text-muted-foreground" };
+                const active = desigDesignation === item.designation && desigOpen;
                 return (
-                  <div
+                  <button
                     key={item.designation}
-                    className="rounded-xl border border-border/60 bg-card/40 p-3"
+                    type="button"
+                    onClick={() => void openDesignationAllocation(item.designation)}
+                    className={cn("w-full rounded-md border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", active ? "border-primary/40 bg-primary/5" : "border-border/40 bg-muted/10 hover:bg-muted/30")}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold", palette.badge)}>
-                        {item.designation}
-                      </span>
-                    </div>
-                    <div className="mt-2 flex items-end justify-between gap-2">
-                      <div className="text-[1.35rem] font-semibold leading-none tabular-nums text-foreground">
-                        {item.headcount}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="min-w-0 truncate text-[10px] font-medium text-foreground/85" title={item.designation}>{item.designation}</p>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="metric-numeral text-[13px] font-semibold leading-none text-foreground">{formatNumber(item.headcount)}</span>
+                          <span className="w-8 text-right text-[9px] tabular-nums text-muted-foreground">{formatPercent(item.percent, 0)}</span>
+                          <ArrowUpRight className="size-3 text-muted-foreground/70" aria-hidden="true" />
+                        </div>
                       </div>
-                      <div className="text-[10.5px] font-medium tabular-nums text-muted-foreground">
-                        {formatPercent(item.percent, 0)}
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div className="h-full rounded-full bg-primary/70" style={{ width: `${Math.max(item.percent > 0 ? 4 : 0, item.percent * 100)}%` }} />
                       </div>
                     </div>
-                    <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className={cn("h-full rounded-full", palette.bar)}
-                        style={{ width: `${Math.max(0, Math.min(100, item.percent * 100))}%` }}
-                      />
-                    </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
           </div>
+        </Panel>
+
+        <Panel className="overflow-hidden xl:col-span-7">
+          <div className="px-4 pt-4 pb-3">
+            <SectionHeading
+              title="Project Headcount Overview"
+              description="Project-level allocation headcount from imported workbook data. Allocation totals may overlap and are not unique workforce totals."
+              action={
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center">
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls"
+                      className="hidden"
+                      disabled={phImporting}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.currentTarget.value = "";
+                        if (f) void importProjectHeadcount(f);
+                      }}
+                    />
+                    <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-[10.5px] font-semibold hover:bg-muted">
+                      {phImporting ? "Importing…" : "Import Headcount Details"}
+                    </span>
+                  </label>
+                  <Button size="sm" variant="outline" onClick={() => { setPhEditing((v) => !v); setPhDraft({}); }}>
+                    {phEditing ? "Cancel Edit" : "Edit"}
+                  </Button>
+                  {phEditing ? <Button size="sm" onClick={() => void saveProjectHeadcountEdits()} disabled={phSaving}>{phSaving ? "Saving…" : "Save"}</Button> : null}
+                  <Button size="sm" variant="outline" onClick={() => void exportProjectHeadcount()} disabled={phExporting}>{phExporting ? "Exporting…" : "Export Excel"}</Button>
+                </div>
+              }
+            />
+          </div>
           <div className="border-t border-border/60 px-4 py-4">
-            <div className="mb-2">
-              <p className="text-[11px] font-semibold tracking-[0.06em] text-foreground">LOB Headcount Overview</p>
-              <p className="text-[10.5px] text-muted-foreground">Line of Business headcount from current filtered workforce (employee LOB field). LOB start/end dates are not available in the current data model.</p>
-            </div>
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <input
-                className="h-8 w-full max-w-xs rounded-md border border-input bg-transparent px-2 text-xs"
-                placeholder="Search LOB…"
-                value={lobSearch}
-                onChange={(e) => setLobSearch(e.target.value)}
+                className="h-8 w-full max-w-[220px] rounded-md border border-input bg-transparent px-2 text-xs"
+                placeholder="Search project name…"
+                value={phSearch}
+                onChange={(e) => setPhSearch(e.target.value)}
               />
-              <div className="ml-auto text-[10.5px] text-muted-foreground">Total HC: <span className="font-semibold text-foreground">{lobTotal}</span></div>
+              <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={phStage} onChange={(e) => setPhStage(e.target.value)}>
+                <option value="all">All stages</option>
+                {projectHeadcountStages.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-muted-foreground">
+                <span>Projects: <span className="font-semibold text-foreground">{phRows.length}</span></span>
+                <span>Total HC (allocation): <span className="font-semibold text-foreground">{projectHeadcountTotal}</span></span>
+              </div>
             </div>
+            {phImportMsg ? <div className="mb-2 rounded-md bg-muted/30 px-2.5 py-2 text-[10.5px] text-muted-foreground">{phImportMsg}</div> : null}
             <div className="overflow-x-auto">
-              {lobRows.length === 0 ? (
-                <div className="px-2 py-4 text-center text-sm text-muted-foreground">No LOB records found for the current filters.</div>
+              {projectHeadcountRows.length === 0 ? (
+                <div className="px-2 py-6 text-center text-sm text-muted-foreground">
+                  {phRows.length === 0 ? "No project headcount records found. Import a Mark_HC_Split workbook to populate this table." : "No projects match the current search/filter."}
+                </div>
               ) : (
-                <table className="w-full min-w-[640px] text-xs">
+                <table className="w-full min-w-[860px] text-xs">
                   <thead>
                     <tr className="border-y border-border/60 bg-muted/20 text-left text-[10px] uppercase tracking-wide text-muted-foreground">
-                      <th className="px-3 py-2 cursor-pointer" onClick={() => setLobSort((s) => ({ key: "lob", dir: s.key === "lob" && s.dir === "asc" ? "desc" : "asc" }))}>LOB</th>
-                      <th className="px-3 py-2">LOB Start Date</th>
-                      <th className="px-3 py-2">LOB End Date</th>
-                      <th className="px-3 py-2 text-right cursor-pointer" onClick={() => setLobSort((s) => ({ key: "count", dir: s.key === "count" && s.dir === "desc" ? "asc" : "desc" }))}>Current Head Count</th>
+                      <th className="px-3 py-2 w-14">S.No.</th>
+                      <th className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "projectName", dir: s.key === "projectName" && s.dir === "asc" ? "desc" : "asc" }))}>Project Name</th>
+                      <th className="px-3 py-2 text-right cursor-pointer" onClick={() => setPhSort((s) => ({ key: "headCount", dir: s.key === "headCount" && s.dir === "desc" ? "asc" : "desc" }))}>Head Count</th>
+                      <th className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "startDate", dir: s.key === "startDate" && s.dir === "asc" ? "desc" : "asc" }))}>Start Date</th>
+                      <th className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "endDate", dir: s.key === "endDate" && s.dir === "asc" ? "desc" : "asc" }))}>End Date</th>
+                      <th className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "stage", dir: s.key === "stage" && s.dir === "asc" ? "desc" : "asc" }))}>Stage</th>
+                      <th className="px-3 py-2">Action Needed</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {lobRows.map((r) => (
-                      <tr key={r.lob} className="border-b border-border/40">
-                        <td className="px-3 py-2">{r.lob}</td>
-                        <td className="px-3 py-2 text-muted-foreground">—</td>
-                        <td className="px-3 py-2 text-muted-foreground">—</td>
-                        <td className="px-3 py-2 text-right font-semibold tabular-nums">{r.count}</td>
-                      </tr>
-                    ))}
+                    {projectHeadcountRows.map((r) => {
+                      const d = phDraft[r.id] || {};
+                      const v = { ...r, ...d };
+                      return (
+                        <tr key={r.id} className="border-b border-border/40 align-top">
+                          <td className="px-3 py-2 text-muted-foreground tabular-nums">{r.sno}</td>
+                          <td className="px-3 py-2 font-medium text-foreground min-w-[180px]">
+                            {phEditing ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.projectName ?? ""} onChange={(e) => updatePhDraft(r.id, { projectName: e.target.value })} /> : r.projectName}
+                          </td>
+                          <td className="px-3 py-2 text-right font-semibold tabular-nums min-w-[100px]">
+                            {phEditing ? <input type="number" min={0} className="h-8 w-24 rounded-md border border-input bg-background px-2 text-right text-xs" value={v.headCount ?? ""} onChange={(e) => updatePhDraft(r.id, { headCount: e.target.value === "" ? null : Number(e.target.value) })} /> : (r.headCount ?? "—")}
+                          </td>
+                          <td className="px-3 py-2 text-muted-foreground min-w-[130px]">
+                            {phEditing ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.startDate ?? ""} onChange={(e) => updatePhDraft(r.id, { startDate: e.target.value || null })} /> : (r.startDate ?? "—")}
+                          </td>
+                          <td className="px-3 py-2 text-muted-foreground min-w-[130px]">
+                            {phEditing ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.endDate ?? ""} onChange={(e) => updatePhDraft(r.id, { endDate: e.target.value || null })} /> : (r.endDate ?? "—")}
+                          </td>
+                          <td className="px-3 py-2 text-muted-foreground min-w-[150px]">
+                            {phEditing ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.stage ?? ""} onChange={(e) => updatePhDraft(r.id, { stage: e.target.value })} /> : (r.stage || "—")}
+                          </td>
+                          <td className="px-3 py-2 text-muted-foreground min-w-[260px]">
+                            {phEditing ? <input className="h-8 w-full min-w-[240px] rounded-md border border-input bg-background px-2 text-xs" value={v.actionNeeded ?? ""} onChange={(e) => updatePhDraft(r.id, { actionNeeded: e.target.value })} /> : <span className="block whitespace-normal break-words" title={r.actionNeeded || ""}>{r.actionNeeded || "—"}</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
                     <tr className="bg-muted/30 font-semibold">
+                      <td className="px-3 py-2">—</td>
                       <td className="px-3 py-2">Total</td>
+                      <td className="px-3 py-2 text-right tabular-nums">{projectHeadcountTotal}</td>
                       <td className="px-3 py-2">—</td>
                       <td className="px-3 py-2">—</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{lobTotal}</td>
+                      <td className="px-3 py-2">—</td>
+                      <td className="px-3 py-2">—</td>
                     </tr>
                   </tbody>
                 </table>
               )}
             </div>
+            <p className="mt-2 text-[10px] text-muted-foreground">Source: imported project headcount workbook (Project Name / HC or Head Count / Start Date / End Date / Stage / Action Needed or Comments). “Action Needed” uses the Action Needed column when present; otherwise falls back to Comments. No values fabricated.</p>
           </div>
         </Panel>
       </div>
-
-      <div className="grid gap-3 lg:grid-cols-3">
-        <WorkforceGroupCard
-          title="Permanent employees"
-          description={`${formatPercent(
-            employmentGroups.permanent.headcount / Math.max(1, model.employees.length),
-            0,
-          )} of the filtered workforce on FTE terms.`}
-          icon={BadgeCheck}
-          accent="bg-success/12 text-success"
-          onClick={() => setSelectedEmploymentGroup("FTE")}
-          stats={[
-            {
-              label: "Headcount",
-              value: formatNumber(employmentGroups.permanent.headcount),
-              hint: "permanent / FTE",
-            },
-            {
-              label: "Deployed",
-              value: formatNumber(employmentGroups.permanent.deployed),
-              hint: `${employmentGroups.permanent.bench} on bench`,
-            },
-            {
-              label: "Available hours",
-              value: `${formatNumber(employmentGroups.permanent.availableHours)}h`,
-              hint: "unallocated capacity this week",
-            },
-          ]}
-          footer={
-            <>
-              <span>
-                <span className="font-semibold text-foreground">
-                  {employmentGroups.permanent.bench}
-                </span>{" "}
-                on bench
-              </span>
-              <span aria-hidden>·</span>
-              <span>
-                <span className="font-semibold text-foreground">
-                  {formatNumber(employmentGroups.permanent.availableHours)}h
-                </span>{" "}
-                available this week
-              </span>
-            </>
-          }
-        />
-        <WorkforceGroupCard
-          title="Freelancers"
-          description={`${formatPercent(
-            employmentGroups.freelance.headcount / Math.max(1, model.employees.length),
-            0,
-          )} of the filtered workforce on contract terms, weighted at ${model.assumptions.contractFteFactor} FTE.`}
-          icon={BriefcaseBusiness}
-          accent="bg-warning/16 text-warning"
-          onClick={() => setSelectedEmploymentGroup("Contract")}
-          stats={[
-            {
-              label: "Headcount",
-              value: formatNumber(employmentGroups.freelance.headcount),
-              hint: "freelance / contract",
-            },
-            {
-              label: "FTE equivalent",
-              value: (
-                employmentGroups.freelance.headcount * model.assumptions.contractFteFactor
-              ).toFixed(1),
-              hint: `${model.assumptions.contractFteFactor} weighting`,
-            },
-            {
-              label: "Deployed",
-              value: formatNumber(employmentGroups.freelance.deployed),
-              hint: `${employmentGroups.freelance.bench} on bench`,
-            },
-            {
-              label: "Available hours",
-              value: `${formatNumber(employmentGroups.freelance.availableHours)}h`,
-              hint: "unallocated capacity this week",
-            },
-          ]}
-          footer={
-            <>
-              <span>
-                <span className="font-semibold text-foreground">
-                  {employmentGroups.freelance.bench}
-                </span>{" "}
-                on bench
-              </span>
-              <span aria-hidden>·</span>
-              <span>
-                <span className="font-semibold text-foreground">
-                  {formatNumber(employmentGroups.freelance.availableHours)}h
-                </span>{" "}
-                available this week
-              </span>
-            </>
-          }
-        />
-        <WorkforceGroupCard
-          title="Other workforce"
-          description={`${formatPercent(
-            employmentGroups.other.headcount / Math.max(1, model.employees.length),
-            0,
-          )} of the filtered workforce in Other categories (Ongoing/Internship). Kept separate from FTE and Contract totals.`}
-          icon={Users}
-          accent="bg-info/12 text-info"
-          onClick={() => setSelectedEmploymentGroup("Other")}
-          stats={[
-            {
-              label: "Headcount",
-              value: formatNumber(employmentGroups.other.headcount),
-              hint: "ongoing / internship",
-            },
-            {
-              label: "Deployed",
-              value: formatNumber(employmentGroups.other.deployed),
-              hint: `${employmentGroups.other.bench} on bench`,
-            },
-            {
-              label: "Available hours",
-              value: `${formatNumber(employmentGroups.other.availableHours)}h`,
-              hint: "unallocated capacity this week",
-            },
-          ]}
-          footer={
-            <>
-              <span>
-                <span className="font-semibold text-foreground">
-                  {employmentGroups.other.bench}
-                </span>{" "}
-                on bench
-              </span>
-              <span aria-hidden>·</span>
-              <span>Not included in FTE/Contract totals</span>
-            </>
-          }
-        />
-      </div>
-
-      <Panel className="overflow-hidden">
-        <div className="px-4 pt-4 pb-3">
-          <SectionHeading
-            title="Designation mix"
-            description="Headcount, allocation and AHT efficiency by role."
-          />
-        </div>
-        <div className="border-t border-border/60 px-4 py-4">
-          <div className="mb-3 flex items-center justify-between text-[10.5px] text-muted-foreground">
-            <span>Total filtered workforce</span>
-            <span className="font-semibold tabular-nums text-foreground">{designationBreakdown.total}</span>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {designationBreakdown.items.map((item) => {
-              const palette =
-                item.designation === "Associate"
-                  ? { bar: "bg-primary/60", badge: "bg-primary/10 text-primary" }
-                  : item.designation === "SME"
-                    ? { bar: "bg-success/60", badge: "bg-success/10 text-success" }
-                    : item.designation === "Quality Analyst"
-                      ? { bar: "bg-info/60", badge: "bg-info/10 text-info" }
-                      : item.designation === "Team Lead"
-                        ? { bar: "bg-warning/60", badge: "bg-warning/10 text-warning" }
-                        : { bar: "bg-muted-foreground/50", badge: "bg-muted text-muted-foreground" };
-              return (
-                <div
-                  key={item.designation}
-                  className="rounded-xl border border-border/60 bg-card/40 p-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold", palette.badge)}>
-                      {item.designation}
-                    </span>
-                  </div>
-                  <div className="mt-2 flex items-end justify-between gap-2">
-                    <div className="text-[1.35rem] font-semibold leading-none tabular-nums text-foreground">
-                      {item.headcount}
-                    </div>
-                    <div className="text-[10.5px] font-medium tabular-nums text-muted-foreground">
-                      {formatPercent(item.percent, 0)}
-                    </div>
-                  </div>
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                    <div
-                      className={cn("h-full rounded-full", palette.bar)}
-                      style={{ width: `${Math.max(0, Math.min(100, item.percent * 100))}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </Panel>
-
-      <Panel className="overflow-hidden">
-        <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border/60 px-4 pt-4 pb-3">
-          <SectionHeading
-            title="Movement timeline"
-            description="Transfers, promotions, allocation changes and releases in the current scope."
-          />
-          <div className="flex flex-wrap items-center gap-1.5">
-            <SearchInput
-              value={query}
-              onChange={setQuery}
-              placeholder="Search people, projects or reasons…"
-              label="Search movements"
-            />
-            <Select
-              value={movementType}
-              onValueChange={(value) =>
-                setMovementType((value as MovementType | null) ?? "all")
-              }
-            >
-              <SelectTrigger size="sm" aria-label="Filter movement type" className="bg-card/60">
-                <Filter className="size-3 text-muted-foreground" />
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                {MOVEMENT_TYPES.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <ExportButton
-              filename="fallkm-movements.xlsx"
-              label="Export"
-              size="sm"
-              rows={movements.map((movement) => ({
-                employee: employeesById.get(movement.employeeId)?.name ?? movement.employeeId,
-                type: movement.type,
-                from: movement.previousProjectId
-                  ? projectsById.get(movement.previousProjectId)?.name ?? "Bench"
-                  : "Bench",
-                to: movement.newProjectId
-                  ? projectsById.get(movement.newProjectId)?.name ?? "Bench"
-                  : "Bench",
-                effective_date: movement.effectiveDate,
-                allocation_before: movement.allocationBefore,
-                allocation_after: movement.allocationAfter,
-                reason: movement.reason,
-                approved_by: movement.approvedBy,
-              }))}
-            />
-          </div>
-        </div>
-
-        {movements.length === 0 ? (
-          <div className="p-4">
-            <EmptyState
-              icon={SearchX}
-              title="No movements match this view"
-              description="Try another movement type, clear the search, or widen the top-bar filters to include more projects."
-            />
-          </div>
-        ) : (
-          <ol className="relative mx-4 border-l border-border/70 py-2 pl-4">
-            {movements.slice(0, 18).map((movement) => {
-              const employee = employeesById.get(movement.employeeId);
-              const from = movement.previousProjectId
-                ? projectsById.get(movement.previousProjectId)
-                : null;
-              const to = movement.newProjectId
-                ? projectsById.get(movement.newProjectId)
-                : null;
-              return (
-                <li key={movement.id} className="relative pb-3 last:pb-1">
-                  <span
-                    aria-hidden
-                    className="absolute top-3 -left-[21px] size-2.5 rounded-full border-2 border-card bg-primary"
-                  />
-                  <div className="rounded-xl border border-border/60 bg-card/45 p-2.5 transition-colors hover:border-primary/25 hover:bg-card">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedEmployee(movement.employeeId);
-                          setDrawerOpen(true);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        {employee ? (
-                          <AvatarChip name={employee.name} tint="#d6ddf6" size="xs" />
-                        ) : null}
-                        <span className="text-[11px] font-semibold hover:text-primary">
-                          {employee?.name ?? movement.employeeId}
-                        </span>
-                      </button>
-                      <MovementBadge type={movement.type} />
-                      <span className="text-[10px] text-muted-foreground">
-                        {from?.code ?? "Bench"} → {to?.code ?? "Bench"}
-                      </span>
-                      <span className="ml-auto text-[9.5px] text-muted-foreground">
-                        {formatDate(movement.effectiveDate)}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[10.5px] text-foreground/85">{movement.reason}</p>
-                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9px] text-muted-foreground">
-                      <span>
-                        {movement.previousDesignation} → {movement.newDesignation}
-                      </span>
-                      <span>·</span>
-                      <span>
-                        {movement.allocationBefore}% → {movement.allocationAfter}% allocation
-                      </span>
-                      <span>·</span>
-                      <span className="inline-flex items-center gap-1">
-                        <ArrowRightLeft className="size-2.5" /> approved by {movement.approvedBy}
-                      </span>
-                    </p>
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        )}
-        {movements.length > 18 ? (
-          <div className="border-t border-border/60 px-4 py-2.5 text-[10px] text-muted-foreground">
-            Showing the 18 most recent of {movements.length} movements. Export the CSV for the full
-            history.
-          </div>
-        ) : null}
-      </Panel>
-
-      <Panel className="overflow-hidden">
-        <div className="px-4 pt-4 pb-3">
-          <SectionHeading
-            title="Pivot_Raw_data"
-            description="Source pivot sheet from the headcount workbook, shown for reference."
-          />
-        </div>
-        {pivotData ? (
-          <div className="overflow-x-auto border-t border-border/60">
-            <table className="w-full min-w-[720px] text-xs">
-              <thead>
-                <tr className="bg-muted/20">
-                  {(pivotData.headers || []).map((h, i) => (
-                    <th key={`${h}-${i}`} className="px-3 py-2 text-left text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">
-                      {h || `Column ${i + 1}`}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {((pivotData.rows as Record<string, unknown>[] | undefined) || []).map((row, idx) => (
-                  <tr key={idx} className="border-t border-border/40">
-                    {((pivotData.headers as string[] | undefined) || []).map((h, i) => (
-                      <td key={`${h}-${i}`} className="px-3 py-2 text-[10.5px] text-muted-foreground">
-                        {String(row?.[h] ?? "—")}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="border-t border-border/60 px-4 py-6 text-[11px] text-muted-foreground">
-            Pivot_Raw_data is unavailable in this environment.
-          </div>
-        )}
-      </Panel>
 
       <Dialog open={!!selectedEmploymentGroup} onOpenChange={(o) => { if (!o) setSelectedEmploymentGroup(null); }}>
         <DialogContent className="max-w-[96vw] sm:max-w-[96vw] w-[96vw] h-[90vh] flex flex-col">
@@ -1108,6 +821,99 @@ export default function WorkforcePage() {
             <div className="flex gap-2">
               <button type="button" className="rounded border border-border px-2 py-1 disabled:opacity-50" disabled={statusPage<=1} onClick={()=>setStatusPage(p=>Math.max(1,p-1))}>Prev</button>
               <button type="button" className="rounded border border-border px-2 py-1 disabled:opacity-50" onClick={()=>setStatusPage(p=>p+1)}>Next</button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={desigOpen} onOpenChange={(o) => { setDesigOpen(o); if (!o) setDesigDesignation(null); }}>
+        <DialogContent className="max-w-[98vw] sm:max-w-[98vw] w-[min(98vw,1400px)] h-[92vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>{desigDesignation ? `${desigDesignation} — Employee Breakdown` : "Designation breakdown"}</DialogTitle>
+          </DialogHeader>
+
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {[
+              ["Total employees", desigSummary.totalEmployees],
+              ["Allocated to projects", desigSummary.allocatedEmployees],
+              ["Without allocation", desigSummary.unallocatedEmployees],
+              ["Multiple projects", desigSummary.multipleProjectEmployees],
+              ["Distinct projects", desigSummary.distinctProjects],
+            ].map(([label, value]) => (
+              <div key={String(label)} className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+                <p className="text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{label}</p>
+                <p className="mt-1 metric-numeral text-lg font-semibold leading-none text-foreground">{formatNumber(Number(value))}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input className="h-8 w-full max-w-[240px] rounded-md border border-input bg-transparent px-2 text-xs" placeholder="Search name or employee ID…" value={desigSearch} onChange={(e) => setDesigSearch(e.target.value)} />
+            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigProject} onChange={(e) => setDesigProject(e.target.value)}>
+              <option value="all">All projects</option>
+              {desigFilterOptions.projects.map((p) => <option key={p} value={p}>{p}</option>)}
+            </select>
+            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigManager} onChange={(e) => setDesigManager(e.target.value)}>
+              <option value="all">All managers</option>
+              {desigFilterOptions.managers.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigWorkMode} onChange={(e) => setDesigWorkMode(e.target.value)}>
+              <option value="all">All work modes</option>
+              {desigFilterOptions.workModes.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+            <select className="h-8 rounded-md border border-input bg-transparent px-2 text-xs" value={desigStatus} onChange={(e) => setDesigStatus(e.target.value as "all"|"active"|"inactive")}>
+              <option value="all">All statuses</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+            <Button size="sm" variant="outline" disabled={!desigDesignation || desigLoading} onClick={() => { setDesigPage(1); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { page: 1 }); }}>Apply</Button>
+            <Button size="sm" variant="ghost" disabled={desigLoading} onClick={() => { setDesigSearch(""); setDesigProject("all"); setDesigManager("all"); setDesigWorkMode("all"); setDesigStatus("all"); setDesigPage(1); if (desigDesignation) void loadDesignationAllocations(desigDesignation,{search:"",project:"all",manager:"all",workMode:"all",status:"all",page:1}); }}>Clear</Button>
+            <div className="ml-auto text-[10.5px] text-muted-foreground">{desigLoading ? "Loading…" : `${desigRows.length} row(s) · ${desigSummary.totalEmployees} employee(s)`}</div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
+            <table className="w-full min-w-[1180px] text-xs">
+              <thead>
+                <tr className="bg-muted/20 text-left">
+                  {["S.No","Employee ID","Employee Name","Designation","Project Name","Project Start Date","Project End Date","Manager","Work Mode"].map((h) => (
+                    <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {desigLoading ? (
+                  <tr><td colSpan={9} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading employee breakdown…</td></tr>
+                ) : desigRows.length === 0 ? (
+                  <tr><td colSpan={9} className="px-3 py-10 text-center text-sm text-muted-foreground">No employees found for this designation in the current scope.</td></tr>
+                ) : desigRows.map((r, idx) => (
+                  <tr key={`${r.employeeUuid}-${r.projectName ?? "none"}-${idx}`} className="border-t border-border/40 hover:bg-muted/20">
+                    <td className="px-3 py-2 tabular-nums text-muted-foreground">{(desigPage - 1) * desigPageSize + idx + 1}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{r.employeeId || "—"}</td>
+                    <td className="px-3 py-2">
+                      <button type="button" className="font-medium text-foreground underline-offset-2 hover:underline" onClick={() => { setSelectedEmployee(r.employeeId); setDrawerOpen(true); }}>
+                        {r.employeeName}
+                      </button>
+                      {r.multipleProjects ? <span className="ml-2 inline-flex rounded-full bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold text-warning">Multiple Projects ({r.projectCount})</span> : null}
+                    </td>
+                    <td className="px-3 py-2 text-muted-foreground">{r.designation || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">
+                      {r.projectName || "—"}
+                      {r.projectName && (!r.projectStartDate && !r.projectEndDate) ? <span className="ml-2 inline-flex rounded-full bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold text-warning">Unmatched / review</span> : null}
+                    </td>
+                    <td className="px-3 py-2 text-muted-foreground">{r.projectStartDate || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{r.projectEndDate || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{r.manager || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{r.workMode || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2 text-[10.5px] text-muted-foreground">
+            <span>Page {desigPage} · {desigTotalRows} total row(s) · {desigSummary.totalEmployees} employee(s)</span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" disabled={desigLoading || desigPage <= 1} onClick={() => { const p = Math.max(1, desigPage - 1); setDesigPage(p); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { page: p }); }}>Previous</Button>
+              <Button size="sm" variant="outline" disabled={desigLoading || desigPage * desigPageSize >= desigTotalRows} onClick={() => { const p = desigPage + 1; setDesigPage(p); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { page: p }); }}>Next</Button>
             </div>
           </div>
         </DialogContent>

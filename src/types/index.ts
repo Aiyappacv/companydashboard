@@ -68,6 +68,23 @@ export type MilestoneStatus = "complete" | "in_progress" | "pending" | "missed";
 
 /* ------------------------------------------------------------------ people */
 
+export interface EmployeeProjectHistorySlot {
+  slot: number;
+  projectId?: string | null;
+  projectName: string;
+}
+
+export type EmployeeCustomFieldType = "text" | "number" | "date" | "boolean" | "dropdown";
+
+export interface EmployeeCustomFieldDef {
+  id: string;
+  key: string;
+  label: string;
+  dataType: EmployeeCustomFieldType;
+  options?: string[];
+  position?: number;
+}
+
 export interface Employee {
   id: string;
   name: string;
@@ -87,6 +104,11 @@ export interface Employee {
   status: EmployeeStatus;
   employmentLifecycle?: "ACTIVE" | "ON_LEAVE" | "EXITED";
   joinedOn: string; // ISO date
+  employmentEndDate?: string | null;
+  workMode?: string | null;
+  sapStatus?: string | null;
+  language?: string | null;
+  projectHistory?: EmployeeProjectHistorySlot[];
   lastMovementOn: string | null;
   location: string;
   skills: string[];
@@ -114,6 +136,7 @@ export interface Employee {
   sourceRowNumber?: number | null;
   noticeFlag?: string | null;
   operationalStatus?: string | null;
+  customValues?: Record<string, string | null>;
 }
 
 export interface ProjectManager {

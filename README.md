@@ -1,88 +1,167 @@
 # FALLKM Operations Command
 
-A premium, fully connected operations, workforce and delivery dashboard for **FALLKM TECH LLP**, built with Next.js App Router, TypeScript, Tailwind CSS v4 and Base UI.
+FALLKM Operations Command is a full-stack dashboard for workforce, project, and operations management. It includes a Next.js frontend and a FastAPI + PostgreSQL backend.
 
-The application is a deterministic demonstration environment: every number is computed from one seeded snapshot, clearly labelled **DEMO**, with no live customer or employee data.
+The app covers employee directory management, workforce/headcount views, project allocation insights, imports/exports, and role-based access control.
 
-## Run locally
+## Tech Stack
+
+- **Frontend:** Next.js (App Router), React, TypeScript, Tailwind CSS v4, Base UI/shadcn-style components, Recharts, `xlsx`
+- **Backend:** FastAPI, SQLAlchemy, Alembic, PostgreSQL (psycopg)
+- **Auth:** JWT access/refresh token flow (backend) with protected API routes
+
+## Project Structure
+
+```text
+.
+├── src/                     # Next.js frontend (App Router)
+│   ├── app/                 # Routes/pages (dashboard, employees, workforce, projects, etc.)
+│   ├── components/          # UI, charts, providers, dashboard components
+│   ├── lib/                 # API client, calculations, utilities, services
+│   └── types/               # Shared frontend types
+├── backend/                 # FastAPI backend
+│   ├── app/
+│   │   ├── api/routes/      # API endpoints (auth, employees, workforce, imports, dashboard, etc.)
+│   │   ├── models/          # SQLAlchemy models
+│   │   ├── services/        # Business/import logic
+│   │   ├── db/              # DB session/base
+│   │   └── core/            # Config/settings
+│   ├── alembic/             # Database migrations
+│   ├── tests/               # Backend tests
+│   └── requirements.txt
+└── README.md
+```
+
+## Prerequisites
+
+- Node.js 20+ (recommended) and npm
+- Python 3.11+
+- PostgreSQL (local or hosted)
+
+## Local Setup
+
+### 1) Backend (FastAPI)
+
+```bash
+cd backend
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+Update `backend/.env` with your local values (database URL, JWT secret, CORS origin, seed settings).
+
+Run migrations (recommended):
+
+```bash
+cd backend
+source venv/bin/activate
+alembic upgrade head
+```
+
+Start the API:
+
+```bash
+cd backend
+source venv/bin/activate
+uvicorn app.main:app --reload --port 8000
+```
+
+Backend default URL: `http://localhost:8000`  
+API base: `http://localhost:8000/api/v1`
+
+### 2) Frontend (Next.js)
+
+In a new terminal:
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+Frontend URL: `http://localhost:3000`
 
-Quality checks:
+## Environment Variables
+
+### Frontend
+
+Create `.env.local` in the project root if needed:
+
+```env
+NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+```
+
+Notes:
+- In local development, the app falls back to `http://localhost:8000/api/v1` if not set.
+- In production, `NEXT_PUBLIC_API_URL` must point to your deployed `/api/v1` endpoint (do not use localhost).
+
+### Backend (`backend/.env`)
+
+Example:
+
+```env
+DATABASE_URL=postgresql+psycopg://<user>:<password>@localhost:5432/<db_name>
+JWT_SECRET=<long-random-secret>
+CORS_ORIGINS=http://localhost:3000
+SEED_DEMO_DATA=true
+SEED_SUPERUSER_EMAIL=ananya.rao@fallkm.tech
+SEED_SUPERUSER_PASSWORD=ChangeMe!2026
+```
+
+Production notes:
+- Set `ENVIRONMENT=production`
+- Use a strong `JWT_SECRET`
+- Use a hosted PostgreSQL `DATABASE_URL` (SSL as required)
+- Set `CORS_ORIGINS` to your deployed frontend URL
+- Run Alembic migrations before deploy
+
+## Common Commands
+
+### Frontend
 
 ```bash
-npm run lint
-npx tsc --noEmit
-npm run build
+npm run dev      # start dev server
+npm run lint     # lint
+npx tsc --noEmit # type check
+npm run build    # production build
+npm run start    # run production build
 ```
 
-## Routes
+### Backend
 
-| Route | Purpose |
-| --- | --- |
-| `/` | Overview cockpit: 10 derived KPIs, health mix, planned vs actual progress, workforce, capacity, productivity, signal field, attention list |
-| `/projects` | Searchable / sortable / paginated project register, portfolio timeline, ETA forecast and project detail drawer |
-| `/workforce` | Headcount, FTE vs contract mix, designation capacity, movement timeline |
-| `/employees` | Employee directory with designation/status/location filters and profile drawer |
-| `/capacity` | Demand vs supply, project capacity plan, explainable recommendations and a what-if simulator |
-| `/productivity` | Planned vs actual AHT, project and employee variance, trends, heatmap and interpretation |
-| `/alerts` | Signal centre with severity/status workflow, assignment, history, email settings and preview |
-| `/reports` | Operating report catalogue, real CSV exports, printable board pack |
-| `/settings` | Appearance, notification preferences, operating assumptions and demo controls |
-| `/fernly` | Integrated standalone Fernly workspace component demo |
-
-## Architecture
-
-```text
-src/
-  app/                    App Router pages, loading/error/404 states
-  components/
-    charts/               Recharts + lazy R3F signal scene
-    dashboard/            Shell, filters, drawers, tables, status system
-    providers/            Theme, dashboard state, toaster composition
-    ui/                   Base UI component library and Fernly workspace
-  lib/
-    calculations/         All KPIs, RAG, capacity, alerts and chart series
-    data/demo.ts          Seeded snapshot (104 people, 10 projects, movements)
-    services/             DashboardService contract + mock implementation
-    utils/                Date and formatting helpers
-  types/index.ts          Shared domain contracts
+```bash
+cd backend
+source venv/bin/activate
+uvicorn app.main:app --reload --port 8000
+python -m pytest -q
+alembic upgrade head
 ```
 
-### Single data source
+## Main Modules (High Level)
 
-`src/lib/services/types.ts` defines the service contract:
+- **Dashboard / Workforce:** workforce KPIs, employment mix, designation mix, project headcount overview, filters and drill-down views.
+- **Employee Directory:** employee registry table, search/filter/sort, add/edit/delete flows (permission-based), custom columns, Excel export.
+- **Imports:** employee directory workbook import (preview + validation + conflict handling) and project headcount workbook import (preview/commit, idempotent updates).
+- **Auth & Permissions:** login/session handling and role-based access for protected actions (e.g., admin-only destructive operations).
 
-```ts
-getProjects(), getEmployees(), getProjectMetrics(), getCapacityPlan(),
-getAlerts(), getEmployeeMovements(), getDashboardSummary()
-```
+## Data & Import Notes
 
-`src/lib/services/mock.ts` currently builds a complete `DashboardModel` synchronously from the seeded snapshot. The dashboard provider consumes that model, so filters, alert overrides, notification settings and drawers all stay consistent across routes.
+- Employee Directory is backed by the `employees` database records (not frontend-only mock data).
+- Employee directory import expects the workbook format used by the project (including `Dashboard_Template`; `Mark_HC_Split` is used for project/headcount reconciliation where applicable).
+- Project Headcount import supports `.xlsx/.xls` workbooks with matching columns (sheet name does not need to be hardcoded), validates data before commit, and updates existing rows without creating duplicates.
+- Missing/unmatched values are handled safely (no fabricated project/date values). Unmatched records may be flagged for review.
 
-### Replace the demo with an API
+## Troubleshooting
 
-1. Implement `DashboardService` in a new file, for example `src/lib/services/http.ts`.
-2. Map each method to your backend endpoints, passing active filters through.
-3. Return data matching the types in `src/types/index.ts`; keep calculations on the server where possible.
-4. Swap the exported service in `src/lib/services/index.ts` and, when the data becomes asynchronous, load the model through the provider with an explicit loading/error state.
-5. Remove or gate the **DEMO** labels and freshness copy once live data is connected.
+- **Frontend cannot reach backend:** confirm backend is running on port `8000` and `NEXT_PUBLIC_API_URL` is correct.
+- **401 Unauthorized in UI:** sign in again (expired session). The frontend uses the centralized API client/refresh flow for protected requests.
+- **Import/export fails:** check backend logs, file format/columns, and user permissions.
+- **Schema errors after pulling changes:** run `cd backend && source venv/bin/activate && alembic upgrade head`.
+- **CORS errors:** ensure `CORS_ORIGINS` in `backend/.env` includes the frontend URL.
 
-No front-end route needs to change: pages only consume the typed model and provider, never the seed data directly.
+## Security / Git Notes
 
-## Interaction notes
-
-- Global search, date range, project, designation, manager and employment filters affect every view.
-- Alert workflow state and notification preferences live in the client provider for the session. No email is sent and no credentials are stored.
-- CSV exports are generated from the currently filtered data. Reports can also be printed to PDF using the browser print dialog.
-- Charts animate with Recharts and the interface respects `prefers-reduced-motion`.
-- The R3F signal field is lazy-loaded and falls back to an SVG field when WebGL is unavailable.
-
-## Demo data
-
-The snapshot is fixed at **02 Dec 2026, 09:30 IST** (`2026-12-02T09:30:00+05:30`) for deterministic rendering. The expected portfolio mix is 7 projects on track, 2 at risk and 1 delayed, with 104 people (74 FTE, 30 contract).
+- Do not commit `.env` files or secrets.
+- Use environment variables for API URLs, DB credentials, and JWT secrets.
+- Review admin/destructive actions (delete/remove data) before use in shared environments.

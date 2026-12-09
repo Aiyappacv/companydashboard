@@ -12,25 +12,24 @@ export function WorkforceDonut({ summary }: { summary: DashboardSummary }) {
     () => [
       { name: "FTE", value: summary.fteHeadcount, color: "var(--chart-1)" },
       { name: "Contract", value: summary.contractHeadcount, color: "var(--chart-2)" },
-      { name: "Other", value: other, color: "var(--chart-4, #94a3b8)" },
+      { name: "Support System", value: other, color: "var(--chart-4, #94a3b8)" },
     ],
     [summary.fteHeadcount, summary.contractHeadcount, other],
   );
 
   const total = summary.totalWorkforce;
-  const fteShare = total ? summary.fteHeadcount / total : 0;
 
   return (
-    <div className="flex flex-col gap-1">
-      <div className="relative h-[178px] w-full">
+    <div className="flex flex-col">
+      <div className="relative mx-auto h-[150px] w-full max-w-[240px]">
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
             <Pie
               data={data}
               dataKey="value"
               nameKey="name"
-              innerRadius={58}
-              outerRadius={79}
+              innerRadius={50}
+              outerRadius={68}
               paddingAngle={3}
               cornerRadius={6}
               startAngle={90}
@@ -55,7 +54,7 @@ export function WorkforceDonut({ summary }: { summary: DashboardSummary }) {
         </ResponsiveContainer>
         <div className="pointer-events-none absolute inset-0 grid place-items-center">
           <div className="text-center">
-            <div className="metric-numeral text-[1.75rem] leading-none font-semibold">
+            <div className="metric-numeral text-[1.55rem] leading-none font-semibold text-foreground">
               {formatNumber(total)}
             </div>
             <div className="mt-1 text-[9px] font-semibold tracking-[0.14em] text-muted-foreground uppercase">
@@ -65,31 +64,23 @@ export function WorkforceDonut({ summary }: { summary: DashboardSummary }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-2 px-2">
+      <div className="mt-1 grid grid-cols-3 gap-2">
         {data.map((entry) => (
-          <div key={entry.name} className="rounded-xl border border-border/60 bg-muted/25 px-2.5 py-2">
+          <div key={entry.name} className="min-w-0 rounded-lg bg-muted/20 px-2 py-1.5">
             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-              <span className="size-2 rounded-[3px]" style={{ background: entry.color }} />
-              {entry.name}
+              <span className="size-1.5 shrink-0 rounded-full" style={{ background: entry.color }} />
+              <span className="truncate">{entry.name}</span>
             </div>
             <div className="mt-0.5 flex items-baseline gap-1">
-              <span className="metric-numeral text-sm font-semibold">{entry.value}</span>
+              <span className="metric-numeral text-[13px] font-semibold text-foreground">{formatNumber(entry.value)}</span>
               <span className="text-[9.5px] text-muted-foreground">
-                {formatPercent(entry.value / total, 0)}
+                {formatPercent(total ? entry.value / total : 0, 0)}
               </span>
             </div>
           </div>
         ))}
       </div>
 
-      <div className="mt-1 flex items-center justify-between border-t border-border/60 px-2 pt-2 text-[10.5px] text-muted-foreground">
-        <span>
-          <span className="font-semibold text-foreground">{summary.availableHeadcount}</span> on bench
-        </span>
-        <span>
-          FTE share <span className="font-semibold text-foreground">{formatPercent(fteShare, 0)}</span>
-        </span>
-      </div>
     </div>
   );
 }

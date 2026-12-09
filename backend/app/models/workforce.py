@@ -10,6 +10,7 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     SmallInteger,
     String,
@@ -116,6 +117,11 @@ class Employee(Base, TimestampMixin):
     ops_sheet_status: Mapped[str | None] = mapped_column(String(64))
     comments: Mapped[str | None] = mapped_column(Text)
     ops_comments: Mapped[str | None] = mapped_column(Text)
+    # December 2026 employee directory fields (Dashboard_Template)
+    work_mode: Mapped[str | None] = mapped_column(String(40))
+    employment_end_date: Mapped[date | None] = mapped_column()
+    sap_status: Mapped[str | None] = mapped_column(String(120))
+    language: Mapped[str | None] = mapped_column(String(120))
     source_row_number: Mapped[int | None] = mapped_column()
     import_batch_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
@@ -128,8 +134,14 @@ class Employee(Base, TimestampMixin):
         back_populates="employee", cascade="all, delete-orphan"
     )
     assignments: Mapped[list["ProjectAssignment"]] = relationship(back_populates="employee")
+    project_history: Mapped[list["EmployeeProjectHistory"]] = relationship(
+        back_populates="employee", cascade="all, delete-orphan", order_by="EmployeeProjectHistory.slot"
+    )
     contractor_profile: Mapped["ContractorProfile | None"] = relationship(
         "ContractorProfile", back_populates="employee", uselist=False, cascade="all, delete-orphan"
+    )
+    custom_field_values: Mapped[list["EmployeeCustomFieldValue"]] = relationship(
+        back_populates="employee", cascade="all, delete-orphan"
     )
 
 
@@ -148,6 +160,36 @@ class EmployeeSkill(Base):
 
     employee: Mapped["Employee"] = relationship(back_populates="skills")
     skill: Mapped["Skill"] = relationship("Skill", lazy="joined")
+
+
+class EmployeeProjectHistory(Base, TimestampMixin):
+    """Structured Project 1-5 history captured from the employee directory workbook.
+
+    Each slot is unique per employee. ``project_id`` is resolved against the
+    projects register when a confident match exists; ``project_name_snapshot``
+    always preserves the workbook value so no source data is lost.
+    """
+
+    __tablename__ = "employee_project_history"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "slot", name="uq_employee_project_history_slot"),
+        Index("ix_employee_project_history_employee", "employee_id"),
+        Index("ix_employee_project_history_project", "project_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False
+    )
+    slot: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="SET NULL"), nullable=True
+    )
+    project_name_snapshot: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_name_raw: Mapped[str | None] = mapped_column(String(255))
+
+    employee: Mapped["Employee"] = relationship("Employee", back_populates="project_history")
+    project: Mapped["Project | None"] = relationship("Project", lazy="joined")
 
 
 class ProjectAssignment(Base, TimestampMixin):
@@ -438,3 +480,47 @@ class ContractorDuplicateWarning(Base):
     resolved_at: Mapped[datetime | None] = mapped_column()
     resolved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     resolution_note: Mapped[str | None] = mapped_column(Text)
+
+
+class EmployeeCustomField(Base, TimestampMixin):
+    """Administrator-defined custom column for the employee directory."""
+
+    __tablename__ = "employee_custom_fields"
+    __table_args__ = (
+        UniqueConstraint("key", name="uq_employee_custom_fields_key"),
+        Index("ix_employee_custom_fields_position", "position"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    key: Mapped[str] = mapped_column(String(80), nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    data_type: Mapped[str] = mapped_column(String(20), nullable=False, default="text")
+    options: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    values: Mapped[list["EmployeeCustomFieldValue"]] = relationship(
+        back_populates="field", cascade="all, delete-orphan"
+    )
+
+
+class EmployeeCustomFieldValue(Base, TimestampMixin):
+    """One custom field value for one employee."""
+
+    __tablename__ = "employee_custom_field_values"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "field_id", name="uq_employee_custom_field_values_employee_field"),
+        Index("ix_employee_custom_field_values_employee", "employee_id"),
+        Index("ix_employee_custom_field_values_field", "field_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False
+    )
+    field_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employee_custom_fields.id", ondelete="CASCADE"), nullable=False
+    )
+    value: Mapped[str | None] = mapped_column(Text)
+
+    employee: Mapped["Employee"] = relationship("Employee", back_populates="custom_field_values")
+    field: Mapped["EmployeeCustomField"] = relationship("EmployeeCustomField", back_populates="values", lazy="joined")

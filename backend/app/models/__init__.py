@@ -18,6 +18,7 @@ from app.models.operations import (
     NotificationSettingCategory,
 )
 from app.models.project_workbook import (
+    ProjectHeadcountRow,
     LanguageCode,
     OperationalReferenceRow,
     ProjectContact,
@@ -38,13 +39,17 @@ from app.models.workforce import (
     ContractorProfile,
     ContractorProjectHistory,
     Employee,
+    EmployeeCustomField,
+    EmployeeCustomFieldValue,
     EmployeeMovement,
     EmployeeProductivitySnapshot,
+    EmployeeProjectHistory,
     EmployeeSkill,
     ProjectAssignment,
 )
 
 __all__ = [
+    "ProjectHeadcountRow",
     "Alert",
     "AlertEvent",
     "AppUser",
@@ -60,8 +65,11 @@ __all__ = [
     "ContractorProjectHistory",
     "Designation",
     "Employee",
+    "EmployeeCustomField",
+    "EmployeeCustomFieldValue",
     "EmployeeMovement",
     "EmployeeProductivitySnapshot",
+    "EmployeeProjectHistory",
     "EmployeeSkill",
     "ImportBatch",
     "ImportMapping",

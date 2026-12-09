@@ -198,3 +198,32 @@ class ProjectMatchReview(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")  # pending/accepted/rejected
     resolved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL"))
     resolved_at: Mapped[datetime | None] = mapped_column()
+
+
+class ProjectHeadcountRow(Base, TimestampMixin):
+    """Project-level headcount row sourced from Mark_HC_Split workbook.
+
+    Stores project allocation/headcount as reported by the workbook. This is
+    intentionally separate from unique workforce totals (one employee may be
+    allocated across projects).
+    """
+
+    __tablename__ = "project_headcount_rows"
+    __table_args__ = (
+        UniqueConstraint("source_sheet", "project_name_normalized", name="uq_project_headcount_rows_sheet_project"),
+        Index("ix_project_headcount_rows_project_name", "project_name"),
+        Index("ix_project_headcount_rows_stage", "stage"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    project_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    project_name_normalized: Mapped[str] = mapped_column(String(255), nullable=False)
+    head_count: Mapped[int | None] = mapped_column(Integer)
+    start_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
+    stage: Mapped[str | None] = mapped_column(String(120))
+    action_needed: Mapped[str | None] = mapped_column(Text)
+    source_workbook: Mapped[str | None] = mapped_column(String(255))
+    source_sheet: Mapped[str | None] = mapped_column(String(120))
+    source_row_number: Mapped[int | None] = mapped_column(Integer)
+    action_needed_is_manual: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

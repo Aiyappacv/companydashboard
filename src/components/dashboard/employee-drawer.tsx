@@ -85,6 +85,32 @@ export function EmployeeDrawer({
             employee.weeklyCapacityHours,
         )
       : 0;
+  const display = (value: string | null | undefined) => {
+    const text = (value ?? "").trim();
+    if (!text || text === "-" || text.toLowerCase() === "n/a") return "—";
+    return text;
+  };
+  const directoryRows: Array<[string, string]> = [
+    ["EMP ID", display(employee.sourceEmployeeId)],
+    ["Official email", display(employee.officialEmail ?? employee.email)],
+    ["Role", display(employee.employmentCategory)],
+    ["Designation", display(employee.designation)],
+    ["Manager", display(employee.managerName || manager?.name)],
+    ["Current project", display(employee.lob || project?.name)],
+    ["Work mode", display(employee.workMode)],
+    ["Work location", display(employee.normalizedLocation ?? employee.location)],
+    ["Start date", display(employee.joinedOn)],
+    ["End date", display(employee.employmentEndDate)],
+    ["SAP status", display(employee.sapStatus)],
+    ["Lifecycle", display(employee.employmentLifecycle)],
+    ["1st LWD", display(employee.firstLwd ?? employee.firstLwdRaw)],
+    ["2nd LWD", display(employee.secondLwd ?? employee.secondLwdRaw)],
+    ["3rd LWD", display(employee.thirdLwd ?? employee.thirdLwdRaw)],
+    ["Language", display(employee.language)],
+  ];
+  const historyBySlot = new Map(
+    (employee.projectHistory ?? []).map((history) => [history.slot, history.projectName]),
+  );
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -167,6 +193,50 @@ export function EmployeeDrawer({
           </div>
 
           <section className="mt-4">
+            <h3 className="mb-2 font-heading text-[12px] font-semibold">Directory profile</h3>
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl border border-border/60 bg-card/55 p-3 sm:grid-cols-3">
+              {directoryRows.map(([label, value]) => (
+                <div key={label} className="min-w-0">
+                  <dt className="text-[8.5px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">
+                    {label}
+                  </dt>
+                  <dd className="mt-0.5 truncate text-[10.5px] font-medium" title={value}>
+                    {value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+
+          <section className="mt-4">
+            <h3 className="mb-2 font-heading text-[12px] font-semibold">Project history</h3>
+            <div className="grid gap-1.5 sm:grid-cols-2">
+              {[1, 2, 3, 4, 5].map((slot) => (
+                <div
+                  key={slot}
+                  className="flex items-center gap-2 rounded-lg border border-border/60 bg-card/50 px-2.5 py-2"
+                >
+                  <span className="grid size-5 shrink-0 place-items-center rounded-full bg-muted text-[9px] font-semibold text-muted-foreground">
+                    {slot}
+                  </span>
+                  <span className="min-w-0 truncate text-[10.5px]">
+                    {display(historyBySlot.get(slot))}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <section className="mt-4 rounded-xl border border-border/60 bg-card/50 p-3">
+            <p className="text-[9px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">
+              Ops comments
+            </p>
+            <p className="mt-1.5 text-[10.5px] leading-relaxed whitespace-pre-wrap text-foreground/80">
+              {display(employee.opsComments)}
+            </p>
+          </section>
+
+          <section className="mt-4">
             <h3 className="mb-2 font-heading text-[12px] font-semibold">Current deployment</h3>
             {project ? (
               <div className="rounded-xl border border-border/60 bg-card/55 p-3">
@@ -227,7 +297,9 @@ export function EmployeeDrawer({
               </div>
             ) : (
               <p className="rounded-xl border border-dashed border-border/70 px-3 py-4 text-[10.5px] text-muted-foreground">
-                On bench and available for redeployment.
+                {employee.lob
+                  ? `Directory current project: ${employee.lob}. No matching project register record is linked yet.`
+                  : "On bench and available for redeployment."}
                 {previousProject ? ` Last deployed to ${previousProject.name}.` : ""}
               </p>
             )}
@@ -239,10 +311,10 @@ export function EmployeeDrawer({
                 Reporting line
               </p>
               <div className="mt-2 flex items-center gap-2">
-                <AvatarChip name={manager?.name ?? "Unassigned"} tint="#f3ddb7" size="sm" />
+                <AvatarChip name={(employee.managerName || manager?.name) ?? "Unassigned"} tint="#f3ddb7" size="sm" />
                 <div className="min-w-0">
                   <p className="truncate text-[11px] font-medium">
-                    {manager?.name ?? "Unassigned"}
+                    {(employee.managerName || manager?.name) ?? "Unassigned"}
                   </p>
                   <p className="truncate text-[9px] text-muted-foreground">
                     {manager?.designation ?? "—"} · {manager?.location ?? "—"}
@@ -364,15 +436,31 @@ export function EmployeeDrawer({
               rows={[
                 {
                   employee_id: employee.id,
+                  source_employee_id: employee.sourceEmployeeId ?? "",
                   name: employee.name,
                   designation: employee.designation,
+                  role: employee.employmentCategory ?? "",
                   employment_type: employee.employmentType,
-                  project: project?.name ?? "Bench",
+                  project: employee.lob || project?.name || "Bench",
                   allocation: formatPercent(allocation, 0),
                   actual_aht: employee.actualAHT,
                   expected_aht: employee.expectedAHT,
                   efficiency: formatPercent(efficiency, 1),
-                  location: employee.location,
+                  location: employee.normalizedLocation ?? employee.location,
+                  work_mode: employee.workMode ?? "",
+                  start_date: employee.joinedOn,
+                  end_date: employee.employmentEndDate ?? "",
+                  sap_status: employee.sapStatus ?? "",
+                  first_lwd: employee.firstLwd ?? employee.firstLwdRaw ?? "",
+                  second_lwd: employee.secondLwd ?? employee.secondLwdRaw ?? "",
+                  third_lwd: employee.thirdLwd ?? employee.thirdLwdRaw ?? "",
+                  project_1: historyBySlot.get(1) ?? "",
+                  project_2: historyBySlot.get(2) ?? "",
+                  project_3: historyBySlot.get(3) ?? "",
+                  project_4: historyBySlot.get(4) ?? "",
+                  project_5: historyBySlot.get(5) ?? "",
+                  language: employee.language ?? "",
+                  ops_comments: employee.opsComments ?? "",
                   status: employee.status,
                 },
               ]}
