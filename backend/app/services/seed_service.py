@@ -72,7 +72,18 @@ def uid(key: str) -> uuid.UUID:
 
 
 def seed_if_empty(db: Session, superuser_email: str, superuser_password: str) -> None:
+    # Seed only for a fresh database. Skip when core data already exists to avoid
+    # duplicate-key conflicts on partially populated environments.
     if db.execute(select(Employee.id).limit(1)).first():
+        return
+    if db.execute(select(AppUser.id).limit(1)).first():
+        return
+    if (
+        db.execute(select(BusinessUnit.id).limit(1)).first()
+        or db.execute(select(Client.id).limit(1)).first()
+        or db.execute(select(Designation.id).limit(1)).first()
+        or db.execute(select(Location.id).limit(1)).first()
+    ):
         return
 
     snapshot = create_base_snapshot()

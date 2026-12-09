@@ -29,6 +29,7 @@ from app.models import (
     Location,
     Project,
     ProjectAssignment,
+    ProjectHeadcountRow,
 )
 from app.models.enums import (
     AuditAction,
