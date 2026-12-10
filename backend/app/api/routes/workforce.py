@@ -17,6 +17,7 @@ from app.db.session import get_db
 from app.models import AuditLog, Designation, Employee, EmployeeMovement, EmployeeProjectHistory, Project, ProjectAssignment
 from sqlalchemy.orm import aliased, joinedload
 from app.models.enums import AuditAction, EmploymentType, MovementType
+from app.services.calculations import employee_status_counts, is_inactive_employee
 
 router = APIRouter(tags=["workforce-mutations"])
 
@@ -142,22 +143,54 @@ def workforce_movements(db: Session = Depends(get_db), _user=Depends(require_per
     return {"data": model["movements"]}
 
 
+def _dashboard_scope_filters(
+    *,
+    dateRange: str | None = None,
+    projectId: str | None = None,
+    designation: str | None = None,
+    managerId: str | None = None,
+    employmentType: str | None = None,
+    search: str | None = None,
+) -> dict:
+    """Build the same filter map the dashboard uses for its workforce scope."""
+    return {
+        "dateRange": dateRange or "all",
+        "projectId": projectId or "all",
+        "designation": designation or "all",
+        "managerId": managerId or "all",
+        "employmentType": employmentType or "all",
+        "search": (search or "").strip(),
+    }
+
+
 @router.get("/workforce/employee-status-summary")
-def workforce_employee_status_summary(db: Session = Depends(get_db), _user=Depends(require_permissions("projects.read"))):
+def workforce_employee_status_summary(
+    dateRange: str = Query("all"),
+    projectId: str = Query("all"),
+    designation: str = Query("all"),
+    managerId: str = Query("all"),
+    employmentType: str = Query("all"),
+    search: str = Query(""),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("projects.read")),
+):
+    """Active/inactive counts for the same filtered workforce scope as the dashboard."""
     from app.services.dashboard_service import build_dashboard_model
-    model = build_dashboard_model(db, {})
-    emps = model.get("allEmployees") or model.get("employees") or []
+
+    model = build_dashboard_model(
+        db,
+        _dashboard_scope_filters(
+            dateRange=dateRange,
+            projectId=projectId,
+            designation=designation,
+            managerId=managerId,
+            employmentType=employmentType,
+            search=search,
+        ),
+    )
+    emps = model.get("employees") or []
     total = len(emps)
-    active = 0
-    inactive = 0
-    for e in emps:
-        lc = (e.get("employmentLifecycle") or "ACTIVE").upper()
-        if lc == "EXITED":
-            inactive += 1
-        else:
-            # ACTIVE and ON_LEAVE count as active per instruction intent? 
-            # "Active Employees" usually means currently employed/active in system; ON_LEAVE is still active employee.
-            active += 1
+    active, inactive = employee_status_counts(emps)
     return {
         "data": {
             "totalWorkforce": total,
@@ -172,40 +205,39 @@ def workforce_employee_status_summary(db: Session = Depends(get_db), _user=Depen
 @router.get("/workforce/employees-by-status")
 def workforce_employees_by_status(
     status: Literal["active", "inactive"] = Query("active"),
-    search: str | None = Query(None),
-    designation: str | None = Query(None),
-    employmentType: str | None = Query(None),
-    projectId: str | None = Query(None),
+    dateRange: str = Query("all"),
+    projectId: str = Query("all"),
+    designation: str = Query("all"),
+    managerId: str = Query("all"),
+    employmentType: str = Query("all"),
+    search: str = Query(""),
     sort: str | None = Query(None),  # e.g. name_asc, name_desc, designation_asc, joinedOn_desc
     db: Session = Depends(get_db),
     _user=Depends(require_permissions("projects.read")),
 ):
+    """Employees for one status, using the same scope and eligibility as the KPI counts.
+
+    Inactive means EXITED. ACTIVE and ON_LEAVE are still current employees and are
+    therefore included in the active list. Deleted employees are excluded upstream.
+    """
     from app.services.dashboard_service import build_dashboard_model
-    model = build_dashboard_model(db, {})
-    emps = list(model.get("allEmployees") or [])
 
-    # Filter by status: inactive = EXITED; active = ACTIVE or ON_LEAVE (still employed/active context)
-    def is_inactive(e):
-        lc = (e.get("employmentLifecycle") or "ACTIVE").upper()
-        return lc == "EXITED"
-
+    model = build_dashboard_model(
+        db,
+        _dashboard_scope_filters(
+            dateRange=dateRange,
+            projectId=projectId,
+            designation=designation,
+            managerId=managerId,
+            employmentType=employmentType,
+            search=search,
+        ),
+    )
+    emps = list(model.get("employees") or [])
     if status == "inactive":
-        emps = [e for e in emps if is_inactive(e)]
+        emps = [e for e in emps if is_inactive_employee(e)]
     else:
-        emps = [e for e in emps if not is_inactive(e)]
-
-    if search:
-        q = search.strip().lower()
-        emps = [e for e in emps if q in (e.get("name") or "").lower() or q in (e.get("email") or "").lower() or q in (e.get("id") or "").lower() or q in (e.get("officialEmail") or "").lower()]
-
-    if designation and designation != "all":
-        emps = [e for e in emps if (e.get("designation") or "") == designation]
-
-    if employmentType and employmentType != "all":
-        emps = [e for e in emps if (e.get("employmentType") or "") == employmentType]
-
-    if projectId and projectId != "all":
-        emps = [e for e in emps if (e.get("currentProjectId") or None) == projectId]
+        emps = [e for e in emps if not is_inactive_employee(e)]
 
     # sort
     if sort == "name_desc":
@@ -591,8 +623,12 @@ def _mark_hc_lookup(db: Session) -> dict[str, ProjectHeadcountRow]:
     return out
 
 
-def _employee_project_headcount_source(db: Session) -> dict[str, dict]:
-    """Derive project headcount from Employee Directory (single source of truth).
+def _employee_project_memberships(db: Session) -> dict[str, dict]:
+    """Group current project members straight from the Employee Directory.
+
+    This is the single source of truth for both the Project Headcount Overview and
+    the per-project employee breakdown so the modal count always matches the row
+    headcount.
 
     Source field (inspected): employees.lob ("Current Project" from Dashboard_Template /
     directory field). This is the field edited by the employee directory UI and set by
@@ -617,7 +653,16 @@ def _employee_project_headcount_source(db: Session) -> dict[str, dict]:
     from app.models.enums import EmployeeLifecycle
 
     employees = db.execute(
-        select(Employee.id, Employee.employee_code, Employee.full_name, Employee.lob, Employee.employment_status)
+        select(
+            Employee.id,
+            Employee.employee_code,
+            Employee.full_name,
+            Employee.lob,
+            Employee.employment_status,
+            Employee.work_mode,
+            Designation.name,
+        )
+        .outerjoin(Designation, Designation.id == Employee.designation_id)
         .where(Employee.deleted_at.is_(None))
     ).all()
 
@@ -649,7 +694,7 @@ def _employee_project_headcount_source(db: Session) -> dict[str, dict]:
         history_names.setdefault(emp_id, set()).add(norm)
 
     grouped: dict[str, dict] = {}
-    for emp_id, _code, _name, lob, status in employees:
+    for emp_id, code, name, lob, status, work_mode, designation in employees:
         if status == EmployeeLifecycle.EXITED:
             continue
         project_name = (lob or "").strip() or assignment_project_by_emp.get(emp_id, "")
@@ -659,9 +704,19 @@ def _employee_project_headcount_source(db: Session) -> dict[str, dict]:
         bucket = grouped.setdefault(norm, {
             "project_name": project_name,  # preserve a display name
             "employee_ids": set(),
+            "employees": [],
             "duplicate_allocation_employee_ids": set(),
         })
+        if emp_id in bucket["employee_ids"]:
+            continue
         bucket["employee_ids"].add(emp_id)
+        bucket["employees"].append({
+            "id": code,
+            "employeeId": code,
+            "employeeName": name,
+            "designation": (designation or "").strip() or None,
+            "workMode": (work_mode or "").strip() or None,
+        })
         # mark duplicate allocation if employee has >1 distinct project names in history
         # or history contains a different project than current.
         hist = history_names.get(emp_id, set())
@@ -669,7 +724,12 @@ def _employee_project_headcount_source(db: Session) -> dict[str, dict]:
         distinct_projects.add(norm)
         if len(distinct_projects) > 1:
             bucket["duplicate_allocation_employee_ids"].add(emp_id)
-    # finalize counts
+    return grouped
+
+
+def _employee_project_headcount_source(db: Session) -> dict[str, dict]:
+    """Derive project headcount from the shared Employee Directory membership data."""
+    grouped = _employee_project_memberships(db)
     result: dict[str, dict] = {}
     for norm, bucket in grouped.items():
         result[norm] = {
@@ -760,6 +820,142 @@ def get_project_headcount_overview(db: Session = Depends(get_db), _user=Depends(
     }
 
 
+@router.get("/workforce/projects/{project_id}/employees")
+def get_project_employee_breakdown(
+    project_id: str,
+    projectName: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("employees.read")),
+):
+    """Employees currently assigned to one project, for the Project Headcount Overview.
+
+    ``project_id`` may be a ProjectHeadcountRow UUID, an employee-derived row id
+    (``emp-project-<normalized-name>``), or a raw project name. The optional
+    ``projectName`` query parameter takes precedence and is what the dashboard uses.
+
+    Membership is resolved with the exact same rules as the overview headcount
+    (non-deleted, ACTIVE/ON_LEAVE, Current Project first with assignment fallback,
+    normalized project-name matching), so the returned count matches the row.
+    """
+    memberships = _employee_project_memberships(db)
+
+    display_name = ""
+    bucket: dict | None = None
+    explicit_name = (projectName or "").strip()
+
+    if explicit_name:
+        norm = _norm_project_name(explicit_name)
+        bucket = memberships.get(norm)
+        display_name = bucket["project_name"] if bucket else explicit_name
+    else:
+        try:
+            row_id = uuid.UUID(project_id)
+        except (ValueError, AttributeError):
+            row_id = None
+
+        if row_id is not None:
+            meta = db.get(ProjectHeadcountRow, row_id)
+            if not meta:
+                raise HTTPException(status_code=404, detail="Project not found")
+            norm = _norm_project_name(meta.project_name)
+            bucket = memberships.get(norm)
+            display_name = meta.project_name
+        elif project_id.startswith("emp-project-"):
+            raw_key = project_id[len("emp-project-"):]
+            norm = _norm_project_name(raw_key)
+            bucket = memberships.get(norm)
+            display_name = bucket["project_name"] if bucket else raw_key
+        else:
+            norm = _norm_project_name(project_id)
+            bucket = memberships.get(norm)
+            display_name = bucket["project_name"] if bucket else project_id
+
+    employees = bucket["employees"] if bucket else []
+    employees = sorted(employees, key=lambda e: (e.get("employeeName") or "").casefold())
+
+    return {
+        "data": {
+            "projectId": project_id,
+            "projectName": display_name,
+            "totalEmployees": len(employees),
+            "employees": employees,
+            "source": "employee_directory",
+            "headcountSourceField": "employees.lob (Current Project)",
+            "matching": "Normalized project name (trim + casefold + collapse whitespace)",
+        }
+    }
+
+
+@router.get("/workforce/project-employees/export")
+def export_project_employee_breakdown(
+    projectName: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("employees.read")),
+):
+    """Export project-employee assignments as .xlsx.
+
+    Without ``projectName`` this exports every project currently shown in the
+    Project Headcount Overview. With ``projectName`` it exports only that project's
+    employees (normalized name matching, same as the breakdown endpoint).
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.table import Table, TableStyleInfo
+
+    memberships = _employee_project_memberships(db)
+    explicit_name = (projectName or "").strip()
+
+    if explicit_name:
+        norm = _norm_project_name(explicit_name)
+        bucket = memberships.get(norm)
+        selected = [(bucket["project_name"], bucket["employees"])] if bucket else [(explicit_name, [])]
+    else:
+        selected = sorted(
+            ((bucket["project_name"], bucket["employees"]) for bucket in memberships.values()),
+            key=lambda item: item[0].casefold(),
+        )
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Project Employees"
+    headers = ["S.No.", "Project Name", "Employee Name", "Designation", "Work Mode"]
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+
+    sno = 0
+    for display_project_name, employees in selected:
+        for employee in sorted(employees, key=lambda e: (e.get("employeeName") or "").casefold()):
+            sno += 1
+            ws.append([
+                sno,
+                display_project_name,
+                employee.get("employeeName") or "",
+                employee.get("designation") or "",
+                employee.get("workMode") or "",
+            ])
+    widths = {1: 8, 2: 30, 3: 32, 4: 24, 5: 14}
+    for col, width in widths.items():
+        ws.column_dimensions[get_column_letter(col)].width = width
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:E{max(sno + 1, 1)}"
+    if sno >= 1:
+        tab = Table(displayName="ProjectEmployeeBreakdown", ref=f"A1:E{sno + 1}")
+        tab.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=True)
+        ws.add_table(tab)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    filename = f"project-employee-breakdown-{utcnow().strftime('%Y%m%d-%H%M%S')}.xlsx"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/workforce/project-headcount/export")
 def export_project_headcount(db: Session = Depends(get_db), _user=Depends(require_permissions("projects.read"))):
     from openpyxl import Workbook
@@ -777,7 +973,10 @@ def export_project_headcount(db: Session = Depends(get_db), _user=Depends(requir
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
+    total_headcount = 0
     for r in items:
+        head_count = int(r.get("headCount") or 0)
+        total_headcount += head_count
         ws.append([
             r.get("projectName"),
             r.get("headCount"),
@@ -786,6 +985,11 @@ def export_project_headcount(db: Session = Depends(get_db), _user=Depends(requir
             r.get("stage") or "",
             r.get("actionNeeded") or "",
         ])
+    total_row_index = len(items) + 2
+    ws.append(["Total", total_headcount, "", "", "", ""])
+    for cell in ws[total_row_index]:
+        cell.font = Font(bold=True)
+    ws.cell(row=total_row_index, column=2).number_format = "#,##0"
     # widths
     widths = {1: 28, 2: 12, 3: 12, 4: 12, 5: 24, 6: 52}
     for col, width in widths.items():

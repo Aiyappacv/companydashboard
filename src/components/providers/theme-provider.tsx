@@ -3,18 +3,29 @@
 import * as React from "react";
 
 type Theme = "light" | "dark" | "system";
+type ResolvedTheme = "light" | "dark";
 
 type ThemeContextValue = {
   theme: Theme;
   setTheme: (theme: Theme) => void;
-  resolvedTheme: "light" | "dark";
+  resolvedTheme: ResolvedTheme;
 };
 
 const ThemeContext = React.createContext<ThemeContextValue | null>(null);
+const STORAGE_KEY = "theme";
 
-function getSystemTheme(): "light" | "dark" {
+let themeSnapshot: Theme = "light";
+let resolvedSnapshot: ResolvedTheme = "light";
+let initialized = false;
+const listeners = new Set<() => void>();
+
+function getSystemTheme(): ResolvedTheme {
   if (typeof window === "undefined") return "light";
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function isTheme(value: string | null): value is Theme {
+  return value === "light" || value === "dark" || value === "system";
 }
 
 function applyTheme(theme: Theme) {
@@ -26,44 +37,70 @@ function applyTheme(theme: Theme) {
   root.style.colorScheme = resolved;
 }
 
+function syncSnapshots(theme: Theme) {
+  themeSnapshot = theme;
+  resolvedSnapshot = theme === "system" ? getSystemTheme() : theme;
+}
+
+function notify() {
+  listeners.forEach((listener) => listener());
+}
+
+function handleSystemThemeChange() {
+  if (themeSnapshot !== "system") return;
+  const next = getSystemTheme();
+  if (next === resolvedSnapshot) return;
+  resolvedSnapshot = next;
+  applyTheme("system");
+  notify();
+}
+
+function initializeStore() {
+  if (initialized || typeof window === "undefined") return;
+  initialized = true;
+  const stored = window.localStorage.getItem(STORAGE_KEY);
+  syncSnapshots(isTheme(stored) ? stored : "light");
+  applyTheme(themeSnapshot);
+  window
+    .matchMedia("(prefers-color-scheme: dark)")
+    .addEventListener("change", handleSystemThemeChange);
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  initializeStore();
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function getThemeSnapshot(): Theme {
+  return themeSnapshot;
+}
+
+function getResolvedSnapshot(): ResolvedTheme {
+  return resolvedSnapshot;
+}
+
+function getServerSnapshot(): Theme {
+  return "light";
+}
+
+function getServerResolvedSnapshot(): ResolvedTheme {
+  return "light";
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = React.useState<Theme>("light");
-  const [resolvedTheme, setResolvedTheme] = React.useState<"light" | "dark">("light");
-  const [mounted, setMounted] = React.useState(false);
-
-  React.useEffect(() => {
-    const stored = (localStorage.getItem("theme") as Theme | null) || "light";
-    const resolved = stored === "system" ? getSystemTheme() : stored;
-    setThemeState(stored);
-    setResolvedTheme(resolved);
-    setMounted(true);
-  }, []);
-
-  React.useEffect(() => {
-    if (!mounted) return;
-    applyTheme(theme);
-  }, [theme, mounted]);
-
-  React.useEffect(() => {
-    if (!mounted) return;
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => {
-      if (theme === "system") {
-        const resolved = getSystemTheme();
-        setResolvedTheme(resolved);
-        applyTheme("system");
-      }
-    };
-    media.addEventListener?.("change", onChange);
-    return () => media.removeEventListener?.("change", onChange);
-  }, [theme, mounted]);
+  const theme = React.useSyncExternalStore(subscribe, getThemeSnapshot, getServerSnapshot);
+  const resolvedTheme = React.useSyncExternalStore(subscribe, getResolvedSnapshot, getServerResolvedSnapshot);
 
   const setTheme = React.useCallback((next: Theme) => {
-    setThemeState(next);
-    localStorage.setItem("theme", next);
-    const resolved = next === "system" ? getSystemTheme() : next;
-    setResolvedTheme(resolved);
+    if (typeof window === "undefined") return;
+    initializeStore();
+    window.localStorage.setItem(STORAGE_KEY, next);
+    syncSnapshots(next);
     applyTheme(next);
+    notify();
   }, []);
 
   const value = React.useMemo(() => ({ theme, setTheme, resolvedTheme }), [theme, setTheme, resolvedTheme]);

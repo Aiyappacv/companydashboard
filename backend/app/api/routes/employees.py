@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date
 from decimal import Decimal
 import io
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request

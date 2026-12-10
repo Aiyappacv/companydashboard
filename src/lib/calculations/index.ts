@@ -293,6 +293,10 @@ export function computeSummary(
   const otherHeadcount = employees.filter(
     (employee) => employee.employmentType !== "FTE" && employee.employmentType !== "Contract",
   ).length;
+  const inactiveEmployees = employees.filter(
+    (employee) => String(employee.employmentLifecycle ?? "ACTIVE").toUpperCase() === "EXITED",
+  ).length;
+  const activeEmployees = employees.length - inactiveEmployees;
   const totalAllocation = employees.reduce(
     (acc, employee) => acc + employee.allocationPercent,
     0,
@@ -319,6 +323,8 @@ export function computeSummary(
     fteHeadcount,
     contractHeadcount,
     otherHeadcount,
+    activeEmployees,
+    inactiveEmployees,
     overallUtilization,
     onTrack: byRag.on_track,
     atRisk: byRag.at_risk,

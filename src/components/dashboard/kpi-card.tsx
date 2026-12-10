@@ -135,7 +135,7 @@ export function KpiCard({
             {label}
           </span>
         </div>
-        {href ? (
+        {href || onClick ? (
           <ArrowUpRight
             aria-hidden
             className="size-3.5 shrink-0 text-muted-foreground/0 transition-all duration-200 group-hover:text-muted-foreground group-hover:translate-x-0.5 group-hover:-translate-y-0.5"

@@ -12,7 +12,7 @@ export function WorkforceDonut({ summary }: { summary: DashboardSummary }) {
     () => [
       { name: "FTE", value: summary.fteHeadcount, color: "var(--chart-1)" },
       { name: "Contract", value: summary.contractHeadcount, color: "var(--chart-2)" },
-      { name: "Support System", value: other, color: "var(--chart-4, #94a3b8)" },
+      { name: "Support Staff", value: other, color: "var(--chart-4, #94a3b8)" },
     ],
     [summary.fteHeadcount, summary.contractHeadcount, other],
   );

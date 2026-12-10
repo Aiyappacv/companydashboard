@@ -294,6 +294,21 @@ def compute_capacity_plan(
     }
 
 
+def is_inactive_employee(employee: dict) -> bool:
+    """Inactive employees are EXITED; ACTIVE and ON_LEAVE remain active.
+
+    Mirrors the application's existing workforce rules used by the Active/Inactive
+    employee panels. Deleted employees never reach this layer (filtered in the DB).
+    """
+    return str(employee.get("employmentLifecycle") or "ACTIVE").upper() == "EXITED"
+
+
+def employee_status_counts(employees: list[dict]) -> tuple[int, int]:
+    """Return (active, inactive) counts for already-scoped employees."""
+    inactive = sum(1 for employee in employees if is_inactive_employee(employee))
+    return len(employees) - inactive, inactive
+
+
 def compute_summary(
     projects: list[dict],
     employees: list[dict],
@@ -329,12 +344,16 @@ def compute_summary(
     for m in metrics:
         by_rag[m["rag"]] = by_rag.get(m["rag"], 0) + 1
 
+    active_employees, inactive_employees = employee_status_counts(employees)
+
     return {
         "totalActiveProjects": len(active),
         "totalWorkforce": len(employees),
         "fteHeadcount": fte_headcount,
         "contractHeadcount": contract_headcount,
         "otherHeadcount": other_headcount,
+        "activeEmployees": active_employees,
+        "inactiveEmployees": inactive_employees,
         "overallUtilization": overall_utilization,
         "onTrack": by_rag["on_track"],
         "atRisk": by_rag["at_risk"],

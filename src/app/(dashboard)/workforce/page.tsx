@@ -11,7 +11,6 @@ import {
   Contact,
   Languages,
   Timer,
-  UserRoundCheck,
   Users,
   UserCheck,
   UserX,
@@ -23,7 +22,7 @@ import { KpiCard } from "@/components/dashboard/kpi-card";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
 import { WorkforceDonut } from "@/components/charts/workforce-donut";
 import { ExportButton } from "@/components/dashboard/export-button";
-import { SearchInput } from "@/components/dashboard/table-tools";
+import { SearchInput, Pagination } from "@/components/dashboard/table-tools";
 import { EmployeeDrawer } from "@/components/dashboard/employee-drawer";
 import {
   Select,
@@ -37,22 +36,24 @@ import { targetDesignationBreakdown } from "@/lib/calculations";
 import { formatNumber, formatPercent } from "@/lib/utils/format";
 import * as XLSX from "xlsx";
 import { cn } from "@/lib/utils";
-import type { Employee, EmploymentType } from "@/types";
+import type { EmploymentType } from "@/types";
 
 
 type StatusFilter = "active" | "inactive";
 
 export default function WorkforcePage() {
-  const { model, projectsById, resetFilters } = useDashboard();
+  const { model, projectsById, resetFilters, refresh, loading: dashboardLoading, error: dashboardError } = useDashboard();
   const [selectedEmployee, setSelectedEmployee] = React.useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [selectedEmploymentGroup, setSelectedEmploymentGroup] = React.useState<EmploymentType | null>(null);
+  const [employmentGroupSearch, setEmploymentGroupSearch] = React.useState("");
+  const [employmentGroupPage, setEmploymentGroupPage] = React.useState(1);
+  const [employmentGroupExporting, setEmploymentGroupExporting] = React.useState(false);
+  const EMPLOYMENT_GROUP_PAGE_SIZE = 25;
 
   // Status panel state
   const [statusPanelOpen, setStatusPanelOpen] = React.useState(false);
   const [statusPanelMode, setStatusPanelMode] = React.useState<StatusFilter>("active");
-  const [statusEmployees, setStatusEmployees] = React.useState<Employee[]>([]);
-  const [statusLoading, setStatusLoading] = React.useState(false);
   const [statusSearch, setStatusSearch] = React.useState("");
   const [statusDesignation, setStatusDesignation] = React.useState<string>("all");
   const [statusEmploymentType, setStatusEmploymentType] = React.useState<string>("all");
@@ -65,7 +66,96 @@ export default function WorkforcePage() {
   const distinctLanguages = React.useMemo(() => new Set(model.employees.flatMap((e) => e.skills || [])).size, [model.employees]);
   const designationBreakdown = React.useMemo(() => targetDesignationBreakdown(model.employees), [model.employees]);
 
+  // Employment-group employee list (e.g. Permanent Employees / FTE).
+  // Reads the live dashboard model, so imports, edits and reassignments appear
+  // without a manual refresh (provider polls every 10s and after every mutation).
+  const employmentGroupRows = React.useMemo(
+    () => model.employees.filter((e) => e.employmentType === selectedEmploymentGroup),
+    [model.employees, selectedEmploymentGroup],
+  );
+  const employmentGroupEmployees = React.useMemo(() => {
+    const q = employmentGroupSearch.trim().toLowerCase();
+    const rows = q
+      ? employmentGroupRows.filter((e) =>
+          [e.name, e.sourceEmployeeId, e.email, e.officialEmail]
+            .map((value) => String(value ?? "").toLowerCase())
+            .some((value) => value.includes(q)),
+        )
+      : employmentGroupRows;
+    return [...rows].sort((a, b) => String(a.name ?? "").localeCompare(String(b.name ?? "")));
+  }, [employmentGroupRows, employmentGroupSearch]);
+  const employmentGroupPageCount = Math.max(1, Math.ceil(employmentGroupEmployees.length / EMPLOYMENT_GROUP_PAGE_SIZE));
+  const employmentGroupSafePage = Math.min(employmentGroupPage, employmentGroupPageCount);
+  const employmentGroupPageRows = React.useMemo(
+    () => employmentGroupEmployees.slice(
+      (employmentGroupSafePage - 1) * EMPLOYMENT_GROUP_PAGE_SIZE,
+      employmentGroupSafePage * EMPLOYMENT_GROUP_PAGE_SIZE,
+    ),
+    [employmentGroupEmployees, employmentGroupSafePage],
+  );
+  const openEmploymentGroup = React.useCallback((group: EmploymentType) => {
+    setEmploymentGroupSearch("");
+    setEmploymentGroupPage(1);
+    setSelectedEmploymentGroup(group);
+    // Pull the freshest employee data as soon as the card is opened.
+    void refresh({ silent: true });
+  }, [refresh]);
+
+  const employmentGroupTitle =
+    selectedEmploymentGroup === "FTE" ? "Permanent Employees"
+    : selectedEmploymentGroup === "Contract" ? "Freelancers"
+    : selectedEmploymentGroup === "Other" ? "Other Workforce (Ongoing/Internship)"
+    : "Employees";
+  const employmentGroupSheetName =
+    selectedEmploymentGroup === "FTE" ? "Permanent Employees"
+    : selectedEmploymentGroup === "Contract" ? "Freelancers"
+    : selectedEmploymentGroup === "Other" ? "Other Workforce"
+    : "Employees";
+  const employmentGroupFileSlug =
+    selectedEmploymentGroup === "FTE" ? "permanent-employees"
+    : selectedEmploymentGroup === "Contract" ? "freelancers"
+    : selectedEmploymentGroup === "Other" ? "other-workforce"
+    : "employees";
+
+  const exportEmploymentGroup = React.useCallback(() => {
+    const rows = employmentGroupEmployees;
+    if (rows.length === 0) {
+      toast.error("Nothing to export", { description: "There are no employees in this list." });
+      return;
+    }
+    setEmploymentGroupExporting(true);
+    try {
+      const exportRows = rows.map((e, idx) => ({
+        "S.No.": idx + 1,
+        "Employee Name": e.name || "",
+        "EMP ID": e.sourceEmployeeId || e.id || "",
+        "Official ID": e.officialEmail || e.email || "",
+        "Role": e.employmentCategory || e.employmentType || "",
+        "Manager": e.managerName || "",
+        "LOB": e.lob || "",
+        "Location": e.location || "",
+        "Status": e.sourceStatus || "",
+        "Notice": e.noticeStatus || "",
+        "Needs Review": e.needsReview ? "Yes" : "No",
+      }));
+      const ws = XLSX.utils.json_to_sheet(exportRows);
+      ws["!cols"] = [
+        { wch: 7 }, { wch: 30 }, { wch: 16 }, { wch: 30 }, { wch: 16 }, { wch: 24 },
+        { wch: 22 }, { wch: 18 }, { wch: 14 }, { wch: 14 }, { wch: 12 },
+      ];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, employmentGroupSheetName);
+      XLSX.writeFile(wb, `fallkm-${employmentGroupFileSlug}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+      toast.success("Export ready", { description: `${employmentGroupTitle} exported as Excel.` });
+    } catch (err: unknown) {
+      toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setEmploymentGroupExporting(false);
+    }
+  }, [employmentGroupEmployees, employmentGroupTitle, employmentGroupSheetName, employmentGroupFileSlug]);
+
   type ProjectHeadcountRow = { id: string; sno: number; projectName: string; headCount: number | null; startDate: string | null; endDate: string | null; stage: string | null; actionNeeded: string | null; sourceSheet?: string | null; hasMetadata?: boolean; headcountSource?: string; duplicateAllocationCount?: number };
+  type ProjectEmployeeBreakdownRow = { id: string; employeeId: string; employeeName: string; designation: string | null; workMode: string | null };
   const [phRows, setPhRows] = React.useState<ProjectHeadcountRow[]>([]);
   const [phImporting, setPhImporting] = React.useState(false);
   const [phSearch, setPhSearch] = React.useState("");
@@ -75,7 +165,84 @@ export default function WorkforcePage() {
   const [phEditing, setPhEditing] = React.useState(false);
   const [phSaving, setPhSaving] = React.useState(false);
   const [phExporting, setPhExporting] = React.useState(false);
+  const [phExportingEmployees, setPhExportingEmployees] = React.useState(false);
   const [phDraft, setPhDraft] = React.useState<Record<string, Partial<ProjectHeadcountRow>>>({});
+
+  // Project employee breakdown modal (opened from the per-project expand arrow).
+  const [pbOpen, setPbOpen] = React.useState(false);
+  const [pbProject, setPbProject] = React.useState<{ id: string; name: string } | null>(null);
+  const [pbEmployees, setPbEmployees] = React.useState<ProjectEmployeeBreakdownRow[]>([]);
+  const [pbLoading, setPbLoading] = React.useState(false);
+  const [pbError, setPbError] = React.useState<string | null>(null);
+  const [pbExporting, setPbExporting] = React.useState(false);
+  const [pbSearch, setPbSearch] = React.useState("");
+  const [pbPage, setPbPage] = React.useState(1);
+  const pbRequestRef = React.useRef(0);
+  const PB_PAGE_SIZE = 10;
+
+  const loadProjectEmployees = React.useCallback(async (target: { id: string; name: string }) => {
+    const requestId = ++pbRequestRef.current;
+    setPbLoading(true);
+    setPbError(null);
+    try {
+      const params = new URLSearchParams({ projectName: target.name });
+      const res = await apiFetch<{ data: { projectName?: string; totalEmployees?: number; employees?: ProjectEmployeeBreakdownRow[] } }>(
+        `/workforce/projects/${encodeURIComponent(target.id)}/employees?${params.toString()}`,
+      );
+      if (requestId !== pbRequestRef.current) return;
+      setPbEmployees(res.data.employees || []);
+      const nextName = res.data.projectName || target.name;
+      setPbProject((prev) => {
+        if (!prev || prev.id !== target.id) return prev;
+        return prev.name === nextName ? prev : { ...prev, name: nextName };
+      });
+    } catch (err: unknown) {
+      if (requestId !== pbRequestRef.current) return;
+      setPbEmployees([]);
+      setPbError(err instanceof Error ? err.message : "Could not load employees for this project");
+    } finally {
+      if (requestId === pbRequestRef.current) setPbLoading(false);
+    }
+  }, []);
+
+  const openProjectEmployees = React.useCallback((row: ProjectHeadcountRow) => {
+    const target = { id: row.id, name: row.projectName };
+    setPbProject(target);
+    setPbEmployees([]);
+    setPbError(null);
+    setPbSearch("");
+    setPbPage(1);
+    setPbOpen(true);
+    void loadProjectEmployees(target);
+  }, [loadProjectEmployees]);
+
+  const closeProjectEmployees = React.useCallback(() => {
+    pbRequestRef.current += 1;
+    setPbOpen(false);
+    setPbProject(null);
+    setPbEmployees([]);
+    setPbError(null);
+  }, []);
+
+  // Keep the open breakdown in sync with employee imports/adds/edits/deletes.
+  React.useEffect(() => {
+    if (!pbOpen || !pbProject) return;
+    const handler = () => { void loadProjectEmployees(pbProject); };
+    window.addEventListener("dashboard:data-refreshed", handler);
+    return () => window.removeEventListener("dashboard:data-refreshed", handler);
+  }, [pbOpen, pbProject, loadProjectEmployees]);
+
+  const pbFilteredEmployees = React.useMemo(() => {
+    const q = pbSearch.trim().toLowerCase();
+    if (!q) return pbEmployees;
+    return pbEmployees.filter((e) => (e.employeeName || "").toLowerCase().includes(q));
+  }, [pbEmployees, pbSearch]);
+  const pbPageCount = Math.max(1, Math.ceil(pbFilteredEmployees.length / PB_PAGE_SIZE));
+  const pbSafePage = Math.min(pbPage, pbPageCount);
+  const pbPageRows = React.useMemo(
+    () => pbFilteredEmployees.slice((pbSafePage - 1) * PB_PAGE_SIZE, pbSafePage * PB_PAGE_SIZE),
+    [pbFilteredEmployees, pbSafePage],
+  );
 
   const loadProjectHeadcount = React.useCallback(async () => {
     try {
@@ -219,6 +386,38 @@ export default function WorkforcePage() {
     }
   }
 
+  async function exportProjectEmployeeData(target?: { name: string }) {
+    const setBusy = target ? setPbExporting : setPhExportingEmployees;
+    setBusy(true);
+    try {
+      const params = new URLSearchParams();
+      if (target?.name) params.set("projectName", target.name);
+      const path = `/workforce/project-employees/export${params.toString() ? `?${params.toString()}` : ""}`;
+      const { blob, filename } = await apiFetchBlob(path);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename || `project-employee-breakdown-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Export ready", {
+        description: target ? `Employee breakdown for ${target.name}.` : "All project-employee assignments exported.",
+      });
+    } catch (err: unknown) {
+      const status = (err as { status?: number } | null)?.status;
+      const message = err instanceof Error ? err.message : String(err);
+      if (status === 401) {
+        toast.error("Authentication required", { description: "Your session expired. Please sign in again and retry the export." });
+      } else {
+        toast.error("Export failed", { description: message });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   type DesignationAllocationRow = {
     employeeId: string;
     employeeUuid: string;
@@ -318,7 +517,7 @@ export default function WorkforcePage() {
     [model.allEmployees],
   );
 
-  const openStatusPanel = React.useCallback(async (mode: StatusFilter) => {
+  const openStatusPanel = React.useCallback((mode: StatusFilter) => {
     setStatusPanelMode(mode);
     setStatusPanelOpen(true);
     setStatusPage(1);
@@ -327,18 +526,45 @@ export default function WorkforcePage() {
     setStatusEmploymentType("all");
     setStatusProjectId("all");
     setStatusSort("name_asc");
-    setStatusLoading(true);
-    try {
-      const params = new URLSearchParams();
-      params.set("status", mode);
-      const res = await apiFetch<{ data: Employee[] }>(`/workforce/employees-by-status?${params.toString()}`);
-      setStatusEmployees(res.data || []);
-    } catch {
-      setStatusEmployees([]);
-    } finally {
-      setStatusLoading(false);
-    }
-  }, []);
+    // Pull the freshest workforce data as soon as the card is opened.
+    void refresh({ silent: true });
+  }, [refresh]);
+
+  // Derived from the same live dashboard workforce scope that produces the KPI
+  // counts (active = not EXITED, inactive = EXITED). No separate unfiltered query,
+  // so global filters and real-time refreshes keep the KPI and list in lockstep.
+  const statusEmployees = React.useMemo(() => {
+    return model.employees.filter((employee) => {
+      const inactive = String(employee.employmentLifecycle ?? "ACTIVE").toUpperCase() === "EXITED";
+      return statusPanelMode === "inactive" ? inactive : !inactive;
+    });
+  }, [model.employees, statusPanelMode]);
+
+  const statusFilteredEmployees = React.useMemo(() => {
+    const q = statusSearch.trim().toLowerCase();
+    const rows = statusEmployees.filter((e) => {
+      if (statusDesignation !== "all" && (e.designation || "") !== statusDesignation) return false;
+      if (statusEmploymentType !== "all" && (e.employmentType || "") !== statusEmploymentType) return false;
+      if (statusProjectId !== "all" && (e.currentProjectId || "") !== statusProjectId) return false;
+      if (q && !(String(e.name || "").toLowerCase().includes(q) || String(e.email || "").toLowerCase().includes(q) || String(e.id || "").toLowerCase().includes(q) || String(e.officialEmail || "").toLowerCase().includes(q))) return false;
+      return true;
+    });
+    const sorted = [...rows];
+    if (statusSort === "name_desc") sorted.sort((a, b) => String(b.name || "").localeCompare(String(a.name || "")));
+    else if (statusSort === "designation_asc") sorted.sort((a, b) => String(a.designation || "").localeCompare(String(b.designation || "")));
+    else if (statusSort === "designation_desc") sorted.sort((a, b) => String(b.designation || "").localeCompare(String(a.designation || "")));
+    else if (statusSort === "joinedOn_asc") sorted.sort((a, b) => String(a.joinedOn || "").localeCompare(String(b.joinedOn || "")));
+    else if (statusSort === "joinedOn_desc") sorted.sort((a, b) => String(b.joinedOn || "").localeCompare(String(a.joinedOn || "")));
+    else sorted.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+    return sorted;
+  }, [statusEmployees, statusSearch, statusDesignation, statusEmploymentType, statusProjectId, statusSort]);
+
+  const statusPageCount = Math.max(1, Math.ceil(statusFilteredEmployees.length / STATUS_PAGE_SIZE));
+  const statusSafePage = Math.min(statusPage, statusPageCount);
+  const statusPageRows = React.useMemo(
+    () => statusFilteredEmployees.slice((statusSafePage - 1) * STATUS_PAGE_SIZE, statusSafePage * STATUS_PAGE_SIZE),
+    [statusFilteredEmployees, statusSafePage],
+  );
 
   const available = model.employees.filter(
     (employee) => employee.allocationPercent === 0,
@@ -347,7 +573,6 @@ export default function WorkforcePage() {
     (acc, employee) => acc + employee.availableCapacityHours,
     0,
   );
-  const hasAllocationData = model.assignments.length > 0;
 
 
   const exportRows = model.employees.map((employee) => {
@@ -370,6 +595,22 @@ export default function WorkforcePage() {
       skills: employee.skills.join("; "),
     };
   });
+
+  const kpiDisplayValue = (value: number | undefined) => {
+    if (dashboardLoading) return "…";
+    if (dashboardError) return "—";
+    return formatNumber(value ?? 0);
+  };
+  const activeHint = dashboardLoading
+    ? "Loading workforce data…"
+    : dashboardError
+      ? "Unable to load workforce data"
+      : `${formatPercent((summary.activeEmployees ?? 0) / Math.max(1, summary.totalWorkforce), 0)} of workforce`;
+  const inactiveHint = dashboardLoading
+    ? "Loading workforce data…"
+    : dashboardError
+      ? "Unable to load workforce data"
+      : `${formatPercent((summary.inactiveEmployees ?? 0) / Math.max(1, summary.totalWorkforce), 0)} of workforce`;
 
   return (
     <div className="space-y-4">
@@ -418,37 +659,37 @@ export default function WorkforcePage() {
         </div>
       </PageHeader>
 
-      <section aria-label="Workforce indicators" className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-8">
+      <section aria-label="Workforce indicators" className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-7">
         <KpiCard
           label="Total workforce"
-          value={formatNumber(summary.totalWorkforce)}
-          hint={`${model.projects.length} projects in scope`}
+          value={kpiDisplayValue(summary.totalWorkforce)}
+          hint={dashboardLoading ? "Loading workforce data…" : dashboardError ? "Unable to load workforce data" : `${model.projects.length} projects in scope`}
           icon={Users}
           href="/employees"
           tone="primary"
           meta={<span className="text-[9.5px] text-muted-foreground">people</span>}
         />
         <KpiCard
-          label="FTE headcount"
-          value={formatNumber(summary.fteHeadcount)}
-          hint={`${formatPercent(summary.fteHeadcount / Math.max(1, summary.totalWorkforce), 0)} of workforce`}
+          label="Permanent Employees"
+          value={kpiDisplayValue(summary.fteHeadcount)}
+          hint={dashboardLoading ? "Loading workforce data…" : dashboardError ? "Unable to load workforce data" : `${formatPercent(summary.fteHeadcount / Math.max(1, summary.totalWorkforce), 0)} of workforce · click to view list`}
           icon={BadgeCheck}
-          href="/capacity"
+          onClick={() => openEmploymentGroup("FTE")}
           tone="success"
           meta={<span className="text-[9.5px] text-muted-foreground">core</span>}
         />
         <KpiCard
-          label="Contract"
-          value={formatNumber(summary.contractHeadcount)}
-          hint={`${model.assumptions.contractFteFactor} FTE weighting`}
+          label="Freelancers"
+          value={kpiDisplayValue(summary.contractHeadcount)}
+          hint={`${model.assumptions.contractFteFactor} FTE weighting · click to view list`}
           icon={BriefcaseBusiness}
-          href="/capacity"
+          onClick={() => openEmploymentGroup("Contract")}
           tone="warning"
           meta={<span className="text-[9.5px] text-muted-foreground">flex</span>}
         />
         <KpiCard
-          label="Support System"
-          value={formatNumber(summary.otherHeadcount ?? 0)}
+          label="Support Staff"
+          value={kpiDisplayValue(summary.otherHeadcount ?? 0)}
           hint="Ongoing / Internship - not in FTE or Contract totals"
           icon={Users}
           href="/employees"
@@ -456,37 +697,28 @@ export default function WorkforcePage() {
           meta={<span className="text-[9.5px] text-muted-foreground">separate</span>}
         />
         <KpiCard
-          label="On bench"
-          value={hasAllocationData ? formatNumber(summary.availableHeadcount) : "N/A"}
-          hint={hasAllocationData ? `${formatNumber(totalAvailableHours)}h unallocated` : "Allocation data unavailable"}
-          icon={UserRoundCheck}
-          href="/capacity"
-          tone="info"
-          meta={<span className="text-[9.5px] text-muted-foreground">{hasAllocationData ? "redeployable" : "no data"}</span>}
-        />
-        <KpiCard
           label="Active Employees"
-          value={formatNumber(summary.activeEmployees ?? 0)}
-          hint={`${formatPercent((summary.activeEmployees ?? 0) / Math.max(1, summary.totalWorkforce), 0)} of workforce`}
+          value={kpiDisplayValue(summary.activeEmployees)}
+          hint={activeHint}
           icon={UserCheck}
           tone="success"
           meta={<span className="text-[9.5px] font-semibold text-success">Active</span>}
-          onClick={() => void openStatusPanel("active")}
+          onClick={() => openStatusPanel("active")}
           action={<span className="text-[9px] text-muted-foreground">Click to view</span>}
         />
         <KpiCard
           label="Inactive Employees"
-          value={formatNumber(summary.inactiveEmployees ?? 0)}
-          hint={`${formatPercent((summary.inactiveEmployees ?? 0) / Math.max(1, summary.totalWorkforce), 0)} of workforce`}
+          value={kpiDisplayValue(summary.inactiveEmployees)}
+          hint={inactiveHint}
           icon={UserX}
           tone="info"
           meta={<span className="text-[9.5px] font-semibold text-muted-foreground">Inactive</span>}
-          onClick={() => void openStatusPanel("inactive")}
+          onClick={() => openStatusPanel("inactive")}
           action={<span className="text-[9px] text-muted-foreground">Click to view</span>}
         />
         <KpiCard
           label="Languages"
-          value={formatNumber(distinctLanguages)}
+          value={kpiDisplayValue(distinctLanguages)}
           hint="Distinct skills/languages in filtered workforce"
           icon={Languages}
           tone="neutral"
@@ -573,6 +805,9 @@ export default function WorkforcePage() {
                     {phEditing ? "Cancel Edit" : "Edit"}
                   </Button>
                   {phEditing ? <Button size="sm" onClick={() => void saveProjectHeadcountEdits()} disabled={phSaving}>{phSaving ? "Saving…" : "Save"}</Button> : null}
+                  <Button size="sm" variant="outline" onClick={() => void exportProjectEmployeeData()} disabled={phExportingEmployees} title="Export all project-employee assignments as Excel">
+                    <Download className="size-3.5" /> {phExportingEmployees ? "Exporting…" : "Export Employees"}
+                  </Button>
                   <Button size="sm" variant="outline" onClick={() => void exportProjectHeadcount()} disabled={phExporting}>{phExporting ? "Exporting…" : "Export Excel"}</Button>
                 </div>
               }
@@ -623,12 +858,25 @@ export default function WorkforcePage() {
                         <tr key={r.id} className="border-b border-border/40 align-top">
                           <td className="px-3 py-2 text-muted-foreground tabular-nums">{r.sno}</td>
                           <td className="px-3 py-2 font-medium text-foreground min-w-[180px]">
-                            {phEditing ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.projectName ?? ""} onChange={(e) => updatePhDraft(r.id, { projectName: e.target.value })} /> : (
-                              <div className="flex items-center gap-2">
-                                <span>{r.projectName}</span>
-                                {r.duplicateAllocationCount ? <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-medium text-amber-700" title="Employees in this project also appear in other project history slots">dup alloc: {r.duplicateAllocationCount}</span> : null}
-                              </div>
-                            )}
+                            <div className="flex items-center justify-between gap-2">
+                              {phEditing ? <input className="h-8 w-full min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs" value={v.projectName ?? ""} onChange={(e) => updatePhDraft(r.id, { projectName: e.target.value })} /> : (
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <span className="min-w-0 truncate" title={r.projectName}>{r.projectName}</span>
+                                  {r.duplicateAllocationCount ? <span className="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-medium text-amber-700" title="Employees in this project also appear in other project history slots">dup alloc: {r.duplicateAllocationCount}</span> : null}
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); openProjectEmployees(r); }}
+                                className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground/60 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                title={`View employees for ${r.projectName}`}
+                                aria-label={`View employee breakdown for ${r.projectName}`}
+                                aria-haspopup="dialog"
+                                aria-expanded={pbOpen && pbProject?.id === r.id}
+                              >
+                                <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           </td>
                           <td className="px-3 py-2 text-right font-semibold tabular-nums min-w-[100px]" title="Derived from Employee Directory (Current Project). Edit employee assignments to change.">
                             {(r.headCount ?? 0)}
@@ -669,39 +917,80 @@ export default function WorkforcePage() {
       <Dialog open={!!selectedEmploymentGroup} onOpenChange={(o) => { if (!o) setSelectedEmploymentGroup(null); }}>
         <DialogContent className="max-w-[96vw] sm:max-w-[96vw] w-[96vw] h-[90vh] flex flex-col">
           <DialogHeader>
-            <DialogTitle>
-              {selectedEmploymentGroup === "FTE" ? "Permanent Employees (FTE)" : selectedEmploymentGroup === "Contract" ? "Freelancers (Contract)" : selectedEmploymentGroup === "Other" ? "Other Workforce (Ongoing/Internship)" : "Employees"}
+            <DialogTitle className="pr-8">
+              {employmentGroupTitle}
             </DialogTitle>
+            <p className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                Live
+              </span>
+              <span>·</span>
+              <span>{formatNumber(employmentGroupRows.length)} employee(s) · updates automatically</span>
+            </p>
           </DialogHeader>
+          <div className="flex flex-wrap items-center gap-2 pb-2">
+            <SearchInput
+              value={employmentGroupSearch}
+              onChange={(value) => { setEmploymentGroupSearch(value); setEmploymentGroupPage(1); }}
+              placeholder="Search name, EMP ID, email"
+              label="Search employees"
+              className="sm:w-72"
+            />
+            <span className="ml-auto text-[10.5px] text-muted-foreground">
+              {employmentGroupSearch.trim()
+                ? `${formatNumber(employmentGroupEmployees.length)} of ${formatNumber(employmentGroupRows.length)} employee(s)`
+                : `${formatNumber(employmentGroupRows.length)} total`}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={exportEmploymentGroup}
+              disabled={employmentGroupExporting || employmentGroupEmployees.length === 0}
+              title="Export this employee list as Excel"
+            >
+              <Download className="size-3.5" /> {employmentGroupExporting ? "Exporting…" : "Export Excel"}
+            </Button>
+          </div>
           <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
             <table className="w-full min-w-[900px] text-xs">
               <thead>
                 <tr className="bg-muted/20">
                   {["Name","EMP ID","Official ID","Role","Manager","LOB","Location","Status","Notice","Needs review"].map((h) => (
-                    <th key={h} className="px-3 py-2 text-left text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
+                    <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-left text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {model.employees
-                  .filter((e) => e.employmentType === selectedEmploymentGroup)
-                  .map((e) => (
-                    <tr key={e.id} className="cursor-pointer border-t border-border/40 hover:bg-muted/20" onClick={() => { setSelectedEmployee(e.id); setDrawerOpen(true); }}>
-                      <td className="px-3 py-2 font-medium text-foreground">{e.name}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.sourceEmployeeId ?? "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.officialEmail ?? e.email}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.employmentCategory ?? e.employmentType}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.managerName ?? "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.lob ?? "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.location ?? "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.sourceStatus ?? "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.noticeStatus ?? "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.needsReview ? "Yes" : "No"}</td>
-                    </tr>
-                  ))}
+                {employmentGroupPageRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                      {employmentGroupSearch.trim() ? "No employees match your search." : "No employees in this group."}
+                    </td>
+                  </tr>
+                ) : employmentGroupPageRows.map((e) => (
+                  <tr key={e.id} className="cursor-pointer border-t border-border/40 hover:bg-muted/20" onClick={() => { setSelectedEmployee(e.id); setDrawerOpen(true); }}>
+                    <td className="px-3 py-2 font-medium text-foreground">{e.name || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.sourceEmployeeId ?? "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.officialEmail ?? e.email ?? "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.employmentCategory ?? e.employmentType}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.managerName ?? "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.lob ?? "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.location ?? "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.sourceStatus ?? "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.noticeStatus ?? "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.needsReview ? "Yes" : "No"}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
+          <Pagination
+            page={employmentGroupSafePage}
+            pageSize={EMPLOYMENT_GROUP_PAGE_SIZE}
+            total={employmentGroupEmployees.length}
+            onPageChange={setEmploymentGroupPage}
+          />
         </DialogContent>
       </Dialog>
 
@@ -712,8 +1001,8 @@ export default function WorkforcePage() {
             <DialogTitle>{statusPanelMode === "active" ? "Active Employees" : "Inactive Employees"}</DialogTitle>
           </DialogHeader>
           <div className="flex flex-wrap items-center gap-2 pb-3">
-            <SearchInput value={statusSearch} onChange={setStatusSearch} placeholder="Search name, ID, email" label="Search employees" />
-            <Select value={statusDesignation} onValueChange={(v) => setStatusDesignation(v ?? "all")}>
+            <SearchInput value={statusSearch} onChange={(v) => { setStatusSearch(v); setStatusPage(1); }} placeholder="Search name, ID, email" label="Search employees" />
+            <Select value={statusDesignation} onValueChange={(v) => { setStatusDesignation(v ?? "all"); setStatusPage(1); }}>
               <SelectTrigger className="h-8 w-44 text-xs"><SelectValue placeholder="Designation" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All designations</SelectItem>
@@ -722,7 +1011,7 @@ export default function WorkforcePage() {
                 ))}
               </SelectContent>
             </Select>
-            <Select value={statusEmploymentType} onValueChange={(v) => setStatusEmploymentType(v ?? "all")}>
+            <Select value={statusEmploymentType} onValueChange={(v) => { setStatusEmploymentType(v ?? "all"); setStatusPage(1); }}>
               <SelectTrigger className="h-8 w-40 text-xs"><SelectValue placeholder="Employment" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All types</SelectItem>
@@ -731,7 +1020,7 @@ export default function WorkforcePage() {
                 <SelectItem value="Other">Other</SelectItem>
               </SelectContent>
             </Select>
-            <Select value={statusProjectId} onValueChange={(v) => setStatusProjectId(v ?? "all")}>
+            <Select value={statusProjectId} onValueChange={(v) => { setStatusProjectId(v ?? "all"); setStatusPage(1); }}>
               <SelectTrigger className="h-8 w-48 text-xs"><SelectValue placeholder="Project/Client" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All projects</SelectItem>
@@ -740,7 +1029,7 @@ export default function WorkforcePage() {
                 ))}
               </SelectContent>
             </Select>
-            <Select value={statusSort} onValueChange={(v) => setStatusSort(v ?? "name_asc")}>
+            <Select value={statusSort} onValueChange={(v) => { setStatusSort(v ?? "name_asc"); setStatusPage(1); }}>
               <SelectTrigger className="h-8 w-44 text-xs"><SelectValue placeholder="Sort" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="name_asc">Name A–Z</SelectItem>
@@ -751,26 +1040,20 @@ export default function WorkforcePage() {
                 <SelectItem value="joinedOn_desc">Joined newest</SelectItem>
               </SelectContent>
             </Select>
+            <span className="ml-auto text-[10.5px] text-muted-foreground">
+              {statusFilteredEmployees.length === statusEmployees.length
+                ? `${formatNumber(statusEmployees.length)} total`
+                : `${formatNumber(statusFilteredEmployees.length)} of ${formatNumber(statusEmployees.length)}`}
+            </span>
             <button
               type="button"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted"
               onClick={() => {
-                const q = statusSearch.trim().toLowerCase();
-                const rows = statusEmployees.filter((e) => {
-                  if (statusDesignation !== "all" && (e.designation || "") !== statusDesignation) return false;
-                  if (statusEmploymentType !== "all" && (e.employmentType || "") !== statusEmploymentType) return false;
-                  if (statusProjectId !== "all" && (e.currentProjectId || "") !== statusProjectId) return false;
-                  if (q && !(String(e.name||"").toLowerCase().includes(q) || String(e.email||"").toLowerCase().includes(q) || String(e.id||"").toLowerCase().includes(q) || String(e.officialEmail||"").toLowerCase().includes(q))) return false;
-                  return true;
-                });
-                const sorted = [...rows];
-                if (statusSort === "name_desc") sorted.sort((a,b)=>String(b.name||"").localeCompare(String(a.name||"")));
-                else if (statusSort === "designation_asc") sorted.sort((a,b)=>String(a.designation||"").localeCompare(String(b.designation||"")));
-                else if (statusSort === "designation_desc") sorted.sort((a,b)=>String(b.designation||"").localeCompare(String(a.designation||"")));
-                else if (statusSort === "joinedOn_asc") sorted.sort((a,b)=>String(a.joinedOn||"").localeCompare(String(b.joinedOn||"")));
-                else if (statusSort === "joinedOn_desc") sorted.sort((a,b)=>String(b.joinedOn||"").localeCompare(String(a.joinedOn||"")));
-                else sorted.sort((a,b)=>String(a.name||"").localeCompare(String(b.name||"")));
-                const exportRows = sorted.map((e) => ({
+                if (statusFilteredEmployees.length === 0) {
+                  toast.error("Nothing to export", { description: "There are no employees in this list." });
+                  return;
+                }
+                const exportRows = statusFilteredEmployees.map((e) => ({
                   "Employee ID": e.id,
                   "Employee Name": e.name,
                   "Email": e.officialEmail || e.email || "",
@@ -794,7 +1077,7 @@ export default function WorkforcePage() {
             </button>
           </div>
           <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
-            {statusLoading ? (
+            {dashboardLoading ? (
               <div className="p-6 text-center text-[11px] text-muted-foreground">Loading…</div>
             ) : (
               <table className="w-full min-w-[1200px] text-xs">
@@ -806,56 +1089,41 @@ export default function WorkforcePage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(() => {
-                    const q = statusSearch.trim().toLowerCase();
-                    const rows = statusEmployees.filter((e) => {
-                      if (statusDesignation !== "all" && (e.designation || "") !== statusDesignation) return false;
-                      if (statusEmploymentType !== "all" && (e.employmentType || "") !== statusEmploymentType) return false;
-                      if (statusProjectId !== "all" && (e.currentProjectId || "") !== statusProjectId) return false;
-                      if (q && !(String(e.name||"").toLowerCase().includes(q) || String(e.email||"").toLowerCase().includes(q) || String(e.id||"").toLowerCase().includes(q) || String(e.officialEmail||"").toLowerCase().includes(q))) return false;
-                      return true;
-                    });
-                    const sorted = [...rows];
-                    if (statusSort === "name_desc") sorted.sort((a,b)=>String(b.name||"").localeCompare(String(a.name||"")));
-                    else if (statusSort === "designation_asc") sorted.sort((a,b)=>String(a.designation||"").localeCompare(String(b.designation||"")));
-                    else if (statusSort === "designation_desc") sorted.sort((a,b)=>String(b.designation||"").localeCompare(String(a.designation||"")));
-                    else if (statusSort === "joinedOn_asc") sorted.sort((a,b)=>String(a.joinedOn||"").localeCompare(String(b.joinedOn||"")));
-                    else if (statusSort === "joinedOn_desc") sorted.sort((a,b)=>String(b.joinedOn||"").localeCompare(String(a.joinedOn||"")));
-                    else sorted.sort((a,b)=>String(a.name||"").localeCompare(String(b.name||"")));
-                    const pageRows = sorted.slice((statusPage-1)*STATUS_PAGE_SIZE, statusPage*STATUS_PAGE_SIZE);
-                    if (pageRows.length === 0) {
-                      return <tr><td colSpan={12} className="px-3 py-6 text-center text-muted-foreground">No employees found.</td></tr>;
-                    }
-                    return pageRows.map((e) => (
-                      <tr key={e.id} className="cursor-pointer border-t border-border/40 hover:bg-muted/20" onClick={() => { setSelectedEmployee(e.id); setDrawerOpen(true); }}>
-                        <td className="px-3 py-2 text-muted-foreground">{e.sourceEmployeeId ?? e.id ?? "—"}</td>
-                        <td className="px-3 py-2 font-medium text-foreground">{e.name || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{e.officialEmail || e.email || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{e.designation || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{e.employmentType || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{e.currentProjectId ? (projectsById.get(e.currentProjectId)?.name ?? "—") : "Bench"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{e.lob || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{e.joinedOn || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{e.thirdLwd || e.secondLwd || e.firstLwd || "—"}</td>
-                        <td className="px-3 py-2">
-                          <span className={cn("inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold", statusPanelMode === "active" ? "bg-success/15 text-success" : "bg-muted text-muted-foreground")}>
-                            {statusPanelMode === "active" ? "Active" : "Inactive"}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2 text-muted-foreground">{e.managerName || "—"}</td>
-                        <td className="px-3 py-2 text-muted-foreground">{e.location || "—"}</td>
-                      </tr>
-                    ));
-                  })()}
+                  {statusPageRows.length === 0 ? (
+                    <tr><td colSpan={12} className="px-3 py-6 text-center text-muted-foreground">No employees found.</td></tr>
+                  ) : statusPageRows.map((e) => (
+                    <tr key={e.id} className="cursor-pointer border-t border-border/40 hover:bg-muted/20" onClick={() => { setSelectedEmployee(e.id); setDrawerOpen(true); }}>
+                      <td className="px-3 py-2 text-muted-foreground">{e.sourceEmployeeId ?? e.id ?? "—"}</td>
+                      <td className="px-3 py-2 font-medium text-foreground">{e.name || "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.officialEmail || e.email || "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.designation || "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.employmentType || "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.currentProjectId ? (projectsById.get(e.currentProjectId)?.name ?? "—") : "Bench"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.lob || "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.joinedOn || "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.thirdLwd || e.secondLwd || e.firstLwd || "—"}</td>
+                      <td className="px-3 py-2">
+                        <span className={cn("inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold", statusPanelMode === "active" ? "bg-success/15 text-success" : "bg-muted text-muted-foreground")}>
+                          {statusPanelMode === "active" ? "Active" : "Inactive"}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.managerName || "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{e.location || "—"}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             )}
           </div>
           <div className="flex items-center justify-between pt-2 text-[11px] text-muted-foreground">
-            <span>Showing page {statusPage}</span>
-            <div className="flex gap-2">
-              <button type="button" className="rounded border border-border px-2 py-1 disabled:opacity-50" disabled={statusPage<=1} onClick={()=>setStatusPage(p=>Math.max(1,p-1))}>Prev</button>
-              <button type="button" className="rounded border border-border px-2 py-1 disabled:opacity-50" onClick={()=>setStatusPage(p=>p+1)}>Next</button>
+            <span>
+              Showing {statusPageRows.length === 0 ? 0 : (statusSafePage - 1) * STATUS_PAGE_SIZE + 1}–{(statusSafePage - 1) * STATUS_PAGE_SIZE + statusPageRows.length} of {formatNumber(statusFilteredEmployees.length)}
+              {statusFilteredEmployees.length === (summary[statusPanelMode === "active" ? "activeEmployees" : "inactiveEmployees"] ?? 0) ? "" : ` (filtered from ${formatNumber(statusEmployees.length)})`}
+            </span>
+            <div className="flex items-center gap-2">
+              <span>Page {statusSafePage} of {statusPageCount}</span>
+              <button type="button" className="rounded border border-border px-2 py-1 disabled:opacity-50" disabled={statusSafePage<=1} onClick={()=>setStatusPage(p=>Math.max(1,p-1))}>Prev</button>
+              <button type="button" className="rounded border border-border px-2 py-1 disabled:opacity-50" disabled={statusSafePage>=statusPageCount} onClick={()=>setStatusPage(p=>Math.min(statusPageCount,p+1))}>Next</button>
             </div>
           </div>
         </DialogContent>
@@ -950,6 +1218,96 @@ export default function WorkforcePage() {
               <Button size="sm" variant="outline" disabled={desigLoading || desigPage <= 1} onClick={() => { const p = Math.max(1, desigPage - 1); const f = desigFiltersRef.current; setDesigPage(p); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { ...f, page: p }); }}>Previous</Button>
               <Button size="sm" variant="outline" disabled={desigLoading || desigPage * desigPageSize >= desigTotalRows} onClick={() => { const p = desigPage + 1; const f = desigFiltersRef.current; setDesigPage(p); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { ...f, page: p }); }}>Next</Button>
             </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pbOpen} onOpenChange={(o) => { if (o) setPbOpen(true); else closeProjectEmployees(); }}>
+        <DialogContent className="flex max-h-[90vh] w-[min(96vw,780px)] max-w-[96vw] flex-col sm:max-w-[780px]">
+          <DialogHeader>
+            <DialogTitle className="pr-8">{pbProject ? `${pbProject.name} — Employee Breakdown` : "Employee Breakdown"}</DialogTitle>
+          </DialogHeader>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2">
+            <div>
+              <p className="text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">Total employees</p>
+              <p className="metric-numeral mt-1 text-lg font-semibold leading-none text-foreground">{formatNumber(pbEmployees.length)}</p>
+            </div>
+            <span className="rounded bg-background/60 px-2 py-1 text-[9.5px] text-muted-foreground">Current Project assignment</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchInput
+              value={pbSearch}
+              onChange={(value) => { setPbSearch(value); setPbPage(1); }}
+              placeholder="Search employee name…"
+              label="Search project employees by name"
+              className="sm:w-64"
+            />
+            <div className="ml-auto flex items-center gap-2">
+              <span className="text-[10.5px] text-muted-foreground">
+                {pbLoading ? "Loading…" : `${pbFilteredEmployees.length} of ${pbEmployees.length} employee(s)`}
+              </span>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pbExporting || pbLoading || !pbProject}
+                title="Export this project's employees as Excel"
+                onClick={() => { if (pbProject) void exportProjectEmployeeData({ name: pbProject.name }); }}
+              >
+                <Download className="size-3.5" /> {pbExporting ? "Exporting…" : "Export Employees"}
+              </Button>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-auto rounded border border-border/60">
+            <table className="w-full min-w-[520px] text-xs">
+              <thead>
+                <tr className="bg-muted/20 text-left">
+                  {["S.No.", "Employee Name", "Designation", "Work Mode"].map((h) => (
+                    <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {pbLoading ? (
+                  <tr><td colSpan={4} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading employee breakdown…</td></tr>
+                ) : pbError ? (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                      {pbError}
+                      {pbProject ? (
+                        <button type="button" className="ml-2 cursor-pointer font-medium text-primary hover:underline" onClick={() => void loadProjectEmployees(pbProject)}>Retry</button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ) : pbPageRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                      {pbEmployees.length === 0 ? "No employees are currently assigned to this project." : "No employees match your search."}
+                    </td>
+                  </tr>
+                ) : pbPageRows.map((e, idx) => (
+                  <tr key={`${e.id}-${idx}`} className="border-t border-border/40 hover:bg-muted/20">
+                    <td className="px-3 py-2 tabular-nums text-muted-foreground">{(pbSafePage - 1) * PB_PAGE_SIZE + idx + 1}</td>
+                    <td className="px-3 py-2 font-medium text-foreground">{e.employeeName || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.designation || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{e.workMode || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <Pagination
+            page={pbSafePage}
+            pageSize={PB_PAGE_SIZE}
+            total={pbFilteredEmployees.length}
+            onPageChange={setPbPage}
+          />
+
+          <div className="flex items-center justify-end border-t border-border/60 pt-2">
+            <Button variant="outline" size="sm" onClick={closeProjectEmployees}>Close</Button>
           </div>
         </DialogContent>
       </Dialog>
