@@ -81,7 +81,6 @@ const DIRECTORY_COLUMNS = [
   { key: "project4", label: "Project 4" },
   { key: "project5", label: "Project 5" },
   { key: "language", label: "Language" },
-  { key: "techLanguage", label: "Tech Language" },
   { key: "opsComments", label: "Ops Comments" },
 ] as const;
 
@@ -119,7 +118,6 @@ type EmployeeFormState = {
   secondLwd: string;
   thirdLwd: string;
   language: string;
-  techLanguage: string;
   opsComments: string;
   customValues: Record<string, string>;
 };
@@ -144,7 +142,6 @@ const EMPTY_FORM: EmployeeFormState = {
   secondLwd: "",
   thirdLwd: "",
   language: "",
-  techLanguage: "",
   opsComments: "",
   customValues: {},
 };
@@ -172,7 +169,6 @@ function formFromEmployee(employee: Employee, fields: EmployeeCustomFieldDef[]):
     secondLwd: employee.secondLwd ?? employee.secondLwdRaw ?? "",
     thirdLwd: employee.thirdLwd ?? employee.thirdLwdRaw ?? "",
     language: employee.language ?? "",
-    techLanguage: employee.techLanguage ?? "",
     opsComments: employee.opsComments ?? "",
     customValues,
   };
@@ -395,8 +391,6 @@ export default function EmployeeDirectoryPage() {
           return slotOf(employee, 5);
         case "language":
           return employee.language ?? "";
-        case "techLanguage":
-          return employee.techLanguage ?? "";
         case "opsComments":
           return employee.opsComments ?? "";
         default:
@@ -747,8 +741,6 @@ export default function EmployeeDirectoryPage() {
         return valueOrDash(slotOf(employee, 5));
       case "language":
         return valueOrDash(employee.language);
-      case "techLanguage":
-        return valueOrDash(employee.techLanguage);
       case "opsComments":
         return <span className="block max-w-[240px] truncate" title={employee.opsComments ?? ""}>{valueOrDash(employee.opsComments)}</span>;
       default:
@@ -1601,7 +1593,6 @@ export default function EmployeeDirectoryPage() {
               <label className="space-y-1 text-xs"><span className="font-medium">2nd LWD</span><Input value={form.secondLwd} onChange={(e)=>setForm({...form, secondLwd:e.target.value})} placeholder="YYYY-MM-DD or -" /></label>
               <label className="space-y-1 text-xs"><span className="font-medium">3rd LWD</span><Input value={form.thirdLwd} onChange={(e)=>setForm({...form, thirdLwd:e.target.value})} placeholder="YYYY-MM-DD or -" /></label>
               <label className="space-y-1 text-xs"><span className="font-medium">Language</span><Input value={form.language} onChange={(e)=>setForm({...form, language:e.target.value})} /></label>
-              <label className="space-y-1 text-xs"><span className="font-medium">Tech Language</span><Input value={form.techLanguage} onChange={(e)=>setForm({...form, techLanguage:e.target.value})} placeholder="Technical language / classification" /></label>
               <label className="space-y-1 text-xs sm:col-span-2"><span className="font-medium">Ops Comments</span><Input value={form.opsComments} onChange={(e)=>setForm({...form, opsComments:e.target.value})} /></label>
             </div>
             {customFields.length > 0 ? (

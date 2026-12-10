@@ -63,13 +63,17 @@ export default function WorkforcePage() {
   const STATUS_PAGE_SIZE = 25;
 
   // Language breakdown state
-  type LanguageBreakdownRow = { employeeId: string | null; employeeName: string | null; english: string | null; multilingual: string | null; tech: string | null };
+  type LanguageBreakdownRow = { employeeId: string | null; employeeName: string | null; english: string | null; multilingual: string | null; tech: string | null; designation?: string | null; projectName?: string | null; manager?: string | null; workMode?: string | null };
   const [languageOpen, setLanguageOpen] = React.useState(false);
   const [languageRows, setLanguageRows] = React.useState<LanguageBreakdownRow[]>([]);
   const [languageLoading, setLanguageLoading] = React.useState(false);
   const [languageError, setLanguageError] = React.useState<string | null>(null);
   const [languageSearch, setLanguageSearch] = React.useState("");
   const [languageCategory, setLanguageCategory] = React.useState<"all" | "english" | "multilingual" | "tech">("all");
+  const [languageProject, setLanguageProject] = React.useState<string>("all");
+  const [languageDesignation, setLanguageDesignation] = React.useState<string>("all");
+  const [languageManager, setLanguageManager] = React.useState<string>("all");
+  const [languageWorkMode, setLanguageWorkMode] = React.useState<string>("all");
   const [languagePage, setLanguagePage] = React.useState(1);
   const [languageTotalRows, setLanguageTotalRows] = React.useState(0);
   const [languageEmployeesWithInfo, setLanguageEmployeesWithInfo] = React.useState(0);
@@ -77,7 +81,7 @@ export default function WorkforcePage() {
   const LANGUAGE_PAGE_SIZE = 25;
 
   const summary = model.summary;
-  const languageInfoCount = React.useMemo(() => {
+  const languageCounts = React.useMemo(() => {
     const hasValue = (v: unknown) => {
       const t = String(v ?? "").trim().toLowerCase();
       return t !== "" && t !== "-" && t !== "n/a" && t !== "na" && t !== "none" && t !== "null";
@@ -85,18 +89,25 @@ export default function WorkforcePage() {
     const hasEnglish = (v: string) => /\b(english|en)\b/i.test(v);
     const hasMultiMarker = (v: string) => /[,/;|+]|\band\b|&|\b(multi\s*-?\s*lingual|bilingual|trilingual|polyglot)\b/i.test(v);
     const seen = new Set<string>();
-    let count = 0;
+    let total = 0;
+    let english = 0;
+    let multilingual = 0;
+    let tech = 0;
     for (const e of model.employees) {
       const id = String(e.id || e.sourceEmployeeId || e.email || e.name || "");
       if (seen.has(id)) continue;
       seen.add(id);
       const language = hasValue(e.language) ? String(e.language).trim() : "";
-      const tech = hasValue(e.techLanguage) ? String(e.techLanguage).trim() : "";
-      const english = language && hasEnglish(language) ? language : "";
-      const multilingual = language && (hasMultiMarker(language) || !hasEnglish(language)) ? language : "";
-      if (english || multilingual || tech) count += 1;
+      const techVal = hasValue((e as { techLanguage?: string | null }).techLanguage) ? String((e as { techLanguage?: string | null }).techLanguage).trim() : "";
+      const isEnglish = Boolean(language && hasEnglish(language));
+      const isMultilingual = Boolean(language && (hasMultiMarker(language) || !hasEnglish(language)));
+      const isTech = Boolean(techVal);
+      if (isEnglish) english += 1;
+      if (isMultilingual) multilingual += 1;
+      if (isTech) tech += 1;
+      if (isEnglish || isMultilingual || isTech) total += 1;
     }
-    return count;
+    return { total, english, multilingual, tech };
   }, [model.employees]);
   const designationBreakdown = React.useMemo(() => targetDesignationBreakdown(model.employees), [model.employees]);
 
@@ -613,22 +624,28 @@ export default function WorkforcePage() {
     [model.allEmployees],
   );
 
-  const loadLanguageBreakdown = React.useCallback(async (opts?: { page?: number; search?: string; category?: "all" | "english" | "multilingual" | "tech" }) => {
+  const loadLanguageBreakdown = React.useCallback(async (opts?: { page?: number; search?: string; category?: "all" | "english" | "multilingual" | "tech"; project?: string; designation?: string; manager?: string; workMode?: string }) => {
     setLanguageLoading(true);
     setLanguageError(null);
     try {
       const params = new URLSearchParams();
-      params.set("dateRange", String(model.filters.dateRange || "all"));
-      params.set("projectId", String(model.filters.projectId || "all"));
-      params.set("designation", String(model.filters.designation || "all"));
-      params.set("managerId", String(model.filters.managerId || "all"));
-      params.set("employmentType", String(model.filters.employmentType || "all"));
-      params.set("search", String(model.filters.search || ""));
+      const project = opts?.project ?? languageProject;
+      const designation = opts?.designation ?? languageDesignation;
+      const manager = opts?.manager ?? languageManager;
+      const workMode = opts?.workMode ?? languageWorkMode;
       const q = opts?.search ?? languageSearch;
       const page = opts?.page ?? languagePage;
       const category = opts?.category ?? languageCategory;
+      params.set("dateRange", String(model.filters.dateRange || "all"));
+      // modal filters narrow within (or default to) the current global dashboard scope
+      params.set("projectId", project !== "all" ? project : String(model.filters.projectId || "all"));
+      params.set("designation", designation !== "all" ? designation : String(model.filters.designation || "all"));
+      params.set("managerId", manager !== "all" ? manager : String(model.filters.managerId || "all"));
+      params.set("employmentType", String(model.filters.employmentType || "all"));
+      params.set("search", String(model.filters.search || ""));
       if (q.trim()) params.set("q", q.trim());
       params.set("category", category);
+      if (workMode !== "all") params.set("workMode", workMode);
       params.set("page", String(page));
       params.set("pageSize", String(LANGUAGE_PAGE_SIZE));
       const res = await apiFetch<{ data: { rows: LanguageBreakdownRow[]; totalRows: number; page: number; employeesWithLanguageInfo: number; totalScopedEmployees: number } }>(`/workforce/language-breakdown?${params.toString()}`);
@@ -644,20 +661,21 @@ export default function WorkforcePage() {
     } finally {
       setLanguageLoading(false);
     }
-  }, [LANGUAGE_PAGE_SIZE, languagePage, languageSearch, languageCategory, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
+  }, [LANGUAGE_PAGE_SIZE, languagePage, languageSearch, languageCategory, languageProject, languageDesignation, languageManager, languageWorkMode, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
 
   const exportLanguageBreakdown = React.useCallback(async () => {
     setLanguageExporting(true);
     try {
       const params = new URLSearchParams();
       params.set("dateRange", String(model.filters.dateRange || "all"));
-      params.set("projectId", String(model.filters.projectId || "all"));
-      params.set("designation", String(model.filters.designation || "all"));
-      params.set("managerId", String(model.filters.managerId || "all"));
+      params.set("projectId", languageProject !== "all" ? languageProject : String(model.filters.projectId || "all"));
+      params.set("designation", languageDesignation !== "all" ? languageDesignation : String(model.filters.designation || "all"));
+      params.set("managerId", languageManager !== "all" ? languageManager : String(model.filters.managerId || "all"));
       params.set("employmentType", String(model.filters.employmentType || "all"));
       params.set("search", String(model.filters.search || ""));
       if (languageSearch.trim()) params.set("q", languageSearch.trim());
       params.set("category", languageCategory);
+      if (languageWorkMode !== "all") params.set("workMode", languageWorkMode);
       params.set("pageSize", "200");
 
       const allRows: LanguageBreakdownRow[] = [];
@@ -682,13 +700,16 @@ export default function WorkforcePage() {
         "S.No.": idx + 1,
         "Employee Name": row.employeeName || "",
         "Employee ID": row.employeeId || "",
+        "Designation": row.designation || "",
+        "Project": row.projectName || "",
+        "Manager": row.manager || "",
+        "Work Mode": row.workMode || "",
         "English": row.english || "",
         "Multilingual": row.multilingual || "",
-        "Tech": row.tech || "",
       }));
       const ws = XLSX.utils.json_to_sheet(exportRows);
       ws["!cols"] = [
-        { wch: 7 }, { wch: 32 }, { wch: 16 }, { wch: 24 }, { wch: 24 }, { wch: 24 },
+        { wch: 7 }, { wch: 32 }, { wch: 16 }, { wch: 22 }, { wch: 24 }, { wch: 24 }, { wch: 14 }, { wch: 22 }, { wch: 22 },
       ];
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "Language Breakdown");
@@ -700,12 +721,16 @@ export default function WorkforcePage() {
     } finally {
       setLanguageExporting(false);
     }
-  }, [languageCategory, languageSearch, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
+  }, [languageCategory, languageSearch, languageProject, languageDesignation, languageManager, languageWorkMode, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
 
   const openLanguageBreakdown = React.useCallback(() => {
     setLanguageOpen(true);
     setLanguageSearch("");
     setLanguageCategory("all");
+    setLanguageProject("all");
+    setLanguageDesignation("all");
+    setLanguageManager("all");
+    setLanguageWorkMode("all");
     setLanguagePage(1);
     void refresh({ silent: true });
   }, [refresh]);
@@ -713,11 +738,11 @@ export default function WorkforcePage() {
   React.useEffect(() => {
     if (!languageOpen) return;
     const t = window.setTimeout(() => {
-      void loadLanguageBreakdown({ page: languagePage, search: languageSearch, category: languageCategory });
+      void loadLanguageBreakdown({ page: languagePage, search: languageSearch, category: languageCategory, project: languageProject, designation: languageDesignation, manager: languageManager, workMode: languageWorkMode });
     }, languageSearch ? 250 : 0);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [languageOpen, languagePage, languageSearch, languageCategory, model.asOf, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
+  }, [languageOpen, languagePage, languageSearch, languageCategory, languageProject, languageDesignation, languageManager, languageWorkMode, model.asOf, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
 
   const openStatusPanel = React.useCallback((mode: StatusFilter) => {
     setStatusPanelMode(mode);
@@ -920,11 +945,16 @@ export default function WorkforcePage() {
         />
         <KpiCard
           label="Languages"
-          value={kpiDisplayValue(languageInfoCount)}
+          value={kpiDisplayValue(languageCounts.total)}
           hint={dashboardLoading ? "Loading workforce data…" : dashboardError ? "Unable to load workforce data" : "Employees with language information · click to view breakdown"}
           icon={Languages}
           tone="neutral"
-          meta={<span className="text-[9.5px] text-muted-foreground">registry</span>}
+          meta={(
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9.5px] text-muted-foreground">
+              <span>English <span className="font-semibold text-foreground/80">{formatNumber(languageCounts.english)}</span></span>
+              <span>Multilingual <span className="font-semibold text-foreground/80">{formatNumber(languageCounts.multilingual)}</span></span>
+            </div>
+          )}
           onClick={openLanguageBreakdown}
           action={<span className="text-[9px] text-muted-foreground">Click to view</span>}
         />
@@ -1524,7 +1554,7 @@ export default function WorkforcePage() {
       <Dialog open={languageOpen} onOpenChange={setLanguageOpen}>
         <DialogContent className="max-w-[96vw] sm:max-w-[96vw] w-[min(96vw,1100px)] h-[90vh] flex flex-col">
           <DialogHeader>
-            <DialogTitle className="pr-8">Employee Language Breakdown</DialogTitle>
+            <DialogTitle className="pr-8">Employee Skills Breakdown</DialogTitle>
             <p className="flex items-center gap-2 text-[11px] text-muted-foreground">
               <span className="inline-flex items-center gap-1.5">
                 <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
@@ -1543,21 +1573,56 @@ export default function WorkforcePage() {
               onChange={(value) => { setLanguageSearch(value); setLanguagePage(1); }}
               placeholder="Search employee name or ID"
               label="Search language records"
-              className="sm:w-72"
+              className="sm:w-64"
             />
             <Select value={languageCategory} onValueChange={(v) => { setLanguageCategory((v as "all" | "english" | "multilingual" | "tech") || "all"); setLanguagePage(1); }}>
-              <SelectTrigger className="h-8 w-44 text-xs">
-                <SelectValue placeholder="Language type" />
+              <SelectTrigger className="h-8 w-40 text-xs">
+                <SelectValue placeholder="Category" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All languages</SelectItem>
+                <SelectItem value="all">All categories</SelectItem>
                 <SelectItem value="english">English</SelectItem>
                 <SelectItem value="multilingual">Multilingual</SelectItem>
-                <SelectItem value="tech">Tech</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select value={languageProject} onValueChange={(v) => { setLanguageProject(v || "all"); setLanguagePage(1); }}>
+              <SelectTrigger className="h-8 w-44 text-xs">
+                <SelectValue placeholder="Project" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All projects</SelectItem>
+                {model.projects.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={languageDesignation} onValueChange={(v) => { setLanguageDesignation(v || "all"); setLanguagePage(1); }}>
+              <SelectTrigger className="h-8 w-40 text-xs">
+                <SelectValue placeholder="Designation" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All designations</SelectItem>
+                {Array.from(new Set(model.employees.map((e) => e.designation).filter(Boolean))).sort().map((d) => <SelectItem key={String(d)} value={String(d)}>{String(d)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={languageManager} onValueChange={(v) => { setLanguageManager(v || "all"); setLanguagePage(1); }}>
+              <SelectTrigger className="h-8 w-40 text-xs">
+                <SelectValue placeholder="Manager" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All managers</SelectItem>
+                {Array.from(new Map(model.employees.filter((e) => e.managerId).map((e) => [e.managerId, e.managerName || e.managerId])).entries()).sort((a,b)=>String(a[1]).localeCompare(String(b[1]))).map(([id,name]) => <SelectItem key={String(id)} value={String(id)}>{String(name)}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={languageWorkMode} onValueChange={(v) => { setLanguageWorkMode(v || "all"); setLanguagePage(1); }}>
+              <SelectTrigger className="h-8 w-36 text-xs">
+                <SelectValue placeholder="Work mode" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All work modes</SelectItem>
+                {Array.from(new Set(model.employees.map((e) => e.workMode).filter(Boolean))).sort().map((m) => <SelectItem key={String(m)} value={String(m)}>{String(m)}</SelectItem>)}
               </SelectContent>
             </Select>
             <span className="ml-auto text-[10.5px] text-muted-foreground">
-              {languageSearch.trim() || languageCategory !== "all"
+              {languageSearch.trim() || languageCategory !== "all" || languageProject !== "all" || languageDesignation !== "all" || languageManager !== "all" || languageWorkMode !== "all"
                 ? `${formatNumber(languageTotalRows)} matching record(s)`
                 : `${formatNumber(languageTotalRows)} total record(s)`}
             </span>
@@ -1573,33 +1638,36 @@ export default function WorkforcePage() {
           </div>
 
           <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
-            <table className="w-full min-w-[760px] text-xs">
+            <table className="w-full min-w-[1180px] text-xs">
               <thead>
                 <tr className="bg-muted/20 text-left">
-                  {["Employee Name", "Employee ID", "English", "Multilingual", "Tech"].map((h) => (
+                  {["Employee Name", "Employee ID", "Designation", "Project", "Manager", "Work Mode", "English", "Multilingual"].map((h) => (
                     <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {languageLoading ? (
-                  <tr><td colSpan={5} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading language records…</td></tr>
+                  <tr><td colSpan={8} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading language records…</td></tr>
                 ) : languageError ? (
                   <tr>
-                    <td colSpan={5} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                    <td colSpan={8} className="px-3 py-10 text-center text-sm text-muted-foreground">
                       {languageError}
-                      <button type="button" className="ml-2 cursor-pointer font-medium text-primary hover:underline" onClick={() => void loadLanguageBreakdown({ page: languagePage, search: languageSearch, category: languageCategory })}>Retry</button>
+                      <button type="button" className="ml-2 cursor-pointer font-medium text-primary hover:underline" onClick={() => void loadLanguageBreakdown({ page: languagePage, search: languageSearch, category: languageCategory, project: languageProject, designation: languageDesignation, manager: languageManager, workMode: languageWorkMode })}>Retry</button>
                     </td>
                   </tr>
                 ) : languageRows.length === 0 ? (
-                  <tr><td colSpan={5} className="px-3 py-10 text-center text-sm text-muted-foreground">{languageSearch.trim() || languageCategory !== "all" ? "No employees match the selected filters." : "No language information is available for the current workforce scope."}</td></tr>
+                  <tr><td colSpan={8} className="px-3 py-10 text-center text-sm text-muted-foreground">{languageSearch.trim() || languageCategory !== "all" || languageProject !== "all" || languageDesignation !== "all" || languageManager !== "all" || languageWorkMode !== "all" ? "No employees match the selected filters." : "No language information is available for the current workforce scope."}</td></tr>
                 ) : languageRows.map((row, idx) => (
                   <tr key={`${row.employeeId ?? "emp"}-${idx}`} className="border-t border-border/40 hover:bg-muted/20">
                     <td className="px-3 py-2 font-medium text-foreground">{row.employeeName || "—"}</td>
                     <td className="px-3 py-2 text-muted-foreground">{row.employeeId || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{row.designation || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{row.projectName || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{row.manager || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{row.workMode || "—"}</td>
                     <td className="px-3 py-2 text-muted-foreground">{row.english || "—"}</td>
                     <td className="px-3 py-2 text-muted-foreground">{row.multilingual || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{row.tech || "—"}</td>
                   </tr>
                 ))}
               </tbody>

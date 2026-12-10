@@ -263,6 +263,7 @@ def workforce_language_breakdown(
     search: str = Query(""),
     q: str = Query("", description="Search employee name or ID within language breakdown"),
     category: Literal["all", "english", "multilingual", "tech"] = Query("all"),
+    workMode: str = Query("all"),
     page: int = Query(1, ge=1),
     pageSize: int = Query(25, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -275,6 +276,24 @@ def workforce_language_breakdown(
     """
     from app.services.dashboard_service import build_dashboard_model
 
+    # Normalize FastAPI Query defaults when called directly (tests) or via HTTP.
+    def _q(v: Any, default: str = "") -> str:
+        if hasattr(v, "default"):
+            v = v.default
+        return str(v if v is not None else default)
+
+    dateRange = _q(dateRange, "all")
+    projectId = _q(projectId, "all")
+    designation = _q(designation, "all")
+    managerId = _q(managerId, "all")
+    employmentType = _q(employmentType, "all")
+    search = _q(search, "")
+    q = _q(q, "")
+    category = _q(category, "all")
+    workMode = _q(workMode, "all")
+    page = int(_q(page, "1"))
+    pageSize = int(_q(pageSize, "25"))
+
     model = build_dashboard_model(
         db,
         _dashboard_scope_filters(
@@ -286,12 +305,30 @@ def workforce_language_breakdown(
             search=search,
         ),
     )
+    projects_by_id = {p.get("id"): p for p in (model.get("projects") or []) if p.get("id")}
     scoped = list(model.get("employees") or [])
-    all_rows = [_language_breakdown_row(e) for e in scoped]
+    # Optional work-mode filter (modal filter). Applied within the same scoped dataset.
+    if workMode and workMode != "all":
+        wm = workMode.strip().lower()
+        scoped = [e for e in scoped if str(e.get("workMode") or "").strip().lower() == wm]
+
+    all_rows = []
+    for e in scoped:
+        row = _language_breakdown_row(e)
+        proj = projects_by_id.get(e.get("currentProjectId"))
+        row["designation"] = e.get("designation") or None
+        row["projectName"] = (proj.get("name") if proj else None) or (e.get("lob") or None)
+        row["projectId"] = e.get("currentProjectId") or None
+        row["manager"] = e.get("managerName") or None
+        row["workMode"] = e.get("workMode") or None
+        all_rows.append(row)
 
     # KPI/count basis: unique employees in scope with any language information.
     language_rows = [row for row in all_rows if _has_language_information(row)]
     employees_with_language_info = len(language_rows)
+    english_count = sum(1 for row in language_rows if row.get("english"))
+    multilingual_count = sum(1 for row in language_rows if row.get("multilingual"))
+    tech_count = sum(1 for row in language_rows if row.get("tech"))
 
     rows = language_rows
     if category == "english":
@@ -321,6 +358,9 @@ def workforce_language_breakdown(
             "page": page,
             "pageSize": pageSize,
             "employeesWithLanguageInfo": employees_with_language_info,
+            "englishCount": english_count,
+            "multilingualCount": multilingual_count,
+            "techCount": tech_count,
             "totalScopedEmployees": len(scoped),
         }
     }

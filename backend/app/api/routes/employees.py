@@ -425,7 +425,6 @@ def export_employees(
             "Project 4": slot(e, 4),
             "Project 5": slot(e, 5),
             "Language": e.language or "",
-            "Tech Language": e.tech_language or "",
             "Ops Comments": e.ops_comments or "",
         }
         row = [base.get(h, "") for h in [c["label"] for c in SYSTEM_EMPLOYEE_COLUMNS]]
