@@ -62,8 +62,42 @@ export default function WorkforcePage() {
   const [statusPage, setStatusPage] = React.useState(1);
   const STATUS_PAGE_SIZE = 25;
 
+  // Language breakdown state
+  type LanguageBreakdownRow = { employeeId: string | null; employeeName: string | null; english: string | null; multilingual: string | null; tech: string | null };
+  const [languageOpen, setLanguageOpen] = React.useState(false);
+  const [languageRows, setLanguageRows] = React.useState<LanguageBreakdownRow[]>([]);
+  const [languageLoading, setLanguageLoading] = React.useState(false);
+  const [languageError, setLanguageError] = React.useState<string | null>(null);
+  const [languageSearch, setLanguageSearch] = React.useState("");
+  const [languageCategory, setLanguageCategory] = React.useState<"all" | "english" | "multilingual" | "tech">("all");
+  const [languagePage, setLanguagePage] = React.useState(1);
+  const [languageTotalRows, setLanguageTotalRows] = React.useState(0);
+  const [languageEmployeesWithInfo, setLanguageEmployeesWithInfo] = React.useState(0);
+  const [languageExporting, setLanguageExporting] = React.useState(false);
+  const LANGUAGE_PAGE_SIZE = 25;
+
   const summary = model.summary;
-  const distinctLanguages = React.useMemo(() => new Set(model.employees.flatMap((e) => e.skills || [])).size, [model.employees]);
+  const languageInfoCount = React.useMemo(() => {
+    const hasValue = (v: unknown) => {
+      const t = String(v ?? "").trim().toLowerCase();
+      return t !== "" && t !== "-" && t !== "n/a" && t !== "na" && t !== "none" && t !== "null";
+    };
+    const hasEnglish = (v: string) => /\b(english|en)\b/i.test(v);
+    const hasMultiMarker = (v: string) => /[,/;|+]|\band\b|&|\b(multi\s*-?\s*lingual|bilingual|trilingual|polyglot)\b/i.test(v);
+    const seen = new Set<string>();
+    let count = 0;
+    for (const e of model.employees) {
+      const id = String(e.id || e.sourceEmployeeId || e.email || e.name || "");
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const language = hasValue(e.language) ? String(e.language).trim() : "";
+      const tech = hasValue(e.techLanguage) ? String(e.techLanguage).trim() : "";
+      const english = language && hasEnglish(language) ? language : "";
+      const multilingual = language && (hasMultiMarker(language) || !hasEnglish(language)) ? language : "";
+      if (english || multilingual || tech) count += 1;
+    }
+    return count;
+  }, [model.employees]);
   const designationBreakdown = React.useMemo(() => targetDesignationBreakdown(model.employees), [model.employees]);
 
   // Employment-group employee list (e.g. Permanent Employees / FTE).
@@ -445,6 +479,7 @@ export default function WorkforcePage() {
   const [desigStatus, setDesigStatus] = React.useState<"all"|"active"|"inactive">("all");
   const [desigPage, setDesigPage] = React.useState(1);
   const [desigTotalRows, setDesigTotalRows] = React.useState(0);
+  const [desigExporting, setDesigExporting] = React.useState(false);
   const desigPageSize = 25;
   // Refs keep latest filter values so Apply/Clear work even before React commits state.
   const desigFiltersRef = React.useRef({ search: "", project: "all", manager: "all", workMode: "all", status: "all" as "all"|"active"|"inactive" });
@@ -490,6 +525,67 @@ export default function WorkforcePage() {
     }
   }, [desigManager, desigPage, desigProject, desigSearch, desigStatus, desigWorkMode, model.filters.employmentType, model.filters.managerId, model.filters.projectId]);
 
+  async function exportDesignationAllocation() {
+    if (!desigDesignation) return;
+    setDesigExporting(true);
+    try {
+      const f = desigFiltersRef.current;
+      const allRows: DesignationAllocationRow[] = [];
+      let page = 1;
+      let totalRows = 0;
+      while (true) {
+        const params = new URLSearchParams();
+        params.set("designation", desigDesignation);
+        if (f.search.trim()) params.set("search", f.search.trim());
+        if (f.project !== "all") { params.set("project", f.project); params.set("projectName", f.project); }
+        if (f.manager !== "all") params.set("manager", f.manager);
+        if (f.workMode !== "all") params.set("workMode", f.workMode);
+        if (f.status !== "all") params.set("status", f.status);
+        if (model.filters.employmentType && model.filters.employmentType !== "all") params.set("employmentType", String(model.filters.employmentType));
+        if (model.filters.projectId && model.filters.projectId !== "all") params.set("projectId", String(model.filters.projectId));
+        if (model.filters.managerId && model.filters.managerId !== "all") params.set("managerId", String(model.filters.managerId));
+        params.set("page", String(page));
+        params.set("pageSize", "200");
+        const res = await apiFetch<{ data: { rows: DesignationAllocationRow[]; totalRows?: number } }>(`/workforce/designation-allocations?${params.toString()}`);
+        const rows = res.data.rows || [];
+        totalRows = res.data.totalRows ?? rows.length;
+        allRows.push(...rows);
+        if (allRows.length >= totalRows || rows.length === 0) break;
+        page += 1;
+      }
+
+      if (allRows.length === 0) {
+        toast.error("Nothing to export", { description: "There are no employee records for the current filters." });
+        return;
+      }
+
+      const exportRows = allRows.map((r, idx) => ({
+        "S.No.": idx + 1,
+        "Employee ID": r.employeeId || "",
+        "Employee Name": r.employeeName || "",
+        "Designation": r.designation || "",
+        "Project Name": r.projectName || "",
+        "Project Start Date": r.projectStartDate || "",
+        "Project End Date": r.projectEndDate || "",
+        "Manager": r.manager || "",
+        "Work Mode": r.workMode || "",
+      }));
+      const ws = XLSX.utils.json_to_sheet(exportRows);
+      ws["!cols"] = [
+        { wch: 7 }, { wch: 16 }, { wch: 32 }, { wch: 20 }, { wch: 28 }, { wch: 16 }, { wch: 16 }, { wch: 24 }, { wch: 14 },
+      ];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Designation Breakdown");
+      const safeName = desigDesignation.replace(/[^a-z0-9]+/gi, "-").toLowerCase().replace(/^-|-$/g, "") || "designation";
+      XLSX.writeFile(wb, `fallkm-designation-${safeName}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+      toast.success("Export ready", { description: `${allRows.length} row(s) exported for ${desigDesignation}.` });
+    } catch (err: unknown) {
+      toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setDesigExporting(false);
+    }
+  }
+
   async function openDesignationAllocation(designation: string) {
     const cleared = { search: "", project: "all", manager: "all", workMode: "all", status: "all" as const };
     setDesigDesignation(designation);
@@ -516,6 +612,112 @@ export default function WorkforcePage() {
     () => new Map(model.allEmployees.map((employee) => [employee.id, employee])),
     [model.allEmployees],
   );
+
+  const loadLanguageBreakdown = React.useCallback(async (opts?: { page?: number; search?: string; category?: "all" | "english" | "multilingual" | "tech" }) => {
+    setLanguageLoading(true);
+    setLanguageError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set("dateRange", String(model.filters.dateRange || "all"));
+      params.set("projectId", String(model.filters.projectId || "all"));
+      params.set("designation", String(model.filters.designation || "all"));
+      params.set("managerId", String(model.filters.managerId || "all"));
+      params.set("employmentType", String(model.filters.employmentType || "all"));
+      params.set("search", String(model.filters.search || ""));
+      const q = opts?.search ?? languageSearch;
+      const page = opts?.page ?? languagePage;
+      const category = opts?.category ?? languageCategory;
+      if (q.trim()) params.set("q", q.trim());
+      params.set("category", category);
+      params.set("page", String(page));
+      params.set("pageSize", String(LANGUAGE_PAGE_SIZE));
+      const res = await apiFetch<{ data: { rows: LanguageBreakdownRow[]; totalRows: number; page: number; employeesWithLanguageInfo: number; totalScopedEmployees: number } }>(`/workforce/language-breakdown?${params.toString()}`);
+      setLanguageRows(res.data.rows || []);
+      setLanguageTotalRows(res.data.totalRows || 0);
+      setLanguagePage(res.data.page || page);
+      setLanguageEmployeesWithInfo(res.data.employeesWithLanguageInfo || 0);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      setLanguageError(message);
+      setLanguageRows([]);
+      setLanguageTotalRows(0);
+    } finally {
+      setLanguageLoading(false);
+    }
+  }, [LANGUAGE_PAGE_SIZE, languagePage, languageSearch, languageCategory, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
+
+  const exportLanguageBreakdown = React.useCallback(async () => {
+    setLanguageExporting(true);
+    try {
+      const params = new URLSearchParams();
+      params.set("dateRange", String(model.filters.dateRange || "all"));
+      params.set("projectId", String(model.filters.projectId || "all"));
+      params.set("designation", String(model.filters.designation || "all"));
+      params.set("managerId", String(model.filters.managerId || "all"));
+      params.set("employmentType", String(model.filters.employmentType || "all"));
+      params.set("search", String(model.filters.search || ""));
+      if (languageSearch.trim()) params.set("q", languageSearch.trim());
+      params.set("category", languageCategory);
+      params.set("pageSize", "200");
+
+      const allRows: LanguageBreakdownRow[] = [];
+      let page = 1;
+      let totalRows = 0;
+      while (true) {
+        params.set("page", String(page));
+        const res = await apiFetch<{ data: { rows: LanguageBreakdownRow[]; totalRows: number } }>(`/workforce/language-breakdown?${params.toString()}`);
+        const rows = res.data.rows || [];
+        totalRows = res.data.totalRows || 0;
+        allRows.push(...rows);
+        if (allRows.length >= totalRows || rows.length === 0) break;
+        page += 1;
+      }
+
+      if (allRows.length === 0) {
+        toast.error("Nothing to export", { description: "There are no language records matching the current filters." });
+        return;
+      }
+
+      const exportRows = allRows.map((row, idx) => ({
+        "S.No.": idx + 1,
+        "Employee Name": row.employeeName || "",
+        "Employee ID": row.employeeId || "",
+        "English": row.english || "",
+        "Multilingual": row.multilingual || "",
+        "Tech": row.tech || "",
+      }));
+      const ws = XLSX.utils.json_to_sheet(exportRows);
+      ws["!cols"] = [
+        { wch: 7 }, { wch: 32 }, { wch: 16 }, { wch: 24 }, { wch: 24 }, { wch: 24 },
+      ];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Language Breakdown");
+      const suffix = languageCategory === "all" ? "all" : languageCategory;
+      XLSX.writeFile(wb, `fallkm-language-breakdown-${suffix}-${new Date().toISOString().slice(0, 10)}.xlsx`);
+      toast.success("Export ready", { description: `${allRows.length} language record(s) exported as Excel.` });
+    } catch (err: unknown) {
+      toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setLanguageExporting(false);
+    }
+  }, [languageCategory, languageSearch, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
+
+  const openLanguageBreakdown = React.useCallback(() => {
+    setLanguageOpen(true);
+    setLanguageSearch("");
+    setLanguageCategory("all");
+    setLanguagePage(1);
+    void refresh({ silent: true });
+  }, [refresh]);
+
+  React.useEffect(() => {
+    if (!languageOpen) return;
+    const t = window.setTimeout(() => {
+      void loadLanguageBreakdown({ page: languagePage, search: languageSearch, category: languageCategory });
+    }, languageSearch ? 250 : 0);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [languageOpen, languagePage, languageSearch, languageCategory, model.asOf, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
 
   const openStatusPanel = React.useCallback((mode: StatusFilter) => {
     setStatusPanelMode(mode);
@@ -718,11 +920,13 @@ export default function WorkforcePage() {
         />
         <KpiCard
           label="Languages"
-          value={kpiDisplayValue(distinctLanguages)}
-          hint="Distinct skills/languages in filtered workforce"
+          value={kpiDisplayValue(languageInfoCount)}
+          hint={dashboardLoading ? "Loading workforce data…" : dashboardError ? "Unable to load workforce data" : "Employees with language information · click to view breakdown"}
           icon={Languages}
           tone="neutral"
-          meta={<span className="text-[9.5px] text-muted-foreground">skills</span>}
+          meta={<span className="text-[9.5px] text-muted-foreground">registry</span>}
+          onClick={openLanguageBreakdown}
+          action={<span className="text-[9px] text-muted-foreground">Click to view</span>}
         />
       </section>
 
@@ -1171,7 +1375,12 @@ export default function WorkforcePage() {
             </select>
             <Button size="sm" variant="outline" disabled={!desigDesignation || desigLoading} onClick={() => { const f = { ...desigFiltersRef.current }; setDesigPage(1); if (desigDesignation) void loadDesignationAllocations(desigDesignation, { ...f, page: 1 }); }}>Apply</Button>
             <Button size="sm" variant="ghost" disabled={desigLoading} onClick={() => { const cleared = { search: "", project: "all", manager: "all", workMode: "all", status: "all" as const }; setDesigSearch(""); setDesigProject("all"); setDesigManager("all"); setDesigWorkMode("all"); setDesigStatus("all"); setDesigPage(1); desigFiltersRef.current = cleared; if (desigDesignation) void loadDesignationAllocations(desigDesignation,{...cleared,page:1}); }}>Clear</Button>
-            <div className="ml-auto text-[10.5px] text-muted-foreground">{desigLoading ? "Loading…" : `${desigTotalRows} row(s) · ${desigSummary.totalEmployees} employee(s)`}</div>
+            <div className="ml-auto flex items-center gap-2">
+              <span className="text-[10.5px] text-muted-foreground">{desigLoading ? "Loading…" : `${desigTotalRows} row(s) · ${desigSummary.totalEmployees} employee(s)`}</span>
+              <Button size="sm" variant="outline" onClick={() => void exportDesignationAllocation()} disabled={desigExporting || desigLoading || !desigDesignation} title="Export designation breakdown as Excel">
+                <Download className="size-3.5" /> {desigExporting ? "Exporting…" : "Export Excel"}
+              </Button>
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
@@ -1309,6 +1518,100 @@ export default function WorkforcePage() {
           <div className="flex items-center justify-end border-t border-border/60 pt-2">
             <Button variant="outline" size="sm" onClick={closeProjectEmployees}>Close</Button>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={languageOpen} onOpenChange={setLanguageOpen}>
+        <DialogContent className="max-w-[96vw] sm:max-w-[96vw] w-[min(96vw,1100px)] h-[90vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="pr-8">Employee Language Breakdown</DialogTitle>
+            <p className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+                Live
+              </span>
+              <span>·</span>
+              <span>{formatNumber(languageEmployeesWithInfo)} employee(s) with language information</span>
+              <span>·</span>
+              <span>{formatNumber(languageTotalRows)} matching record(s)</span>
+            </p>
+          </DialogHeader>
+
+          <div className="flex flex-wrap items-center gap-2 pb-2">
+            <SearchInput
+              value={languageSearch}
+              onChange={(value) => { setLanguageSearch(value); setLanguagePage(1); }}
+              placeholder="Search employee name or ID"
+              label="Search language records"
+              className="sm:w-72"
+            />
+            <Select value={languageCategory} onValueChange={(v) => { setLanguageCategory((v as "all" | "english" | "multilingual" | "tech") || "all"); setLanguagePage(1); }}>
+              <SelectTrigger className="h-8 w-44 text-xs">
+                <SelectValue placeholder="Language type" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All languages</SelectItem>
+                <SelectItem value="english">English</SelectItem>
+                <SelectItem value="multilingual">Multilingual</SelectItem>
+                <SelectItem value="tech">Tech</SelectItem>
+              </SelectContent>
+            </Select>
+            <span className="ml-auto text-[10.5px] text-muted-foreground">
+              {languageSearch.trim() || languageCategory !== "all"
+                ? `${formatNumber(languageTotalRows)} matching record(s)`
+                : `${formatNumber(languageTotalRows)} total record(s)`}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void exportLanguageBreakdown()}
+              disabled={languageExporting || languageLoading}
+              title="Export language breakdown as Excel"
+            >
+              <Download className="size-3.5" /> {languageExporting ? "Exporting…" : "Export Excel"}
+            </Button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
+            <table className="w-full min-w-[760px] text-xs">
+              <thead>
+                <tr className="bg-muted/20 text-left">
+                  {["Employee Name", "Employee ID", "English", "Multilingual", "Tech"].map((h) => (
+                    <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {languageLoading ? (
+                  <tr><td colSpan={5} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading language records…</td></tr>
+                ) : languageError ? (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                      {languageError}
+                      <button type="button" className="ml-2 cursor-pointer font-medium text-primary hover:underline" onClick={() => void loadLanguageBreakdown({ page: languagePage, search: languageSearch, category: languageCategory })}>Retry</button>
+                    </td>
+                  </tr>
+                ) : languageRows.length === 0 ? (
+                  <tr><td colSpan={5} className="px-3 py-10 text-center text-sm text-muted-foreground">{languageSearch.trim() || languageCategory !== "all" ? "No employees match the selected filters." : "No language information is available for the current workforce scope."}</td></tr>
+                ) : languageRows.map((row, idx) => (
+                  <tr key={`${row.employeeId ?? "emp"}-${idx}`} className="border-t border-border/40 hover:bg-muted/20">
+                    <td className="px-3 py-2 font-medium text-foreground">{row.employeeName || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{row.employeeId || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{row.english || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{row.multilingual || "—"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{row.tech || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <Pagination
+            page={languagePage}
+            pageSize={LANGUAGE_PAGE_SIZE}
+            total={languageTotalRows}
+            onPageChange={setLanguagePage}
+          />
         </DialogContent>
       </Dialog>
 

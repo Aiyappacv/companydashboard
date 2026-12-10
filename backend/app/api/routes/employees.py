@@ -85,6 +85,7 @@ def _serialize_directory_employee(e: Employee, custom_values: dict[str, str | No
         "secondLwdRaw": e.second_lwd_raw,
         "thirdLwdRaw": e.third_lwd_raw,
         "language": e.language,
+        "techLanguage": e.tech_language,
         "opsComments": e.ops_comments,
         "comments": e.comments,
         "needsReview": bool(e.needs_review),
@@ -129,6 +130,7 @@ class EmployeeIn(BaseModel):
     secondLwd: str | None = None
     thirdLwd: str | None = None
     language: str | None = None
+    techLanguage: str | None = None
     opsComments: str | None = None
     customValues: dict[str, str | None] = Field(default_factory=dict)
 
@@ -353,6 +355,8 @@ def _apply_employee_payload(emp: Employee, payload: EmployeeIn, db: Session) -> 
         emp.third_lwd_raw = payload.thirdLwd.strip() or None
     if payload.language is not None:
         emp.language = payload.language.strip() or None
+    if payload.techLanguage is not None:
+        emp.tech_language = payload.techLanguage.strip() or None
     if payload.opsComments is not None:
         emp.ops_comments = payload.opsComments
 
@@ -421,6 +425,7 @@ def export_employees(
             "Project 4": slot(e, 4),
             "Project 5": slot(e, 5),
             "Language": e.language or "",
+            "Tech Language": e.tech_language or "",
             "Ops Comments": e.ops_comments or "",
         }
         row = [base.get(h, "") for h in [c["label"] for c in SYSTEM_EMPLOYEE_COLUMNS]]

@@ -86,6 +86,10 @@ HEADER_ALIASES = {
     "work location ": "Work Location",
     "start date ": "Start Date",
     "sap status ": "SAP Status",
+    "tech language": "Tech Language",
+    "technical language": "Tech Language",
+    "technical languages": "Tech Language",
+    "tech_language": "Tech Language",
 }
 
 PLACEHOLDER_VALUES = {"-", "na", "n/a", "none", "null", "nan"}
@@ -572,6 +576,7 @@ def _normalized_row(record: dict[str, Any]) -> dict[str, Any]:
         "third_lwd_raw": third_raw,
         "project_slots": slots,
         "language": _clean_text(record.get("Language")),
+        "tech_language": _clean_text(record.get("Tech Language")),
         "ops_comments": _clean_text(record.get("Ops Comments")),
         "source_row_number": record.get("_row"),
     }
@@ -1279,6 +1284,7 @@ def commit_employee_directory(
                 "second_lwd_raw": normalized.get("second_lwd_raw"),
                 "third_lwd_raw": normalized.get("third_lwd_raw"),
                 "language": normalized.get("language"),
+                "tech_language": normalized.get("tech_language"),
                 "ops_comments": normalized.get("ops_comments"),
                 "source_row_number": normalized.get("source_row_number"),
                 "import_batch_id": batch.id,

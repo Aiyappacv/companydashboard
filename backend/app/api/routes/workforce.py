@@ -18,6 +18,7 @@ from app.models import AuditLog, Designation, Employee, EmployeeMovement, Employ
 from sqlalchemy.orm import aliased, joinedload
 from app.models.enums import AuditAction, EmploymentType, MovementType
 from app.services.calculations import employee_status_counts, is_inactive_employee
+import re
 
 router = APIRouter(tags=["workforce-mutations"])
 
@@ -198,6 +199,129 @@ def workforce_employee_status_summary(
             "inactiveEmployees": inactive,
             "activePercent": (active / total) if total else 0,
             "inactivePercent": (inactive / total) if total else 0,
+        }
+    }
+
+
+
+_LANGUAGE_MULTI_SEP = re.compile(r"[,/;|+]|\band\b|\b&\b", re.IGNORECASE)
+_LANGUAGE_MULTI_WORD = re.compile(r"\b(multi\s*-?\s*lingual|bilingual|trilingual|polyglot)\b", re.IGNORECASE)
+_ENGLISH_WORD = re.compile(r"\b(english|en)\b", re.IGNORECASE)
+
+
+def _clean_language_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in {"-", "n/a", "na", "none", "null"}:
+        return None
+    return text
+
+
+def _language_breakdown_row(employee: dict) -> dict:
+    """Map real Employee Registry language fields into the three UI categories.
+
+    Source of truth: employee.language (Excel "Language") and employee.techLanguage
+    (real tech-language field). Values are preserved as stored; no names/counts are fabricated.
+    """
+    language = _clean_language_value(employee.get("language"))
+    tech = _clean_language_value(employee.get("techLanguage"))
+    english = None
+    multilingual = None
+
+    if language:
+        has_english = bool(_ENGLISH_WORD.search(language))
+        has_multi_marker = bool(_LANGUAGE_MULTI_SEP.search(language)) or bool(_LANGUAGE_MULTI_WORD.search(language))
+        if has_english:
+            english = language
+        # Non-English language values (e.g. Japanese/Arabic) are real language proficiencies.
+        # Show them in Multilingual so the registry value remains visible without fabrication.
+        if has_multi_marker or not has_english:
+            multilingual = language
+
+    return {
+        "employeeId": employee.get("sourceEmployeeId") or employee.get("id") or None,
+        "employeeName": employee.get("name") or None,
+        "english": english,
+        "multilingual": multilingual,
+        "tech": tech,
+    }
+
+
+def _has_language_information(row: dict) -> bool:
+    return any(row.get(k) for k in ("english", "multilingual", "tech"))
+
+
+
+@router.get("/workforce/language-breakdown")
+def workforce_language_breakdown(
+    dateRange: str = Query("all"),
+    projectId: str = Query("all"),
+    designation: str = Query("all"),
+    managerId: str = Query("all"),
+    employmentType: str = Query("all"),
+    search: str = Query(""),
+    q: str = Query("", description="Search employee name or ID within language breakdown"),
+    category: Literal["all", "english", "multilingual", "tech"] = Query("all"),
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(25, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("projects.read")),
+):
+    """Employee language breakdown from the Employee Registry (single source of truth).
+
+    Uses the same filtered workforce scope as the dashboard/KPIs. Counts unique employees
+    with language information (no duplicate employee counting).
+    """
+    from app.services.dashboard_service import build_dashboard_model
+
+    model = build_dashboard_model(
+        db,
+        _dashboard_scope_filters(
+            dateRange=dateRange,
+            projectId=projectId,
+            designation=designation,
+            managerId=managerId,
+            employmentType=employmentType,
+            search=search,
+        ),
+    )
+    scoped = list(model.get("employees") or [])
+    all_rows = [_language_breakdown_row(e) for e in scoped]
+
+    # KPI/count basis: unique employees in scope with any language information.
+    language_rows = [row for row in all_rows if _has_language_information(row)]
+    employees_with_language_info = len(language_rows)
+
+    rows = language_rows
+    if category == "english":
+        rows = [row for row in rows if row.get("english")]
+    elif category == "multilingual":
+        rows = [row for row in rows if row.get("multilingual")]
+    elif category == "tech":
+        rows = [row for row in rows if row.get("tech")]
+
+    needle = (q or "").strip().lower()
+    if needle:
+        rows = [
+            row for row in rows
+            if needle in str(row.get("employeeName") or "").lower()
+            or needle in str(row.get("employeeId") or "").lower()
+        ]
+
+    rows.sort(key=lambda row: (str(row.get("employeeName") or "").lower(), str(row.get("employeeId") or "").lower()))
+    total_rows = len(rows)
+    start = (page - 1) * pageSize
+    paged = rows[start : start + pageSize]
+
+    return {
+        "data": {
+            "rows": paged,
+            "totalRows": total_rows,
+            "page": page,
+            "pageSize": pageSize,
+            "employeesWithLanguageInfo": employees_with_language_info,
+            "totalScopedEmployees": len(scoped),
         }
     }
 

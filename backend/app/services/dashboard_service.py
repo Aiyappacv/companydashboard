@@ -265,6 +265,7 @@ def serialize_employee(
         "workMode": e.work_mode,
         "sapStatus": e.sap_status,
         "language": e.language,
+        "techLanguage": e.tech_language,
         "projectHistory": [
             {
                 "slot": history.slot,

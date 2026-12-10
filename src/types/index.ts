@@ -108,6 +108,7 @@ export interface Employee {
   workMode?: string | null;
   sapStatus?: string | null;
   language?: string | null;
+  techLanguage?: string | null;
   projectHistory?: EmployeeProjectHistorySlot[];
   lastMovementOn: string | null;
   location: string;

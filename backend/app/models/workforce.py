@@ -122,6 +122,7 @@ class Employee(Base, TimestampMixin):
     employment_end_date: Mapped[date | None] = mapped_column()
     sap_status: Mapped[str | None] = mapped_column(String(120))
     language: Mapped[str | None] = mapped_column(String(120))
+    tech_language: Mapped[str | None] = mapped_column(String(120))
     source_row_number: Mapped[int | None] = mapped_column()
     import_batch_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))

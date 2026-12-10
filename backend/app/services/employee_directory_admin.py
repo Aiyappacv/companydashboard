@@ -63,6 +63,7 @@ SYSTEM_EMPLOYEE_COLUMNS: list[dict[str, str]] = [
     {"key": "project_4", "label": "Project 4", "type": "text"},
     {"key": "project_5", "label": "Project 5", "type": "text"},
     {"key": "language", "label": "Language", "type": "text"},
+    {"key": "tech_language", "label": "Tech Language", "type": "text"},
     {"key": "ops_comments", "label": "Ops Comments", "type": "text"},
 ]
 SYSTEM_COLUMN_KEYS = {c["key"] for c in SYSTEM_EMPLOYEE_COLUMNS}
