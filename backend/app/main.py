@@ -29,8 +29,11 @@ from app.services.seed_service import seed_if_empty
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Create tables for local/dev convenience; production should use Alembic.
-    Base.metadata.create_all(bind=engine)
+    # Create tables for local/dev convenience only. On Vercel every cold start
+    # would otherwise issue DDL against the production database; schema changes
+    # there are applied with Alembic during release instead.
+    if not settings.is_serverless:
+        Base.metadata.create_all(bind=engine)
     if settings.seed_demo_data:
         db = SessionLocal()
         try:
@@ -53,9 +56,10 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
+    allow_origin_regex=settings.cors_origin_regex,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
     expose_headers=["Content-Disposition"],
 )
 

@@ -1,10 +1,39 @@
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from typing import Annotated
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+_TRUE_VALUES = {"1", "true", "t", "yes", "y", "on"}
+_FALSE_VALUES = {"0", "false", "f", "no", "n", "off"}
+
+# Local development plus the stable deployed frontend origin. Preview
+# deployments get generated hostnames, so they are matched by regex below.
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "https://companydashboard-m57g.vercel.app",
+]
+
+_DEFAULT_CORS_ORIGIN_REGEX = r"https://companydashboard(?:-[a-z0-9-]+)*\.vercel\.app"
+
+
+def normalize_database_url(url: str) -> str:
+    """Force the psycopg 3 driver for plain PostgreSQL URLs.
+
+    Neon (and the Vercel dashboard) hand out ``postgres://`` or
+    ``postgresql://`` URLs, which SQLAlchemy otherwise maps to psycopg2. This
+    project installs ``psycopg[binary]`` v3, so make the driver explicit while
+    leaving URLs that already name a driver untouched.
+    """
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
 
 
 class Settings(BaseSettings):
@@ -18,8 +47,11 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 30
     refresh_token_days: int = 14
-    cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
-    seed_demo_data: bool = True
+    cors_origins: Annotated[list[str], NoDecode] = _DEFAULT_CORS_ORIGINS
+    # Credentialed CORS cannot use "*", so allow the stable production origin
+    # and the predictable companydashboard-* Vercel hostnames explicitly.
+    cors_origin_regex: str | None = _DEFAULT_CORS_ORIGIN_REGEX
+    seed_demo_data: bool = False
     seed_superuser_email: str = "ananya.rao@fallkm.tech"
     seed_superuser_password: str = "ChangeMe!2026"
 
@@ -27,12 +59,53 @@ class Settings(BaseSettings):
     @classmethod
     def split_origins(cls, value):  # noqa: ANN001
         if isinstance(value, str):
-            return [item.strip() for item in value.split(",") if item.strip()]
-        return value
+            origins = [item.strip() for item in value.split(",") if item.strip()]
+        elif isinstance(value, (list, tuple)):
+            origins = [str(item).strip() for item in value if str(item).strip()]
+        else:
+            return value
+        # Starlette compares origins byte-for-byte, so drop accidental trailing
+        # slashes copied from deployment dashboards.
+        return [origin.rstrip("/") for origin in origins]
+
+    @field_validator("seed_demo_data", mode="before")
+    @classmethod
+    def parse_seed_demo_data(cls, value):  # noqa: ANN001
+        """Parse the seed flag defensively.
+
+        A malformed deploy secret must not prevent the API from importing. The
+        common accident is pasting the whole ``SEED_DEMO_DATA=false`` line (or a
+        tab-separated spreadsheet cell) into the value field.
+        """
+        if isinstance(value, bool) or value is None:
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        if not isinstance(value, str):
+            return value
+
+        raw = value.strip().strip('"').strip("'").strip()
+        prefix = "seed_demo_data"
+        if raw.lower().startswith(prefix):
+            raw = raw[len(prefix) :].lstrip(" \t=:").strip()
+
+        lowered = raw.lower()
+        if lowered in _TRUE_VALUES:
+            return True
+        if lowered in _FALSE_VALUES:
+            return False
+        raise ValueError("must be a boolean value such as true or false")
 
     @property
     def is_production(self) -> bool:
-        return self.environment.lower() == "production"
+        if self.environment.strip().lower() in {"prod", "production"}:
+            return True
+        return os.environ.get("VERCEL_ENV", "").strip().lower() == "production"
+
+    @property
+    def is_serverless(self) -> bool:
+        """True inside the Vercel Python runtime, including preview deployments."""
+        return os.environ.get("VERCEL") == "1"
 
 
 @lru_cache

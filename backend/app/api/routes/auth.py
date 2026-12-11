@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
@@ -24,6 +25,47 @@ from app.models.enums import AuditAction
 from app.schemas.auth import LoginRequest
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+REFRESH_COOKIE_PATH = "/api/v1/auth"
+
+
+def _request_is_https(request: Request) -> bool:
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    first_forwarded = forwarded.split(",")[0].strip().lower()
+    return (
+        request.url.scheme == "https"
+        or first_forwarded == "https"
+        or settings.is_production
+    )
+
+
+def _request_is_cross_site(request: Request) -> bool:
+    """True when the browser origin differs from the API host.
+
+    Kept so the same auth code works whether the frontend and backend share an
+    origin (Vercel Services rewrites) or are deployed as two separate domains.
+    """
+    origin = request.headers.get("origin")
+    if not origin:
+        return False
+    origin_host = urlparse(origin).hostname
+    request_host = (request.headers.get("host") or "").split(":")[0].strip()
+    if not request_host:
+        request_host = request.url.hostname or ""
+    return bool(origin_host and request_host and origin_host.lower() != request_host.lower())
+
+
+def _refresh_cookie_settings(request: Request) -> dict[str, Any]:
+    secure = _request_is_https(request)
+    return {
+        "httponly": True,
+        "secure": secure,
+        # Cross-site cookies must be `SameSite=None; Secure`. Same-origin
+        # deployments keep the stricter Lax default.
+        "samesite": "none" if secure and _request_is_cross_site(request) else "lax",
+        "max_age": settings.refresh_token_days * 24 * 3600,
+        "path": REFRESH_COOKIE_PATH,
+    }
 
 
 def _audit(db: Session, *, actor: AppUser | None, action: AuditAction, entity_type: str, entity_id: str | None, prev=None, new=None, request: Request | None = None):
@@ -68,15 +110,10 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
     _audit(db, actor=user, action=AuditAction.LOGIN, entity_type="auth", entity_id=str(user.id), request=request)
     db.commit()
 
-    secure = settings.is_production
     response.set_cookie(
         "refresh_token",
         refresh,
-        httponly=True,
-        secure=secure,
-        samesite="lax",
-        max_age=settings.refresh_token_days * 24 * 3600,
-        path="/api/v1/auth",
+        **_refresh_cookie_settings(request),
     )
     perms = list(get_current_user.__wrapped__(request, f"Bearer {access}", db).permissions) if False else []
     # compute perms directly
@@ -135,8 +172,7 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
         created_at=utcnow(),
     ))
     db.commit()
-    secure = settings.is_production
-    response.set_cookie("refresh_token", new_refresh, httponly=True, secure=secure, samesite="lax", max_age=settings.refresh_token_days*24*3600, path="/api/v1/auth")
+    response.set_cookie("refresh_token", new_refresh, **_refresh_cookie_settings(request))
     from app.api.deps import effective_permissions
     emp_code = None
     if user.employee_id:
@@ -156,7 +192,7 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db), 
     user = db.get(AppUser, current.id)
     _audit(db, actor=user, action=AuditAction.LOGOUT, entity_type="auth", entity_id=str(current.id), request=request)
     db.commit()
-    response.delete_cookie("refresh_token", path="/api/v1/auth")
+    response.delete_cookie("refresh_token", path=REFRESH_COOKIE_PATH)
     return {"ok": True}
 
 

@@ -1,31 +1,36 @@
 const LOCAL_API_BASE = "http://localhost:8000/api/v1";
+const SAME_ORIGIN_API_BASE = "/api/v1";
 
 function resolveApiBase(): string {
-  const configured = process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/$/, "");
+  const configured = process.env.NEXT_PUBLIC_API_URL?.trim().replace(/\/+$/, "");
+  const isProductionBuild = process.env.NODE_ENV === "production";
+
   if (configured) {
-    // Guard against accidentally shipping a localhost API URL in a production build.
-    if (
-      process.env.NODE_ENV === "production" &&
-      /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?($|\/)/i.test(configured)
-    ) {
-      throw new Error(
-        "NEXT_PUBLIC_API_URL points to localhost in a production build. Set it to the deployed /api/v1 URL.",
+    const isRelativePath = configured.startsWith("/");
+    const isHttpUrl = /^https?:\/\/[^\s/]+/i.test(configured);
+    const isLocalhost = /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/|$)/i.test(
+      configured,
+    );
+
+    if (!isRelativePath && !isHttpUrl) {
+      console.error(
+        "NEXT_PUBLIC_API_URL is not a valid URL or path. Expected something like https://api.example.com/api/v1 or /api/v1. Falling back to same-origin /api/v1.",
       );
+    } else if (isProductionBuild && isLocalhost) {
+      console.error(
+        "NEXT_PUBLIC_API_URL points to localhost in a production build. Falling back to same-origin /api/v1.",
+      );
+    } else {
+      return configured;
     }
-    return configured;
   }
 
   // Local development fallback only.
-  if (process.env.NODE_ENV !== "production") return LOCAL_API_BASE;
+  if (!isProductionBuild) return LOCAL_API_BASE;
 
-  // Production must never fall back to localhost. Default to same-origin /api/v1 so
-  // Vercel rewrites keep working, but surface the misconfiguration loudly.
-  if (typeof window !== "undefined") {
-    console.error(
-      "NEXT_PUBLIC_API_URL is missing in production; using same-origin /api/v1. Configure NEXT_PUBLIC_API_URL in Vercel.",
-    );
-  }
-  return "/api/v1";
+  // Production must never fall back to a dead host. Same-origin /api/v1 keeps
+  // working with the Vercel Services rewrite to the FastAPI backend.
+  return SAME_ORIGIN_API_BASE;
 }
 
 export const API_BASE = resolveApiBase();

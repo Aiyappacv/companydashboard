@@ -94,13 +94,16 @@ NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
 
 Notes:
 - In local development, the app falls back to `http://localhost:8000/api/v1` if not set.
-- In production, `NEXT_PUBLIC_API_URL` must point to your deployed `/api/v1` endpoint (do not use localhost).
+- When deployed as the Vercel Services project in this repository, set `NEXT_PUBLIC_API_URL=/api/v1`. The `vercel.json` rewrite sends `/api/*` to the FastAPI service, so the browser stays same-origin.
+- If the backend is deployed as a separate Vercel project/domain, set the full `https://<backend-domain>/api/v1` URL and add the frontend origin to `CORS_ORIGINS`.
+- Never point `NEXT_PUBLIC_API_URL` at localhost in a production build; the client now falls back to same-origin `/api/v1` instead of breaking the login page.
 
 ### Backend (`backend/.env`)
 
 Example:
 
 ```env
+ENVIRONMENT=local
 DATABASE_URL=postgresql+psycopg://<user>:<password>@localhost:5432/<db_name>
 JWT_SECRET=<long-random-secret>
 CORS_ORIGINS=http://localhost:3000
@@ -112,9 +115,19 @@ SEED_SUPERUSER_PASSWORD=ChangeMe!2026
 Production notes:
 - Set `ENVIRONMENT=production`
 - Use a strong `JWT_SECRET`
-- Use a hosted PostgreSQL `DATABASE_URL` (SSL as required)
-- Set `CORS_ORIGINS` to your deployed frontend URL
-- Run Alembic migrations before deploy
+- Use a hosted PostgreSQL `DATABASE_URL` (SSL as required); plain `postgresql://` URLs are normalized to the installed `psycopg` v3 driver
+- Set `CORS_ORIGINS` to the deployed frontend URL (comma-separated). The defaults also allow `https://companydashboard-m57g.vercel.app` and `https://companydashboard-*.vercel.app` previews via `CORS_ORIGIN_REGEX`
+- Set `SEED_DEMO_DATA=false` so production never seeds demo users
+- Run `alembic upgrade head` against the production database before deploying
+
+### Deployed architecture (Vercel Services)
+
+This repository deploys as one Vercel Services project with two services:
+
+- `app`: Next.js frontend
+- `backend`: FastAPI (`app.main:app`)
+
+`vercel.json` rewrites `/api` and `/api/*` to the `backend` service and everything else to `app`. The frontend therefore uses the same-origin `/api/v1` base in production.
 
 ## Common Commands
 

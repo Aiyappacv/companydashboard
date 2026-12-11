@@ -584,8 +584,8 @@ Production uses the deployed backend URL. No database URL, JWT secret, or servic
 
 ### 8.2 CORS and cookies
 
-- Backend allows only the configured frontend origin(s).
-- Refresh token is `HttpOnly`, `Secure` in production, `SameSite=Lax` (or `Strict` if the flow allows).
+- Backend allows only the configured frontend origin(s) plus optional `CORS_ORIGIN_REGEX` matches.
+- Refresh token is `HttpOnly`, `Secure` in production, `SameSite=Lax` for a same-origin frontend/backend (or `SameSite=None; Secure` when the API is on a separate site).
 - Access token is short-lived and sent in the `Authorization` header.
 
 ---
