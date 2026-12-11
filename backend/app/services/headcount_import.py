@@ -7,12 +7,29 @@ from datetime import date, datetime
 from typing import Any
 
 from openpyxl import load_workbook
+
+
+def _safe_load_workbook(content: bytes):
+    try:
+        return load_workbook(io.BytesIO(content), data_only=True)
+    except TypeError as e:
+        if "Extension" in str(e) and "uri" in str(e):
+            try:
+                from openpyxl.descriptors.excel import Extension
+                from openpyxl.descriptors.base import String
+                if hasattr(Extension, "uri"):
+                    Extension.uri = String(allow_none=True)
+                return load_workbook(io.BytesIO(content), data_only=True)
+            except Exception:
+                pass
+        raise
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.time import utcnow
 from app.models import AuditLog, Employee, ImportBatch, ImportRow, ImportRowError
 from app.models.enums import AuditAction, EmployeeLifecycle, EmploymentType, ImportEntityType, ImportRowStatus, ImportStatus
+from app.services.employment import effective_last_working_date, employment_ended
 
 EXPECTED_HEADERS = [
     "S.No", "EMP ID", "Name", "Manager", "LOB", "Role", "Official ID", "Location", "DOJ",
@@ -116,17 +133,33 @@ def _normalize_notice_status(notice_status: str | None) -> str | None:
     return s
 
 
-def _normalize_status(source_status: str | None, notice_status: str | None, ops_sheet_status: str | None) -> EmployeeLifecycle:
-    # Preserve original values in source fields; normalized lifecycle is conservative.
-    # Do not auto classify as exited based on date values in Status.
-    _ = source_status, notice_status
-    if (ops_sheet_status or "").strip().lower() == "active":
-        return EmployeeLifecycle.ACTIVE
+def _normalize_status(
+    source_status: str | None,
+    notice_status: str | None,
+    ops_sheet_status: str | None,
+    *,
+    first_lwd: str | None = None,
+    second_lwd: str | None = None,
+    third_lwd: str | None = None,
+    employment_end_date: date | None = None,
+) -> EmployeeLifecycle:
+    # Preserve the source classification in its own columns. Lifecycle is
+    # derived from the latest known exit date (LWD stages plus the directory
+    # End date, which may carry a later extension). ``source_status`` itself is
+    # usually the original notice date, not the current exit date.
+    _ = source_status, notice_status, ops_sheet_status
+    if employment_ended(
+        first_lwd=first_lwd,
+        second_lwd=second_lwd,
+        third_lwd=third_lwd,
+        employment_end_date=employment_end_date,
+    ):
+        return EmployeeLifecycle.EXITED
     return EmployeeLifecycle.ACTIVE
 
 
 def read_headcount_workbook(content: bytes) -> dict:
-    wb = load_workbook(io.BytesIO(content), data_only=True)
+    wb = _safe_load_workbook(content)
     sheet_name = "Raw_data_HC" if "Raw_data_HC" in wb.sheetnames else wb.sheetnames[0]
     ws = wb[sheet_name]
     headers = [str(c.value).strip() if c.value is not None else "" for c in ws[1]]
@@ -322,6 +355,30 @@ def commit_headcount_import(db: Session, rows: list[dict], batch: ImportBatch, a
         emp_type, _ = CATEGORY_MAP.get(role, (None, n.get("employment_category")))
         employment_type = EmploymentType(emp_type) if emp_type else None
 
+        derived_status = _normalize_status(
+            n.get("source_status"),
+            n.get("notice_status"),
+            n.get("ops_sheet_status"),
+            first_lwd=n.get("first_lwd"),
+            second_lwd=n.get("second_lwd"),
+            third_lwd=n.get("third_lwd"),
+            employment_end_date=existing.employment_end_date if existing else None,
+        )
+        if (
+            existing is not None
+            and existing.employment_status == EmployeeLifecycle.EXITED
+            and derived_status == EmployeeLifecycle.ACTIVE
+            and effective_last_working_date(
+                first_lwd=n.get("first_lwd"),
+                second_lwd=n.get("second_lwd"),
+                third_lwd=n.get("third_lwd"),
+                employment_end_date=existing.employment_end_date,
+            )
+            is None
+        ):
+            # No exit-date signal in the row: keep a manually recorded closure.
+            derived_status = EmployeeLifecycle.EXITED
+
         payload = dict(
             source_sno=int(n["source_sno"]) if n.get("source_sno") is not None else None,
             source_employee_id=n.get("source_employee_id"),
@@ -350,7 +407,7 @@ def commit_headcount_import(db: Session, rows: list[dict], batch: ImportBatch, a
             needs_review=bool(n.get("needs_review")),
             review_reason=n.get("review_reason"),
             employment_type=employment_type,
-            employment_status=_normalize_status(n.get("source_status"), n.get("notice_status"), n.get("ops_sheet_status")),
+            employment_status=derived_status,
         )
 
         if existing:

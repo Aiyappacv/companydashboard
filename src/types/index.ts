@@ -416,6 +416,8 @@ export interface DashboardSummary {
   fteHeadcount: number;
   contractHeadcount: number;
   otherHeadcount?: number;
+  supportStaffHeadcount?: number;
+  deliveryStaffHeadcount?: number;
   activeEmployees?: number;
   inactiveEmployees?: number;
   overallUtilization: number; // 0..1
@@ -483,7 +485,7 @@ export interface DashboardFilters {
   projectId: string | "all";
   designation: Designation | "all";
   managerId: string | "all";
-  employmentType: EmploymentType | "all";
+  employmentType: EmploymentType | "SupportStaff" | "all";
   search: string;
 }
 

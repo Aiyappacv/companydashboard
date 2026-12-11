@@ -18,6 +18,7 @@ from app.models import AuditLog, Designation, Employee, EmployeeMovement, Employ
 from sqlalchemy.orm import aliased, joinedload
 from app.models.enums import AuditAction, EmploymentType, MovementType
 from app.services.calculations import employee_status_counts, is_inactive_employee
+from app.services.employment import lifecycle_for_dates, lifecycle_for_orm_employee
 import re
 
 router = APIRouter(tags=["workforce-mutations"])
@@ -91,6 +92,8 @@ def workforce_overview(db: Session = Depends(get_db), _user=Depends(require_perm
         "fteHeadcount": s["fteHeadcount"],
         "contractHeadcount": s["contractHeadcount"],
         "otherHeadcount": s.get("otherHeadcount", 0),
+        "supportStaffHeadcount": s.get("supportStaffHeadcount", 0),
+        "deliveryStaffHeadcount": s.get("deliveryStaffHeadcount", 0),
         "onBench": s["availableHeadcount"] if has_allocation else None,
         "onBenchAvailable": has_allocation,
         "averageAllocation": (s["allocatedHeadcount"] / s["totalWorkforce"]) if has_allocation and s["totalWorkforce"] else None,
@@ -109,6 +112,7 @@ def workforce_employment_mix(db: Session = Depends(get_db), _user=Depends(requir
     return {"data": [
         {"name": "FTE", "value": s["fteHeadcount"]},
         {"name": "Contract", "value": s["contractHeadcount"]},
+        {"name": "Support Staff", "value": s.get("supportStaffHeadcount", 0)},
         {"name": "Other", "value": s.get("otherHeadcount", 0)},
     ]}
 
@@ -218,18 +222,28 @@ def _clean_language_value(value: Any) -> str | None:
     return text
 
 
-def _language_breakdown_row(employee: dict) -> dict:
-    """Map real Employee Registry language fields into the three UI categories.
+def _is_tech_language_value(value: str | None) -> bool:
+    if not value:
+        return False
+    return value.strip().casefold() == "tech"
 
-    Source of truth: employee.language (Excel "Language") and employee.techLanguage
-    (real tech-language field). Values are preserved as stored; no names/counts are fabricated.
+
+def _language_breakdown_row(employee: dict) -> dict:
+    """Map real Employee Registry language fields into UI categories.
+
+    Source of truth: employee.language (Excel "Language") and employee.techLanguage.
+    "Tech" is classified from real stored values (case-insensitive) without fabrication.
     """
     language = _clean_language_value(employee.get("language"))
     tech = _clean_language_value(employee.get("techLanguage"))
+    # Real data uses Language="Tech" for some employees; also support dedicated techLanguage field.
+    if not tech and _is_tech_language_value(language):
+        tech = language
+
     english = None
     multilingual = None
 
-    if language:
+    if language and not _is_tech_language_value(language):
         has_english = bool(_ENGLISH_WORD.search(language))
         has_multi_marker = bool(_LANGUAGE_MULTI_SEP.search(language)) or bool(_LANGUAGE_MULTI_WORD.search(language))
         if has_english:
@@ -240,6 +254,7 @@ def _language_breakdown_row(employee: dict) -> dict:
             multilingual = language
 
     return {
+        "employeeCode": employee.get("employeeCode") or employee.get("id") or None,
         "employeeId": employee.get("sourceEmployeeId") or employee.get("id") or None,
         "employeeName": employee.get("name") or None,
         "english": english,
@@ -499,7 +514,7 @@ def workforce_designation_allocations(
             continue
 
         # employment status filter
-        lifecycle = (emp.employment_status.value if emp.employment_status else "ACTIVE")
+        lifecycle = lifecycle_for_orm_employee(emp)
         is_inactive = lifecycle == "EXITED"
         if status == "active" and is_inactive:
             continue
@@ -814,8 +829,6 @@ def _employee_project_memberships(db: Session) -> dict[str, dict]:
       indicate cross-project allocation; they are counted in the current project headcount
       and flagged in metadata. (No fabricated split percentages.)
     """
-    from app.models.enums import EmployeeLifecycle
-
     employees = db.execute(
         select(
             Employee.id,
@@ -823,6 +836,10 @@ def _employee_project_memberships(db: Session) -> dict[str, dict]:
             Employee.full_name,
             Employee.lob,
             Employee.employment_status,
+            Employee.first_lwd,
+            Employee.second_lwd,
+            Employee.third_lwd,
+            Employee.employment_end_date,
             Employee.work_mode,
             Designation.name,
         )
@@ -858,8 +875,29 @@ def _employee_project_memberships(db: Session) -> dict[str, dict]:
         history_names.setdefault(emp_id, set()).add(norm)
 
     grouped: dict[str, dict] = {}
-    for emp_id, code, name, lob, status, work_mode, designation in employees:
-        if status == EmployeeLifecycle.EXITED:
+    for (
+        emp_id,
+        code,
+        name,
+        lob,
+        status,
+        first_lwd,
+        second_lwd,
+        third_lwd,
+        employment_end_date,
+        work_mode,
+        designation,
+    ) in employees:
+        if (
+            lifecycle_for_dates(
+                stored=status,
+                first_lwd=first_lwd,
+                second_lwd=second_lwd,
+                third_lwd=third_lwd,
+                employment_end_date=employment_end_date,
+            )
+            == "EXITED"
+        ):
             continue
         project_name = (lob or "").strip() or assignment_project_by_emp.get(emp_id, "")
         norm = _norm_project_name(project_name)
@@ -974,8 +1012,8 @@ def get_project_headcount_overview(db: Session = Depends(get_db), _user=Depends(
             "headcountSource": "employee_directory",
             "headcountSourceField": "employees.lob (Current Project / Dashboard_Template.Current Project)",
             "countingRules": {
-                "includes": "Non-deleted employees with employment_status ACTIVE or ON_LEAVE and a non-empty Current Project",
-                "excludes": "Deleted employees, EXITED employees, employees with blank Current Project",
+                "includes": "Non-deleted employees whose latest LWD/employment end date has not passed (ACTIVE/ON_LEAVE) and who have a non-empty Current Project",
+                "excludes": "Deleted employees, employees past their latest LWD/employment end date, employees with blank Current Project",
                 "grouping": "Normalized project name (trim + casefold + collapse whitespace)",
                 "multiProjectAllocation": "Counted once per current project; duplicate_allocation_count flags employees with >1 distinct project names in Project 1-5 history/current project",
                 "uniqueWorkforceTotals": "Dashboard workforce KPIs remain unique-employee totals; this table shows project allocations derived from employee records",
@@ -1056,65 +1094,91 @@ def export_project_employee_breakdown(
     db: Session = Depends(get_db),
     _user=Depends(require_permissions("employees.read")),
 ):
-    """Export project-employee assignments as .xlsx.
+    """Export project-employee assignments as a standardised 23-column .xlsx.
 
     Without ``projectName`` this exports every project currently shown in the
     Project Headcount Overview. With ``projectName`` it exports only that project's
     employees (normalized name matching, same as the breakdown endpoint).
     """
-    from openpyxl import Workbook
-    from openpyxl.styles import Font
-    from openpyxl.utils import get_column_letter
-    from openpyxl.worksheet.table import Table, TableStyleInfo
+    from app.services.employee_export import build_employee_export_workbook
 
     memberships = _employee_project_memberships(db)
     explicit_name = (projectName or "").strip()
 
+    selected_employee_ids: list[str] = []
     if explicit_name:
         norm = _norm_project_name(explicit_name)
         bucket = memberships.get(norm)
-        selected = [(bucket["project_name"], bucket["employees"])] if bucket else [(explicit_name, [])]
+        employees = bucket["employees"] if bucket else []
+        selected_employee_ids = [e["id"] for e in employees]
+        sheet_name = f"Project Employees"[:31]
     else:
-        selected = sorted(
-            ((bucket["project_name"], bucket["employees"]) for bucket in memberships.values()),
-            key=lambda item: item[0].casefold(),
+        seen: set[str] = set()
+        for bucket in sorted(memberships.values(), key=lambda b: (b.get("project_name") or "").casefold()):
+            for e in sorted(bucket.get("employees", []), key=lambda x: (x.get("employeeName") or "").casefold()):
+                eid = str(e.get("id") or "")
+                if eid and eid not in seen:
+                    seen.add(eid)
+                    selected_employee_ids.append(eid)
+        sheet_name = "Project Employees"
+
+    rows: list[dict[str, Any]] = []
+    if selected_employee_ids:
+        q = (
+            select(Employee)
+            .options(
+                joinedload(Employee.designation),
+                joinedload(Employee.location),
+                joinedload(Employee.manager),
+                joinedload(Employee.project_history).joinedload(EmployeeProjectHistory.project),
+            )
+            .where(Employee.deleted_at.is_(None), Employee.employee_code.in_(selected_employee_ids))
         )
+        db_rows = db.execute(q).unique().scalars().all()
+        by_code = {e.employee_code: e for e in db_rows}
+        # Preserve resolved membership order.
+        for code in selected_employee_ids:
+            e = by_code.get(code)
+            if not e:
+                continue
+            rows.append({
+                "id": e.employee_code,
+                "employeeCode": e.employee_code,
+                "sourceEmployeeId": e.source_employee_id,
+                "name": e.full_name,
+                "managerName": e.manager_name or (e.manager.full_name if e.manager else None),
+                "lob": e.lob,
+                "currentProject": e.lob,
+                "employmentCategory": e.employment_category,
+                "role": e.employment_category,
+                "officialEmail": e.official_email or e.email,
+                "email": e.email,
+                "designation": e.designation.name if e.designation else "",
+                "workMode": e.work_mode,
+                "location": e.location.name if e.location else (e.location_name or ""),
+                "workLocation": e.location_name or (e.location.name if e.location else ""),
+                "normalizedLocation": e.normalized_location,
+                "joinedOn": e.joined_on.isoformat() if e.joined_on else None,
+                "employmentEndDate": e.employment_end_date.isoformat() if e.employment_end_date else None,
+                "sapStatus": e.sap_status,
+                "firstLwd": e.first_lwd.isoformat() if e.first_lwd else None,
+                "secondLwd": e.second_lwd.isoformat() if e.second_lwd else None,
+                "thirdLwd": e.third_lwd.isoformat() if e.third_lwd else None,
+                "firstLwdRaw": e.first_lwd_raw,
+                "secondLwdRaw": e.second_lwd_raw,
+                "thirdLwdRaw": e.third_lwd_raw,
+                "projectHistory": [
+                    {"slot": h.slot, "projectName": h.project_name_snapshot}
+                    for h in sorted(e.project_history or [], key=lambda x: x.slot)
+                ],
+                "language": e.language,
+                "opsComments": e.ops_comments,
+            })
 
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Project Employees"
-    headers = ["S.No.", "Project Name", "Employee Name", "Designation", "Work Mode"]
-    ws.append(headers)
-    for cell in ws[1]:
-        cell.font = Font(bold=True)
-
-    sno = 0
-    for display_project_name, employees in selected:
-        for employee in sorted(employees, key=lambda e: (e.get("employeeName") or "").casefold()):
-            sno += 1
-            ws.append([
-                sno,
-                display_project_name,
-                employee.get("employeeName") or "",
-                employee.get("designation") or "",
-                employee.get("workMode") or "",
-            ])
-    widths = {1: 8, 2: 30, 3: 32, 4: 24, 5: 14}
-    for col, width in widths.items():
-        ws.column_dimensions[get_column_letter(col)].width = width
-    ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:E{max(sno + 1, 1)}"
-    if sno >= 1:
-        tab = Table(displayName="ProjectEmployeeBreakdown", ref=f"A1:E{sno + 1}")
-        tab.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=True)
-        ws.add_table(tab)
-
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
+    content = build_employee_export_workbook(rows, sheet_name=sheet_name)
     filename = f"project-employee-breakdown-{utcnow().strftime('%Y%m%d-%H%M%S')}.xlsx"
     return Response(
-        content=buf.getvalue(),
+        content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

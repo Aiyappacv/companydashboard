@@ -14,6 +14,7 @@ from app.services.date_utils import (
     week_number,
     working_days_between,
 )
+from app.services.employment import lifecycle_for_dates
 from app.services.formatting import format_aht, format_hours, format_number
 
 DEFAULT_CAPACITY_ASSUMPTIONS = {
@@ -297,10 +298,26 @@ def compute_capacity_plan(
 def is_inactive_employee(employee: dict) -> bool:
     """Inactive employees are EXITED; ACTIVE and ON_LEAVE remain active.
 
-    Mirrors the application's existing workforce rules used by the Active/Inactive
-    employee panels. Deleted employees never reach this layer (filtered in the DB).
+    An employee is also inactive once their last working day (latest LWD, or
+    the employment end date when no LWD is recorded) has passed. Deleted
+    employees never reach this layer (filtered in the DB).
     """
-    return str(employee.get("employmentLifecycle") or "ACTIVE").upper() == "EXITED"
+    return (
+        lifecycle_for_dates(
+            stored=employee.get("employmentLifecycle") or "ACTIVE",
+            first_lwd=employee.get("firstLwd"),
+            second_lwd=employee.get("secondLwd"),
+            third_lwd=employee.get("thirdLwd"),
+            employment_end_date=employee.get("employmentEndDate"),
+        )
+        == "EXITED"
+    )
+
+
+def _is_support_staff_employee(employee: dict) -> bool:
+    project = employee.get("lob") or employee.get("currentProject") or employee.get("current_project")
+    name = " ".join(str(project or "").strip().split()).casefold()
+    return name in {"audit team", "manager"}
 
 
 def employee_status_counts(employees: list[dict]) -> tuple[int, int]:
@@ -333,9 +350,15 @@ def compute_summary(
             # No production data; treat non-terminal/unknown-status projects as active.
             active.append(p)
     s = totals(active)
-    fte_headcount = len([e for e in employees if e.get("employmentType") == "FTE"])
-    contract_headcount = len([e for e in employees if e.get("employmentType") == "Contract"])
-    other_headcount = len([e for e in employees if e.get("employmentType") not in ("FTE", "Contract")])
+    # Central workforce classification: Audit Team / Manager => Support Staff.
+    # Support Staff are not counted as regular delivery staff (no double-counting).
+    support_staff = [e for e in employees if _is_support_staff_employee(e)]
+    delivery_staff = [e for e in employees if not _is_support_staff_employee(e)]
+    support_staff_headcount = len(support_staff)
+    fte_headcount = len([e for e in delivery_staff if e.get("employmentType") == "FTE"])
+    contract_headcount = len([e for e in delivery_staff if e.get("employmentType") == "Contract"])
+    # Keep "other" for any remaining non-FTE/non-Contract delivery records.
+    other_headcount = len([e for e in delivery_staff if e.get("employmentType") not in ("FTE", "Contract")])
     total_allocation = sum(e.get("allocationPercent", 0) for e in employees)
     overall_utilization = (total_allocation / (len(employees) * 100)) if employees else 0
     capacity_available_hours = sum(e.get("availableCapacityHours", 0) for e in employees)
@@ -352,6 +375,8 @@ def compute_summary(
         "fteHeadcount": fte_headcount,
         "contractHeadcount": contract_headcount,
         "otherHeadcount": other_headcount,
+        "supportStaffHeadcount": support_staff_headcount,
+        "deliveryStaffHeadcount": len(delivery_staff),
         "activeEmployees": active_employees,
         "inactiveEmployees": inactive_employees,
         "overallUtilization": overall_utilization,
@@ -418,8 +443,16 @@ def filter_data(projects: list[dict], employees: list[dict], filters: dict) -> d
     for e in employees:
         if designation != "all" and e.get("designation") != designation:
             continue
-        if employment_type != "all" and e.get("employmentType") != employment_type:
-            continue
+        if employment_type != "all":
+            if employment_type in {"SupportStaff", "Support Staff"}:
+                if not _is_support_staff_employee(e):
+                    continue
+            else:
+                # Delivery staff categories exclude project-based Support Staff.
+                if _is_support_staff_employee(e):
+                    continue
+                if e.get("employmentType") != employment_type:
+                    continue
         if manager_id != "all" and e.get("managerId") != manager_id:
             continue
         if project_id != "all":

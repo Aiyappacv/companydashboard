@@ -31,6 +31,35 @@ const DAY_MS = 86_400_000;
 
 /* ------------------------------------------------------------------ helpers */
 
+function toDateOnly(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  if (!text || ["-", "na", "n/a", "none", "null"].includes(text.toLowerCase())) return null;
+  const iso = text.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : null;
+}
+
+/**
+ * True when the latest known last-working day has already passed.
+ *
+ * Mirrors the backend rule in `app/services/employment.py`: every recorded
+ * LWD stage and the employment end date can carry an extension, so the latest
+ * of those dates is authoritative. The LWD itself counts as a working day.
+ */
+function employmentEnded(
+  firstLwd?: unknown,
+  secondLwd?: unknown,
+  thirdLwd?: unknown,
+  employmentEndDate?: unknown,
+): boolean {
+  const dates = [firstLwd, secondLwd, thirdLwd, employmentEndDate]
+    .map(toDateOnly)
+    .filter((value): value is string => value !== null);
+  if (dates.length === 0) return false;
+  const lastDay = dates.sort()[dates.length - 1];
+  return lastDay < new Date().toISOString().slice(0, 10);
+}
+
 export function totals(projects: Project[]) {
   return projects.reduce(
     (acc, project) => {
@@ -286,15 +315,26 @@ export function computeSummary(
 ): DashboardSummary {
   const active = projects.filter((project) => project.actualProduction < project.plannedProduction);
   const sum = totals(active);
-  const fteHeadcount = employees.filter((employee) => employee.employmentType === "FTE").length;
-  const contractHeadcount = employees.filter(
-    (employee) => employee.employmentType === "Contract",
-  ).length;
-  const otherHeadcount = employees.filter(
+  // Central workforce classification: Audit Team / Manager => Support Staff.
+  const supportProjects = new Set(["audit team", "manager"]);
+  const normProj = (v: unknown) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  const isSupportStaff = (employee: Employee) => supportProjects.has(normProj(employee.lob || (employee as unknown as { currentProject?: string }).currentProject || ""));
+  const supportStaffHeadcount = employees.filter((employee) => isSupportStaff(employee)).length;
+  const deliveryEmployees = employees.filter((employee) => !isSupportStaff(employee));
+  const fteHeadcount = deliveryEmployees.filter((employee) => employee.employmentType === "FTE").length;
+  const contractHeadcount = deliveryEmployees.filter((employee) => employee.employmentType === "Contract").length;
+  const otherHeadcount = deliveryEmployees.filter(
     (employee) => employee.employmentType !== "FTE" && employee.employmentType !== "Contract",
   ).length;
   const inactiveEmployees = employees.filter(
-    (employee) => String(employee.employmentLifecycle ?? "ACTIVE").toUpperCase() === "EXITED",
+    (employee) =>
+      String(employee.employmentLifecycle ?? "ACTIVE").toUpperCase() === "EXITED" ||
+      employmentEnded(
+        employee.firstLwd ?? employee.firstLwdRaw,
+        employee.secondLwd ?? employee.secondLwdRaw,
+        employee.thirdLwd ?? employee.thirdLwdRaw,
+        employee.employmentEndDate,
+      ),
   ).length;
   const activeEmployees = employees.length - inactiveEmployees;
   const totalAllocation = employees.reduce(
@@ -323,6 +363,8 @@ export function computeSummary(
     fteHeadcount,
     contractHeadcount,
     otherHeadcount,
+    supportStaffHeadcount,
+    deliveryStaffHeadcount: deliveryEmployees.length,
     activeEmployees,
     inactiveEmployees,
     overallUtilization,

@@ -26,6 +26,7 @@ from app.models import (
     ProjectAssignment,
 )
 from app.models.enums import AuditAction
+from app.services.employment import employee_has_exited, lifecycle_for_orm_employee
 
 router = APIRouter(prefix="/contractors", tags=["contractors"])
 
@@ -38,7 +39,7 @@ def _days_remaining(end_date: date, today: date | None = None) -> int:
 def _normalize_status(profile: ContractorProfile | None, emp: Employee, today: date) -> str:
     if not profile:
         return "UNTRACKED"
-    if emp.employment_status.value == "EXITED":
+    if employee_has_exited(emp):
         return "INACTIVE"
     end = profile.contract_end_date
     if end < today:
@@ -121,7 +122,7 @@ def list_contractors(
             prof_status = _normalize_status(prof, emp, today)
 
         status_label = prof_status
-        if emp.employment_status.value == "EXITED":
+        if employee_has_exited(emp):
             status_label = "INACTIVE"
 
         days_remaining = _days_remaining(contract_end, today) if prof else (contract_end - today).days
@@ -180,7 +181,7 @@ def list_contractors(
             "contractStatus": status_label,
             "extensionStatus": prof.extension_status if prof else "NONE",
             "rehireEligibility": "ELIGIBLE" if (prof and prof.rehire_eligible is True) else ("NOT_ELIGIBLE" if (prof and prof.rehire_eligible is False) else "NOT_EVALUATED"),
-            "employmentLifecycle": emp.employment_status.value,
+            "employmentLifecycle": lifecycle_for_orm_employee(emp),
         })
 
     # sort by contract end date asc
@@ -212,7 +213,7 @@ def contractors_summary(
     not_eligible_rehire = 0
     for emp, prof in rows:
         total += 1
-        if emp.employment_status.value == "EXITED":
+        if employee_has_exited(emp):
             inactive += 1
         else:
             active += 1
@@ -222,9 +223,9 @@ def contractors_summary(
                 awaiting += 1
             if prof.extension_status in ("EXTENDED", "EXCEPTIONAL_EXTENDED"):
                 extended += 1
-            if 0 <= dr <= 15 and emp.employment_status.value != "EXITED" and prof.contract_end_date >= today:
+            if 0 <= dr <= 15 and not employee_has_exited(emp) and prof.contract_end_date >= today:
                 expiring_15 += 1
-            if 0 <= dr <= 7 and emp.employment_status.value != "EXITED" and prof.contract_end_date >= today:
+            if 0 <= dr <= 7 and not employee_has_exited(emp) and prof.contract_end_date >= today:
                 expiring_7 += 1
             if prof.rehire_eligible is True:
                 eligible_rehire += 1
@@ -331,7 +332,7 @@ def contractor_details(
             "employeeId": emp.employee_code,
             "employeeName": emp.full_name,
             "designation": emp.designation.name if emp.designation else "",
-            "employmentLifecycle": emp.employment_status.value,
+            "employmentLifecycle": lifecycle_for_orm_employee(emp),
             "contract": {
                 "startDate": prof.contract_start_date.isoformat() if prof else (emp.joined_on.isoformat() if emp.joined_on else None),
                 "endDate": prof.contract_end_date.isoformat() if prof else None,
@@ -374,7 +375,7 @@ def reconcile_contractors(
     created_profiles = 0
     created_notifications = 0
     for emp, prof in rows:
-        if emp.employment_status.value == "EXITED":
+        if employee_has_exited(emp):
             continue
         if not prof:
             start = emp.joined_on or today
@@ -599,7 +600,7 @@ def close_contract(
     emp = db.execute(select(Employee).where(Employee.employee_code == employee_code, Employee.deleted_at.is_(None))).scalar_one_or_none()
     if not emp:
         raise HTTPException(status_code=404, detail="Contractor not found")
-    if emp.employment_status.value == "EXITED":
+    if employee_has_exited(emp):
         raise HTTPException(status_code=400, detail="Contractor already inactive/closed")
     prof = db.execute(select(ContractorProfile).where(ContractorProfile.employee_id == emp.id)).scalar_one_or_none()
     if not prof:

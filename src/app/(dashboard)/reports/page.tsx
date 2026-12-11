@@ -42,7 +42,7 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { formatAHT, formatPercent, formatSigned } from "@/lib/utils/format";
-import * as XLSX from "xlsx";
+import { downloadXlsx } from "@/lib/export/xlsx";
 import { formatDate, formatDateTime } from "@/lib/utils/date";
 import type { ReportDefinition } from "@/types";
 
@@ -114,11 +114,8 @@ function downloadReport(report: ReportPack) {
     });
     return out;
   });
-  const ws = XLSX.utils.json_to_sheet(data, { header: labels });
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "Report");
   const filename = `${report.id}-${new Date().toISOString().slice(0, 10)}.xlsx`;
-  XLSX.writeFile(wb, filename);
+  downloadXlsx(data, labels, filename, "Report");
   toast.success("Export ready", {
     description: `${rows.length} rows written to ${filename}.`,
   });

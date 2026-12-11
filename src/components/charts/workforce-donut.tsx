@@ -7,7 +7,7 @@ import { formatNumber, formatPercent } from "@/lib/utils/format";
 import type { DashboardSummary } from "@/types";
 
 export function WorkforceDonut({ summary }: { summary: DashboardSummary }) {
-  const other = summary.otherHeadcount ?? 0;
+  const other = (summary as { supportStaffHeadcount?: number }).supportStaffHeadcount ?? summary.otherHeadcount ?? 0;
   const data = React.useMemo(
     () => [
       { name: "FTE", value: summary.fteHeadcount, color: "var(--chart-1)" },

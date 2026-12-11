@@ -180,7 +180,7 @@ export function FilterPopover() {
             <Select
               value={filters.employmentType}
               onValueChange={(value) =>
-                setFilters({ employmentType: (value as EmploymentType | null) ?? "all" })
+                setFilters({ employmentType: (value as EmploymentType | "SupportStaff" | null) ?? "all" })
               }
             >
               <SelectTrigger className="w-full" aria-label="Filter by employment type">
@@ -190,6 +190,7 @@ export function FilterPopover() {
                 <SelectItem value="all">All types</SelectItem>
                 <SelectItem value="FTE">FTE only</SelectItem>
                 <SelectItem value="Contract">Contract only</SelectItem>
+                <SelectItem value="SupportStaff">Support Staff (Audit Team / Manager)</SelectItem>
                 <SelectItem value="Other">Other only</SelectItem>
               </SelectContent>
             </Select>

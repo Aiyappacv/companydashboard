@@ -218,7 +218,7 @@ def test_commit_is_append_only_and_does_not_overwrite_existing_records():
             (2, "Other Project"),
         ]
 
-        # Second import of same row is a conflict (append-only): no overwrite, no duplicate insert.
+        # Second import of same row is a conflict (no overwrite): no duplicate insert, no update.
         second_preview = build_directory_preview(db, parsed)
         assert second_preview["summary"]["insertCandidates"] == 0
         assert second_preview["summary"]["updateCandidates"] == 0

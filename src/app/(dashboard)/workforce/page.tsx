@@ -21,7 +21,6 @@ import { apiFetch, apiFetchBlob } from "@/lib/api/client";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
 import { WorkforceDonut } from "@/components/charts/workforce-donut";
-import { ExportButton } from "@/components/dashboard/export-button";
 import { SearchInput, Pagination } from "@/components/dashboard/table-tools";
 import { EmployeeDrawer } from "@/components/dashboard/employee-drawer";
 import {
@@ -34,7 +33,6 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { targetDesignationBreakdown } from "@/lib/calculations";
 import { formatNumber, formatPercent } from "@/lib/utils/format";
-import * as XLSX from "xlsx";
 import { cn } from "@/lib/utils";
 import type { EmploymentType } from "@/types";
 
@@ -63,7 +61,7 @@ export default function WorkforcePage() {
   const STATUS_PAGE_SIZE = 25;
 
   // Language breakdown state
-  type LanguageBreakdownRow = { employeeId: string | null; employeeName: string | null; english: string | null; multilingual: string | null; tech: string | null; designation?: string | null; projectName?: string | null; manager?: string | null; workMode?: string | null };
+  type LanguageBreakdownRow = { employeeCode?: string | null; employeeId: string | null; employeeName: string | null; english: string | null; multilingual: string | null; tech: string | null; designation?: string | null; projectName?: string | null; manager?: string | null; workMode?: string | null };
   const [languageOpen, setLanguageOpen] = React.useState(false);
   const [languageRows, setLanguageRows] = React.useState<LanguageBreakdownRow[]>([]);
   const [languageLoading, setLanguageLoading] = React.useState(false);
@@ -78,6 +76,7 @@ export default function WorkforcePage() {
   const [languageTotalRows, setLanguageTotalRows] = React.useState(0);
   const [languageEmployeesWithInfo, setLanguageEmployeesWithInfo] = React.useState(0);
   const [languageExporting, setLanguageExporting] = React.useState(false);
+  const [workforceExporting, setWorkforceExporting] = React.useState(false);
   const LANGUAGE_PAGE_SIZE = 25;
 
   const summary = model.summary;
@@ -88,6 +87,7 @@ export default function WorkforcePage() {
     };
     const hasEnglish = (v: string) => /\b(english|en)\b/i.test(v);
     const hasMultiMarker = (v: string) => /[,/;|+]|\band\b|&|\b(multi\s*-?\s*lingual|bilingual|trilingual|polyglot)\b/i.test(v);
+    const isTechValue = (v: string) => v.trim().toLowerCase() === "tech";
     const seen = new Set<string>();
     let total = 0;
     let english = 0;
@@ -98,10 +98,11 @@ export default function WorkforcePage() {
       if (seen.has(id)) continue;
       seen.add(id);
       const language = hasValue(e.language) ? String(e.language).trim() : "";
-      const techVal = hasValue((e as { techLanguage?: string | null }).techLanguage) ? String((e as { techLanguage?: string | null }).techLanguage).trim() : "";
-      const isEnglish = Boolean(language && hasEnglish(language));
-      const isMultilingual = Boolean(language && (hasMultiMarker(language) || !hasEnglish(language)));
+      const techValRaw = hasValue((e as { techLanguage?: string | null }).techLanguage) ? String((e as { techLanguage?: string | null }).techLanguage).trim() : "";
+      const techVal = techValRaw || (isTechValue(language) ? language : "");
       const isTech = Boolean(techVal);
+      const isEnglish = Boolean(language && !isTechValue(language) && hasEnglish(language));
+      const isMultilingual = Boolean(language && !isTechValue(language) && (hasMultiMarker(language) || !hasEnglish(language)));
       if (isEnglish) english += 1;
       if (isMultilingual) multilingual += 1;
       if (isTech) tech += 1;
@@ -114,9 +115,21 @@ export default function WorkforcePage() {
   // Employment-group employee list (e.g. Permanent Employees / FTE).
   // Reads the live dashboard model, so imports, edits and reassignments appear
   // without a manual refresh (provider polls every 10s and after every mutation).
+  const isSupportStaffEmployee = React.useCallback((e: { lob?: string | null; currentProject?: string | null }) => {
+    const name = String(e.lob ?? (e as { currentProject?: string | null }).currentProject ?? "").trim().toLowerCase();
+    return name === "audit team" || name === "manager";
+  }, []);
+
   const employmentGroupRows = React.useMemo(
-    () => model.employees.filter((e) => e.employmentType === selectedEmploymentGroup),
-    [model.employees, selectedEmploymentGroup],
+    () => {
+      if (!selectedEmploymentGroup) return [];
+      if ((selectedEmploymentGroup as string) === "SupportStaff") {
+        return model.employees.filter((e) => isSupportStaffEmployee(e));
+      }
+      // Delivery staff only (exclude project-based Support Staff to avoid double counting).
+      return model.employees.filter((e) => e.employmentType === selectedEmploymentGroup && !isSupportStaffEmployee(e));
+    },
+    [model.employees, selectedEmploymentGroup, isSupportStaffEmployee],
   );
   const employmentGroupEmployees = React.useMemo(() => {
     const q = employmentGroupSearch.trim().toLowerCase();
@@ -149,20 +162,17 @@ export default function WorkforcePage() {
   const employmentGroupTitle =
     selectedEmploymentGroup === "FTE" ? "Permanent Employees"
     : selectedEmploymentGroup === "Contract" ? "Freelancers"
+    : (selectedEmploymentGroup as string) === "SupportStaff" ? "Support Staff"
     : selectedEmploymentGroup === "Other" ? "Other Workforce (Ongoing/Internship)"
-    : "Employees";
-  const employmentGroupSheetName =
-    selectedEmploymentGroup === "FTE" ? "Permanent Employees"
-    : selectedEmploymentGroup === "Contract" ? "Freelancers"
-    : selectedEmploymentGroup === "Other" ? "Other Workforce"
     : "Employees";
   const employmentGroupFileSlug =
     selectedEmploymentGroup === "FTE" ? "permanent-employees"
     : selectedEmploymentGroup === "Contract" ? "freelancers"
+    : (selectedEmploymentGroup as string) === "SupportStaff" ? "support-staff"
     : selectedEmploymentGroup === "Other" ? "other-workforce"
     : "employees";
 
-  const exportEmploymentGroup = React.useCallback(() => {
+  const exportEmploymentGroup = React.useCallback(async () => {
     const rows = employmentGroupEmployees;
     if (rows.length === 0) {
       toast.error("Nothing to export", { description: "There are no employees in this list." });
@@ -170,34 +180,21 @@ export default function WorkforcePage() {
     }
     setEmploymentGroupExporting(true);
     try {
-      const exportRows = rows.map((e, idx) => ({
-        "S.No.": idx + 1,
-        "Employee Name": e.name || "",
-        "EMP ID": e.sourceEmployeeId || e.id || "",
-        "Official ID": e.officialEmail || e.email || "",
-        "Role": e.employmentCategory || e.employmentType || "",
-        "Manager": e.managerName || "",
-        "LOB": e.lob || "",
-        "Location": e.location || "",
-        "Status": e.sourceStatus || "",
-        "Notice": e.noticeStatus || "",
-        "Needs Review": e.needsReview ? "Yes" : "No",
-      }));
-      const ws = XLSX.utils.json_to_sheet(exportRows);
-      ws["!cols"] = [
-        { wch: 7 }, { wch: 30 }, { wch: 16 }, { wch: 30 }, { wch: 16 }, { wch: 24 },
-        { wch: 22 }, { wch: 18 }, { wch: 14 }, { wch: 14 }, { wch: 12 },
-      ];
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, employmentGroupSheetName);
-      XLSX.writeFile(wb, `fallkm-${employmentGroupFileSlug}-${new Date().toISOString().slice(0, 10)}.xlsx`);
-      toast.success("Export ready", { description: `${employmentGroupTitle} exported as Excel.` });
+      const codes = rows.map((e) => String(e.id || "").trim()).filter(Boolean);
+      const { blob, filename } = await apiFetchBlob(`/employees/export?ids=${encodeURIComponent(codes.join(","))}`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename || `fallkm-${employmentGroupFileSlug}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Export ready", { description: `${employmentGroupTitle} exported as Excel (${codes.length} record(s)).` });
     } catch (err: unknown) {
       toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
       setEmploymentGroupExporting(false);
     }
-  }, [employmentGroupEmployees, employmentGroupTitle, employmentGroupSheetName, employmentGroupFileSlug]);
+  }, [employmentGroupEmployees, employmentGroupTitle, employmentGroupFileSlug]);
 
   type ProjectHeadcountRow = { id: string; sno: number; projectName: string; headCount: number | null; startDate: string | null; endDate: string | null; stage: string | null; actionNeeded: string | null; sourceSheet?: string | null; hasMetadata?: boolean; headcountSource?: string; duplicateAllocationCount?: number };
   type ProjectEmployeeBreakdownRow = { id: string; employeeId: string; employeeName: string; designation: string | null; workMode: string | null };
@@ -385,7 +382,7 @@ export default function WorkforcePage() {
           continue; // employee-only project (no metadata row to persist)
         }
         const payload: Record<string, unknown> = {};
-        if (patch.projectName !== undefined) payload.projectName = patch.projectName;
+        // Project name is directory-derived and not editable in this table.
         // headCount intentionally ignored (derived from Employee Directory)
         if (patch.startDate !== undefined) payload.startDate = patch.startDate || null;
         if (patch.endDate !== undefined) payload.endDate = patch.endDate || null;
@@ -541,7 +538,8 @@ export default function WorkforcePage() {
     setDesigExporting(true);
     try {
       const f = desigFiltersRef.current;
-      const allRows: DesignationAllocationRow[] = [];
+      const employeeCodes: string[] = [];
+      const seen = new Set<string>();
       let page = 1;
       let totalRows = 0;
       while (true) {
@@ -560,36 +558,29 @@ export default function WorkforcePage() {
         const res = await apiFetch<{ data: { rows: DesignationAllocationRow[]; totalRows?: number } }>(`/workforce/designation-allocations?${params.toString()}`);
         const rows = res.data.rows || [];
         totalRows = res.data.totalRows ?? rows.length;
-        allRows.push(...rows);
-        if (allRows.length >= totalRows || rows.length === 0) break;
+        for (const r of rows) {
+          const code = String(r.employeeId || "").trim();
+          if (code && !seen.has(code)) { seen.add(code); employeeCodes.push(code); }
+        }
+        if (page * 200 >= totalRows || rows.length === 0) break;
         page += 1;
       }
 
-      if (allRows.length === 0) {
+      if (employeeCodes.length === 0) {
         toast.error("Nothing to export", { description: "There are no employee records for the current filters." });
         return;
       }
 
-      const exportRows = allRows.map((r, idx) => ({
-        "S.No.": idx + 1,
-        "Employee ID": r.employeeId || "",
-        "Employee Name": r.employeeName || "",
-        "Designation": r.designation || "",
-        "Project Name": r.projectName || "",
-        "Project Start Date": r.projectStartDate || "",
-        "Project End Date": r.projectEndDate || "",
-        "Manager": r.manager || "",
-        "Work Mode": r.workMode || "",
-      }));
-      const ws = XLSX.utils.json_to_sheet(exportRows);
-      ws["!cols"] = [
-        { wch: 7 }, { wch: 16 }, { wch: 32 }, { wch: 20 }, { wch: 28 }, { wch: 16 }, { wch: 16 }, { wch: 24 }, { wch: 14 },
-      ];
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Designation Breakdown");
+      // Use the centralised employee-directory export (standard 23-column format).
+      const { blob, filename } = await apiFetchBlob(`/employees/export?ids=${encodeURIComponent(employeeCodes.join(","))}`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
       const safeName = desigDesignation.replace(/[^a-z0-9]+/gi, "-").toLowerCase().replace(/^-|-$/g, "") || "designation";
-      XLSX.writeFile(wb, `fallkm-designation-${safeName}-${new Date().toISOString().slice(0, 10)}.xlsx`);
-      toast.success("Export ready", { description: `${allRows.length} row(s) exported for ${desigDesignation}.` });
+      a.download = filename || `designation-${safeName}-employee-export-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Export ready", { description: `${employeeCodes.length} employee(s) exported for ${desigDesignation}.` });
     } catch (err: unknown) {
       toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -618,11 +609,6 @@ export default function WorkforcePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model.asOf, model.filters.projectId, model.filters.managerId, model.filters.employmentType, model.filters.designation, model.filters.dateRange, desigOpen, desigDesignation]);
 
-
-  const employeesById = React.useMemo(
-    () => new Map(model.allEmployees.map((employee) => [employee.id, employee])),
-    [model.allEmployees],
-  );
 
   const loadLanguageBreakdown = React.useCallback(async (opts?: { page?: number; search?: string; category?: "all" | "english" | "multilingual" | "tech"; project?: string; designation?: string; manager?: string; workMode?: string }) => {
     setLanguageLoading(true);
@@ -678,7 +664,8 @@ export default function WorkforcePage() {
       if (languageWorkMode !== "all") params.set("workMode", languageWorkMode);
       params.set("pageSize", "200");
 
-      const allRows: LanguageBreakdownRow[] = [];
+      const employeeCodes: string[] = [];
+      const seen = new Set<string>();
       let page = 1;
       let totalRows = 0;
       while (true) {
@@ -686,36 +673,28 @@ export default function WorkforcePage() {
         const res = await apiFetch<{ data: { rows: LanguageBreakdownRow[]; totalRows: number } }>(`/workforce/language-breakdown?${params.toString()}`);
         const rows = res.data.rows || [];
         totalRows = res.data.totalRows || 0;
-        allRows.push(...rows);
-        if (allRows.length >= totalRows || rows.length === 0) break;
+        for (const row of rows) {
+          const code = String(row.employeeCode || row.employeeId || "").trim();
+          if (code && !seen.has(code)) { seen.add(code); employeeCodes.push(code); }
+        }
+        if (employeeCodes.length >= totalRows || rows.length === 0) break;
         page += 1;
       }
 
-      if (allRows.length === 0) {
+      if (employeeCodes.length === 0) {
         toast.error("Nothing to export", { description: "There are no language records matching the current filters." });
         return;
       }
 
-      const exportRows = allRows.map((row, idx) => ({
-        "S.No.": idx + 1,
-        "Employee Name": row.employeeName || "",
-        "Employee ID": row.employeeId || "",
-        "Designation": row.designation || "",
-        "Project": row.projectName || "",
-        "Manager": row.manager || "",
-        "Work Mode": row.workMode || "",
-        "English": row.english || "",
-        "Multilingual": row.multilingual || "",
-      }));
-      const ws = XLSX.utils.json_to_sheet(exportRows);
-      ws["!cols"] = [
-        { wch: 7 }, { wch: 32 }, { wch: 16 }, { wch: 22 }, { wch: 24 }, { wch: 24 }, { wch: 14 }, { wch: 22 }, { wch: 22 },
-      ];
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Language Breakdown");
+      const { blob, filename } = await apiFetchBlob(`/employees/export?ids=${encodeURIComponent(employeeCodes.join(","))}`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
       const suffix = languageCategory === "all" ? "all" : languageCategory;
-      XLSX.writeFile(wb, `fallkm-language-breakdown-${suffix}-${new Date().toISOString().slice(0, 10)}.xlsx`);
-      toast.success("Export ready", { description: `${allRows.length} language record(s) exported as Excel.` });
+      a.download = filename || `language-breakdown-${suffix}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      toast.success("Export ready", { description: `${employeeCodes.length} language record(s) exported as Excel.` });
     } catch (err: unknown) {
       toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -723,10 +702,10 @@ export default function WorkforcePage() {
     }
   }, [languageCategory, languageSearch, languageProject, languageDesignation, languageManager, languageWorkMode, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
 
-  const openLanguageBreakdown = React.useCallback(() => {
+  const openLanguageBreakdown = React.useCallback((category: "all" | "english" | "multilingual" | "tech" = "tech") => {
     setLanguageOpen(true);
     setLanguageSearch("");
-    setLanguageCategory("all");
+    setLanguageCategory(category);
     setLanguageProject("all");
     setLanguageDesignation("all");
     setLanguageManager("all");
@@ -802,26 +781,6 @@ export default function WorkforcePage() {
   );
 
 
-  const exportRows = model.employees.map((employee) => {
-    const project = employee.currentProjectId
-      ? projectsById.get(employee.currentProjectId)
-      : null;
-    return {
-      employee_id: employee.id,
-      name: employee.name,
-      email: employee.email,
-      designation: employee.designation,
-      employment_type: employee.employmentType,
-      status: employee.status,
-      project: project?.name ?? "Bench",
-      manager: employeesById.get(employee.managerId)?.name ?? "",
-      allocation: employee.allocationPercent,
-      location: employee.location,
-      actual_aht: employee.actualAHT,
-      expected_aht: employee.expectedAHT,
-      skills: employee.skills.join("; "),
-    };
-  });
 
   const kpiDisplayValue = (value: number | undefined) => {
     if (dashboardLoading) return "…";
@@ -859,11 +818,39 @@ export default function WorkforcePage() {
             >
               Import
             </Link>
-            <ExportButton
-              filename="fallkm-workforce.xlsx"
-              rows={exportRows}
-              label="Export workforce"
-            />
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+              disabled={workforceExporting || model.employees.length === 0}
+              onClick={() => {
+                void (async () => {
+                  if (model.employees.length === 0) {
+                    toast.error("Nothing to export", { description: "The current filters return no employees." });
+                    return;
+                  }
+                  setWorkforceExporting(true);
+                  try {
+                    const codes = model.employees.map((e) => String(e.id || "").trim()).filter(Boolean);
+                    const { blob, filename } = await apiFetchBlob(`/employees/export?ids=${encodeURIComponent(codes.join(","))}`);
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = filename || `fallkm-workforce-${new Date().toISOString().slice(0, 10)}.xlsx`;
+                    document.body.appendChild(a); a.click(); a.remove();
+                    URL.revokeObjectURL(url);
+                    toast.success("Export ready", { description: `${codes.length} employee(s) exported.` });
+                  } catch (err: unknown) {
+                    toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
+                  } finally {
+                    setWorkforceExporting(false);
+                  }
+                })();
+              }}
+            >
+              <Download aria-hidden className="size-3.5" />
+              {workforceExporting ? "Exporting…" : "Export workforce"}
+            </Button>
           </>
         }
       >
@@ -916,12 +903,12 @@ export default function WorkforcePage() {
         />
         <KpiCard
           label="Support Staff"
-          value={kpiDisplayValue(summary.otherHeadcount ?? 0)}
-          hint="Ongoing / Internship - not in FTE or Contract totals"
+          value={kpiDisplayValue((summary as { supportStaffHeadcount?: number }).supportStaffHeadcount ?? 0)}
+          hint={dashboardLoading ? "Loading workforce data…" : dashboardError ? "Unable to load workforce data" : "Audit Team & Manager · click to view list"}
           icon={Users}
-          href="/employees"
+          onClick={() => openEmploymentGroup("SupportStaff" as EmploymentType)}
           tone="info"
-          meta={<span className="text-[9.5px] text-muted-foreground">separate</span>}
+          meta={<span className="text-[9.5px] text-muted-foreground">support</span>}
         />
         <KpiCard
           label="Active Employees"
@@ -944,7 +931,7 @@ export default function WorkforcePage() {
           action={<span className="text-[9px] text-muted-foreground">Click to view</span>}
         />
         <KpiCard
-          label="Languages"
+          label="Skills"
           value={kpiDisplayValue(languageCounts.total)}
           hint={dashboardLoading ? "Loading workforce data…" : dashboardError ? "Unable to load workforce data" : "Employees with language information · click to view breakdown"}
           icon={Languages}
@@ -953,9 +940,10 @@ export default function WorkforcePage() {
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9.5px] text-muted-foreground">
               <span>English <span className="font-semibold text-foreground/80">{formatNumber(languageCounts.english)}</span></span>
               <span>Multilingual <span className="font-semibold text-foreground/80">{formatNumber(languageCounts.multilingual)}</span></span>
+              <span>Tech <span className="font-semibold text-foreground/80">{formatNumber(languageCounts.tech)}</span></span>
             </div>
           )}
-          onClick={openLanguageBreakdown}
+          onClick={() => openLanguageBreakdown("all")}
           action={<span className="text-[9px] text-muted-foreground">Click to view</span>}
         />
       </section>
@@ -1093,12 +1081,10 @@ export default function WorkforcePage() {
                           <td className="px-3 py-2 text-muted-foreground tabular-nums">{r.sno}</td>
                           <td className="px-3 py-2 font-medium text-foreground min-w-[180px]">
                             <div className="flex items-center justify-between gap-2">
-                              {phEditing ? <input className="h-8 w-full min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs" value={v.projectName ?? ""} onChange={(e) => updatePhDraft(r.id, { projectName: e.target.value })} /> : (
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <span className="min-w-0 truncate" title={r.projectName}>{r.projectName}</span>
-                                  {r.duplicateAllocationCount ? <span className="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-medium text-amber-700" title="Employees in this project also appear in other project history slots">dup alloc: {r.duplicateAllocationCount}</span> : null}
-                                </div>
-                              )}
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span className="min-w-0 truncate" title={r.projectName}>{r.projectName}</span>
+                                {r.duplicateAllocationCount ? <span className="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-medium text-amber-700" title="Employees in this project also appear in other project history slots">dup alloc: {r.duplicateAllocationCount}</span> : null}
+                              </div>
                               <button
                                 type="button"
                                 onClick={(e) => { e.stopPropagation(); openProjectEmployees(r); }}
@@ -1187,10 +1173,10 @@ export default function WorkforcePage() {
             </Button>
           </div>
           <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
-            <table className="w-full min-w-[900px] text-xs">
+            <table className="w-full min-w-[2200px] text-xs">
               <thead>
                 <tr className="bg-muted/20">
-                  {["Name","EMP ID","Official ID","Role","Manager","LOB","Location","Status","Notice","Needs review"].map((h) => (
+                  {["S.No","EMP ID","Name","Manager","Current Project","Role","Official Email ID","Designation","Work Mode","Work Location","Start Date","End date","SAP Status","1st LWD","2nd LWD","3rd LWD","Project 1","Project 2","Project 3","Project 4","Project 5","Language","Ops Comments","ACTIONS"].map((h) => (
                     <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-left text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
                   ))}
                 </tr>
@@ -1198,24 +1184,41 @@ export default function WorkforcePage() {
               <tbody>
                 {employmentGroupPageRows.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                    <td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">
                       {employmentGroupSearch.trim() ? "No employees match your search." : "No employees in this group."}
                     </td>
                   </tr>
-                ) : employmentGroupPageRows.map((e) => (
+                ) : employmentGroupPageRows.map((e, idx) => {
+                  const slot = (n: number) => e.projectHistory?.find((h) => h.slot === n)?.projectName || "—";
+                  const cell = (v: unknown) => { const s = String(v ?? "").trim(); return s && s !== "-" ? s : "—"; };
+                  return (
                   <tr key={e.id} className="cursor-pointer border-t border-border/40 hover:bg-muted/20" onClick={() => { setSelectedEmployee(e.id); setDrawerOpen(true); }}>
-                    <td className="px-3 py-2 font-medium text-foreground">{e.name || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.sourceEmployeeId ?? "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.officialEmail ?? e.email ?? "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.employmentCategory ?? e.employmentType}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.managerName ?? "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.lob ?? "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.location ?? "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.sourceStatus ?? "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.noticeStatus ?? "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.needsReview ? "Yes" : "No"}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{(employmentGroupSafePage - 1) * EMPLOYMENT_GROUP_PAGE_SIZE + idx + 1}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.sourceEmployeeId || e.id)}</td>
+                    <td className="px-3 py-2 font-medium text-foreground">{cell(e.name)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.managerName)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.lob || (e.currentProjectId ? projectsById.get(e.currentProjectId)?.name : ""))}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.employmentCategory || e.employmentType)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.officialEmail || e.email)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.designation)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.workMode)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.normalizedLocation || e.location)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.joinedOn)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.employmentEndDate)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.sapStatus)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.firstLwd || e.firstLwdRaw)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.secondLwd || e.secondLwdRaw)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.thirdLwd || e.thirdLwdRaw)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{slot(1)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{slot(2)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{slot(3)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{slot(4)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{slot(5)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.language)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e.opsComments)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">—</td>
                   </tr>
-                ))}
+                );})}
               </tbody>
             </table>
           </div>
@@ -1251,6 +1254,7 @@ export default function WorkforcePage() {
                 <SelectItem value="all">All types</SelectItem>
                 <SelectItem value="FTE">FTE</SelectItem>
                 <SelectItem value="Contract">Contract</SelectItem>
+                <SelectItem value="SupportStaff">Support Staff</SelectItem>
                 <SelectItem value="Other">Other</SelectItem>
               </SelectContent>
             </Select>
@@ -1283,28 +1287,25 @@ export default function WorkforcePage() {
               type="button"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted"
               onClick={() => {
-                if (statusFilteredEmployees.length === 0) {
-                  toast.error("Nothing to export", { description: "There are no employees in this list." });
-                  return;
-                }
-                const exportRows = statusFilteredEmployees.map((e) => ({
-                  "Employee ID": e.id,
-                  "Employee Name": e.name,
-                  "Email": e.officialEmail || e.email || "",
-                  "Designation": e.designation || "",
-                  "Employment Type": e.employmentType || "",
-                  "Project/Client": e.currentProjectId ? (projectsById.get(e.currentProjectId)?.name ?? e.currentProjectId) : "Bench",
-                  "Department/LOB": e.lob || "",
-                  "Date of Joining": e.joinedOn || "",
-                  "Date of Exit": e.thirdLwd || e.secondLwd || e.firstLwd || "",
-                  "Status": statusPanelMode === "active" ? "Active" : "Inactive",
-                  "Reporting Manager": e.managerName || e.managerId || "",
-                  "Location": e.location || "",
-                }));
-                const ws = XLSX.utils.json_to_sheet(exportRows);
-                const wb = XLSX.utils.book_new();
-                XLSX.utils.book_append_sheet(wb, ws, "Employees");
-                XLSX.writeFile(wb, `fallkm-${statusPanelMode}-employees.xlsx`);
+                void (async () => {
+                  if (statusFilteredEmployees.length === 0) {
+                    toast.error("Nothing to export", { description: "There are no employees in this list." });
+                    return;
+                  }
+                  try {
+                    const codes = statusFilteredEmployees.map((e) => String(e.id || "").trim()).filter(Boolean);
+                    const { blob, filename } = await apiFetchBlob(`/employees/export?ids=${encodeURIComponent(codes.join(","))}`);
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = filename || `fallkm-${statusPanelMode}-employees-${new Date().toISOString().slice(0, 10)}.xlsx`;
+                    document.body.appendChild(a); a.click(); a.remove();
+                    URL.revokeObjectURL(url);
+                    toast.success("Export ready", { description: `${codes.length} employee(s) exported.` });
+                  } catch (err: unknown) {
+                    toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
+                  }
+                })();
               }}
             >
               <Download className="size-3.5" /> Export Excel
@@ -1314,37 +1315,48 @@ export default function WorkforcePage() {
             {dashboardLoading ? (
               <div className="p-6 text-center text-[11px] text-muted-foreground">Loading…</div>
             ) : (
-              <table className="w-full min-w-[1200px] text-xs">
+              <table className="w-full min-w-[2200px] text-xs">
                 <thead>
                   <tr className="bg-muted/20">
-                    {["Employee ID","Employee Name","Email","Designation","Employment Type","Project/Client","Department/LOB","Date of Joining","Date of Exit","Status","Reporting Manager","Location"].map((h) => (
+                    {["S.No","EMP ID","Name","Manager","Current Project","Role","Official Email ID","Designation","Work Mode","Work Location","Start Date","End date","SAP Status","1st LWD","2nd LWD","3rd LWD","Project 1","Project 2","Project 3","Project 4","Project 5","Language","Ops Comments","ACTIONS"].map((h) => (
                       <th key={h} className="px-3 py-2 text-left text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
                   {statusPageRows.length === 0 ? (
-                    <tr><td colSpan={12} className="px-3 py-6 text-center text-muted-foreground">No employees found.</td></tr>
-                  ) : statusPageRows.map((e) => (
+                    <tr><td colSpan={24} className="px-3 py-6 text-center text-muted-foreground">No employees found.</td></tr>
+                  ) : statusPageRows.map((e, idx) => {
+                    const slot = (n: number) => e.projectHistory?.find((h) => h.slot === n)?.projectName || "—";
+                    const cell = (v: unknown) => { const s = String(v ?? "").trim(); return s && s !== "-" ? s : "—"; };
+                    return (
                     <tr key={e.id} className="cursor-pointer border-t border-border/40 hover:bg-muted/20" onClick={() => { setSelectedEmployee(e.id); setDrawerOpen(true); }}>
-                      <td className="px-3 py-2 text-muted-foreground">{e.sourceEmployeeId ?? e.id ?? "—"}</td>
-                      <td className="px-3 py-2 font-medium text-foreground">{e.name || "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.officialEmail || e.email || "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.designation || "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.employmentType || "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.currentProjectId ? (projectsById.get(e.currentProjectId)?.name ?? "—") : "Bench"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.lob || "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.joinedOn || "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.thirdLwd || e.secondLwd || e.firstLwd || "—"}</td>
-                      <td className="px-3 py-2">
-                        <span className={cn("inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold", statusPanelMode === "active" ? "bg-success/15 text-success" : "bg-muted text-muted-foreground")}>
-                          {statusPanelMode === "active" ? "Active" : "Inactive"}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.managerName || "—"}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{e.location || "—"}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{(statusSafePage - 1) * STATUS_PAGE_SIZE + idx + 1}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.sourceEmployeeId || e.id)}</td>
+                      <td className="px-3 py-2 font-medium text-foreground">{cell(e.name)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.managerName)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.lob || (e.currentProjectId ? projectsById.get(e.currentProjectId)?.name : ""))}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.employmentCategory)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.officialEmail || e.email)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.designation)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.workMode)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.normalizedLocation || e.location)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.joinedOn)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.employmentEndDate)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.sapStatus)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.firstLwd || e.firstLwdRaw)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.secondLwd || e.secondLwdRaw)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.thirdLwd || e.thirdLwdRaw)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(1)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(2)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(3)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(4)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(5)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.language)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e.opsComments)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">—</td>
                     </tr>
-                  ))}
+                  );})}
                 </tbody>
               </table>
             )}
@@ -1414,40 +1426,60 @@ export default function WorkforcePage() {
           </div>
 
           <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
-            <table className="w-full min-w-[1180px] text-xs">
+            <table className="w-full min-w-[2200px] text-xs">
               <thead>
                 <tr className="bg-muted/20 text-left">
-                  {["S.No","Employee ID","Employee Name","Designation","Project Name","Project Start Date","Project End Date","Manager","Work Mode"].map((h) => (
+                  {["S.No","EMP ID","Name","Manager","Current Project","Role","Official Email ID","Designation","Work Mode","Work Location","Start Date","End date","SAP Status","1st LWD","2nd LWD","3rd LWD","Project 1","Project 2","Project 3","Project 4","Project 5","Language","Ops Comments","ACTIONS"].map((h) => (
                     <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {desigLoading ? (
-                  <tr><td colSpan={9} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading employee breakdown…</td></tr>
+                  <tr><td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading employee breakdown…</td></tr>
                 ) : desigRows.length === 0 ? (
-                  <tr><td colSpan={9} className="px-3 py-10 text-center text-sm text-muted-foreground">No employees found for this designation in the current scope.</td></tr>
-                ) : desigRows.map((r, idx) => (
-                  <tr key={`${r.employeeUuid}-${r.projectName ?? "none"}-${idx}`} className="border-t border-border/40 hover:bg-muted/20">
-                    <td className="px-3 py-2 tabular-nums text-muted-foreground">{(desigPage - 1) * desigPageSize + idx + 1}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{r.employeeId || "—"}</td>
-                    <td className="px-3 py-2">
-                      <button type="button" className="font-medium text-foreground underline-offset-2 hover:underline" onClick={() => { setSelectedEmployee(r.employeeId); setDrawerOpen(true); }}>
-                        {r.employeeName}
-                      </button>
-                      {r.multipleProjects ? <span className="ml-2 inline-flex rounded-full bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold text-warning">Multiple Projects ({r.projectCount})</span> : null}
-                    </td>
-                    <td className="px-3 py-2 text-muted-foreground">{r.designation || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">
-                      {r.projectName || "—"}
-                      {r.projectName && (!r.projectStartDate && !r.projectEndDate) ? <span className="ml-2 inline-flex rounded-full bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold text-warning">Unmatched / review</span> : null}
-                    </td>
-                    <td className="px-3 py-2 text-muted-foreground">{r.projectStartDate || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{r.projectEndDate || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{r.manager || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{r.workMode || "—"}</td>
-                  </tr>
-                ))}
+                  <tr><td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">No employees found for this designation in the current scope.</td></tr>
+                ) : desigRows.map((r, idx) => {
+                  const e = model.allEmployees.find((emp) => emp.id === r.employeeId) || model.employees.find((emp) => emp.id === r.employeeId);
+                  const slot = (n: number) => e?.projectHistory?.find((h) => h.slot === n)?.projectName || "—";
+                  const cell = (v: unknown) => {
+                    const s = String(v ?? "").trim();
+                    return s && s !== "-" ? s : "—";
+                  };
+                  return (
+                    <tr key={`${r.employeeUuid}-${r.projectName ?? "none"}-${idx}`} className="border-t border-border/40 hover:bg-muted/20">
+                      <td className="px-3 py-2 tabular-nums text-muted-foreground">{(desigPage - 1) * desigPageSize + idx + 1}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.sourceEmployeeId || r.employeeId)}</td>
+                      <td className="px-3 py-2">
+                        <button type="button" className="font-medium text-foreground underline-offset-2 hover:underline" onClick={() => { setSelectedEmployee(r.employeeId); setDrawerOpen(true); }}>
+                          {cell(e?.name || r.employeeName)}
+                        </button>
+                        {r.multipleProjects ? <span className="ml-2 inline-flex rounded-full bg-warning/15 px-1.5 py-0.5 text-[9px] font-semibold text-warning">Multiple Projects ({r.projectCount})</span> : null}
+                      </td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.managerName || r.manager)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.lob || r.projectName)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.employmentCategory)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.officialEmail || e?.email)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.designation || r.designation)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.workMode || r.workMode)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.normalizedLocation || e?.location)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.joinedOn)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.employmentEndDate)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.sapStatus)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.firstLwd || e?.firstLwdRaw)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.secondLwd || e?.secondLwdRaw)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.thirdLwd || e?.thirdLwdRaw)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(1)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(2)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(3)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(4)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(5)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.language)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.opsComments)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">—</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1500,20 +1532,20 @@ export default function WorkforcePage() {
           </div>
 
           <div className="min-h-0 flex-1 overflow-auto rounded border border-border/60">
-            <table className="w-full min-w-[520px] text-xs">
+            <table className="w-full min-w-[2200px] text-xs">
               <thead>
                 <tr className="bg-muted/20 text-left">
-                  {["S.No.", "Employee Name", "Designation", "Work Mode"].map((h) => (
+                  {["S.No","EMP ID","Name","Manager","Current Project","Role","Official Email ID","Designation","Work Mode","Work Location","Start Date","End date","SAP Status","1st LWD","2nd LWD","3rd LWD","Project 1","Project 2","Project 3","Project 4","Project 5","Language","Ops Comments","ACTIONS"].map((h) => (
                     <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {pbLoading ? (
-                  <tr><td colSpan={4} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading employee breakdown…</td></tr>
+                  <tr><td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading employee breakdown…</td></tr>
                 ) : pbError ? (
                   <tr>
-                    <td colSpan={4} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                    <td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">
                       {pbError}
                       {pbProject ? (
                         <button type="button" className="ml-2 cursor-pointer font-medium text-primary hover:underline" onClick={() => void loadProjectEmployees(pbProject)}>Retry</button>
@@ -1522,18 +1554,46 @@ export default function WorkforcePage() {
                   </tr>
                 ) : pbPageRows.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                    <td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">
                       {pbEmployees.length === 0 ? "No employees are currently assigned to this project." : "No employees match your search."}
                     </td>
                   </tr>
-                ) : pbPageRows.map((e, idx) => (
-                  <tr key={`${e.id}-${idx}`} className="border-t border-border/40 hover:bg-muted/20">
-                    <td className="px-3 py-2 tabular-nums text-muted-foreground">{(pbSafePage - 1) * PB_PAGE_SIZE + idx + 1}</td>
-                    <td className="px-3 py-2 font-medium text-foreground">{e.employeeName || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.designation || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{e.workMode || "—"}</td>
-                  </tr>
-                ))}
+                ) : pbPageRows.map((r, idx) => {
+                  const e = model.allEmployees.find((emp) => emp.id === r.employeeId) || model.employees.find((emp) => emp.id === r.employeeId);
+                  const slot = (n: number) => e?.projectHistory?.find((h) => h.slot === n)?.projectName || "—";
+                  const cell = (v: unknown) => {
+                    const s = String(v ?? "").trim();
+                    return s && s !== "-" ? s : "—";
+                  };
+                  return (
+                    <tr key={`${r.id}-${idx}`} className="border-t border-border/40 hover:bg-muted/20">
+                      <td className="px-3 py-2 tabular-nums text-muted-foreground">{(pbSafePage - 1) * PB_PAGE_SIZE + idx + 1}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.sourceEmployeeId || r.employeeId)}</td>
+                      <td className="px-3 py-2 font-medium text-foreground">{cell(e?.name || r.employeeName)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.managerName)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.lob || pbProject?.name)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.employmentCategory)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.officialEmail || e?.email)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.designation || r.designation)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.workMode || r.workMode)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.normalizedLocation || e?.location)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.joinedOn)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.employmentEndDate)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.sapStatus)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.firstLwd || e?.firstLwdRaw)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.secondLwd || e?.secondLwdRaw)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.thirdLwd || e?.thirdLwdRaw)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(1)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(2)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(3)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(4)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{slot(5)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.language)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">{cell(e?.opsComments)}</td>
+                      <td className="px-3 py-2 text-muted-foreground">—</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1581,6 +1641,7 @@ export default function WorkforcePage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All categories</SelectItem>
+                <SelectItem value="tech">Tech</SelectItem>
                 <SelectItem value="english">English</SelectItem>
                 <SelectItem value="multilingual">Multilingual</SelectItem>
               </SelectContent>
@@ -1638,38 +1699,58 @@ export default function WorkforcePage() {
           </div>
 
           <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
-            <table className="w-full min-w-[1180px] text-xs">
+            <table className="w-full min-w-[2200px] text-xs">
               <thead>
                 <tr className="bg-muted/20 text-left">
-                  {["Employee Name", "Employee ID", "Designation", "Project", "Manager", "Work Mode", "English", "Multilingual"].map((h) => (
+                  {["S.No","EMP ID","Name","Manager","Current Project","Role","Official Email ID","Designation","Work Mode","Work Location","Start Date","End date","SAP Status","1st LWD","2nd LWD","3rd LWD","Project 1","Project 2","Project 3","Project 4","Project 5","Language","Ops Comments","ACTIONS"].map((h) => (
                     <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {languageLoading ? (
-                  <tr><td colSpan={8} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading language records…</td></tr>
+                  <tr><td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading language records…</td></tr>
                 ) : languageError ? (
                   <tr>
-                    <td colSpan={8} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                    <td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">
                       {languageError}
                       <button type="button" className="ml-2 cursor-pointer font-medium text-primary hover:underline" onClick={() => void loadLanguageBreakdown({ page: languagePage, search: languageSearch, category: languageCategory, project: languageProject, designation: languageDesignation, manager: languageManager, workMode: languageWorkMode })}>Retry</button>
                     </td>
                   </tr>
                 ) : languageRows.length === 0 ? (
-                  <tr><td colSpan={8} className="px-3 py-10 text-center text-sm text-muted-foreground">{languageSearch.trim() || languageCategory !== "all" || languageProject !== "all" || languageDesignation !== "all" || languageManager !== "all" || languageWorkMode !== "all" ? "No employees match the selected filters." : "No language information is available for the current workforce scope."}</td></tr>
-                ) : languageRows.map((row, idx) => (
-                  <tr key={`${row.employeeId ?? "emp"}-${idx}`} className="border-t border-border/40 hover:bg-muted/20">
-                    <td className="px-3 py-2 font-medium text-foreground">{row.employeeName || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{row.employeeId || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{row.designation || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{row.projectName || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{row.manager || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{row.workMode || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{row.english || "—"}</td>
-                    <td className="px-3 py-2 text-muted-foreground">{row.multilingual || "—"}</td>
+                  <tr><td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">{languageSearch.trim() || languageCategory !== "all" || languageProject !== "all" || languageDesignation !== "all" || languageManager !== "all" || languageWorkMode !== "all" ? "No employees match the selected filters." : "No language information is available for the current workforce scope."}</td></tr>
+                ) : languageRows.map((row, idx) => {
+                  const e = model.allEmployees.find((emp) => emp.id === (row.employeeCode || row.employeeId) || emp.sourceEmployeeId === row.employeeId) || model.employees.find((emp) => emp.id === (row.employeeCode || row.employeeId));
+                  const slot = (n: number) => e?.projectHistory?.find((h) => h.slot === n)?.projectName || "—";
+                  const cell = (v: unknown) => { const s = String(v ?? "").trim(); return s && s !== "-" ? s : "—"; };
+                  return (
+                  <tr key={`${row.employeeCode ?? row.employeeId ?? "emp"}-${idx}`} className="border-t border-border/40 hover:bg-muted/20">
+                    <td className="px-3 py-2 text-muted-foreground">{(languagePage - 1) * LANGUAGE_PAGE_SIZE + idx + 1}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.sourceEmployeeId || row.employeeId)}</td>
+                    <td className="px-3 py-2 font-medium text-foreground">{cell(e?.name || row.employeeName)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.managerName || row.manager)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.lob || row.projectName)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.employmentCategory)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.officialEmail || e?.email)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.designation || row.designation)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.workMode || row.workMode)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.normalizedLocation || e?.location)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.joinedOn)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.employmentEndDate)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.sapStatus)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.firstLwd || e?.firstLwdRaw)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.secondLwd || e?.secondLwdRaw)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.thirdLwd || e?.thirdLwdRaw)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{slot(1)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{slot(2)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{slot(3)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{slot(4)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{slot(5)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.language || row.english || row.multilingual)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">{cell(e?.opsComments)}</td>
+                    <td className="px-3 py-2 text-muted-foreground">—</td>
                   </tr>
-                ))}
+                );})}
               </tbody>
             </table>
           </div>

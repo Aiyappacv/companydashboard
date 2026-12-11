@@ -42,6 +42,7 @@ from app.services.employee_directory_admin import (
     validate_custom_value,
     _slugify_key,
 )
+from app.services.employment import lifecycle_for_orm_employee
 
 router = APIRouter(prefix="/employees", tags=["employees"])
 
@@ -65,7 +66,7 @@ def _serialize_directory_employee(e: Employee, custom_values: dict[str, str | No
         "designation": e.designation.name if e.designation else "",
         "employmentType": _et(),
         "employmentCategory": e.employment_category or "",
-        "employmentLifecycle": e.employment_status.value if e.employment_status else "ACTIVE",
+        "employmentLifecycle": lifecycle_for_orm_employee(e),
         "location": e.location.name if e.location else (e.location_name or ""),
         "workLocation": e.location_name or (e.location.name if e.location else ""),
         "normalizedLocation": e.normalized_location,
@@ -367,10 +368,9 @@ def export_employees(
     db: Session = Depends(get_db),
     _user=Depends(require_permissions("employees.read")),
 ):
-    """Export the current employee directory as .xlsx (DB-backed)."""
-    from openpyxl import Workbook
+    """Export employee directory records as a standardised .xlsx (DB-backed)."""
+    from app.services.employee_export import build_employee_export_workbook
 
-    fields = list_custom_fields(db)
     q = (
         select(Employee)
         .options(
@@ -387,58 +387,47 @@ def export_employees(
         if codes:
             q = q.where(Employee.employee_code.in_(codes))
     rows = db.execute(q).unique().scalars().all()
-    custom_map = custom_values_for_employees(db, [e.id for e in rows])
 
-    headers = [c["label"] for c in SYSTEM_EMPLOYEE_COLUMNS] + [f.label for f in fields]
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Employee Directory"
-    ws.append(headers)
-
-    def slot(e: Employee, n: int) -> str:
-        for h in e.project_history or []:
-            if h.slot == n:
-                return h.project_name_snapshot or ""
-        return ""
-
+    employees: list[dict] = []
     for e in rows:
-        base = {
-            "S.No": e.source_sno,
-            "EMP ID": e.source_employee_id or e.employee_code,
-            "Name": e.full_name,
-            "Manager": e.manager_name or (e.manager.full_name if e.manager else ""),
-            "Current Project": e.lob or "",
-            "Role": e.employment_category or "",
-            "Official Email ID": e.official_email or e.email,
-            "Designation": e.designation.name if e.designation else "",
-            "Work Mode": e.work_mode or "",
-            "Work Location": e.location_name or (e.location.name if e.location else ""),
-            "Start Date": e.joined_on.isoformat() if e.joined_on else "",
-            "End date": e.employment_end_date.isoformat() if e.employment_end_date else "",
-            "SAP Status": e.sap_status or "",
-            "1st LWD": e.first_lwd.isoformat() if e.first_lwd else (e.first_lwd_raw or ""),
-            "2nd LWD": e.second_lwd.isoformat() if e.second_lwd else (e.second_lwd_raw or ""),
-            "3rd LWD": e.third_lwd.isoformat() if e.third_lwd else (e.third_lwd_raw or ""),
-            "Project 1": slot(e, 1),
-            "Project 2": slot(e, 2),
-            "Project 3": slot(e, 3),
-            "Project 4": slot(e, 4),
-            "Project 5": slot(e, 5),
-            "Language": e.language or "",
-            "Ops Comments": e.ops_comments or "",
-        }
-        row = [base.get(h, "") for h in [c["label"] for c in SYSTEM_EMPLOYEE_COLUMNS]]
-        cv = custom_map.get(str(e.id), {})
-        for f in fields:
-            row.append(cv.get(str(f.id)) or "")
-        ws.append(row)
+        employees.append({
+            "id": e.employee_code,
+            "employeeCode": e.employee_code,
+            "sourceEmployeeId": e.source_employee_id,
+            "name": e.full_name,
+            "managerName": e.manager_name or (e.manager.full_name if e.manager else None),
+            "lob": e.lob,
+            "currentProject": e.lob,
+            "employmentCategory": e.employment_category,
+            "role": e.employment_category,
+            "officialEmail": e.official_email or e.email,
+            "email": e.email,
+            "designation": e.designation.name if e.designation else "",
+            "workMode": e.work_mode,
+            "location": e.location.name if e.location else (e.location_name or ""),
+            "workLocation": e.location_name or (e.location.name if e.location else ""),
+            "normalizedLocation": e.normalized_location,
+            "joinedOn": e.joined_on.isoformat() if e.joined_on else None,
+            "employmentEndDate": e.employment_end_date.isoformat() if e.employment_end_date else None,
+            "sapStatus": e.sap_status,
+            "firstLwd": e.first_lwd.isoformat() if e.first_lwd else None,
+            "secondLwd": e.second_lwd.isoformat() if e.second_lwd else None,
+            "thirdLwd": e.third_lwd.isoformat() if e.third_lwd else None,
+            "firstLwdRaw": e.first_lwd_raw,
+            "secondLwdRaw": e.second_lwd_raw,
+            "thirdLwdRaw": e.third_lwd_raw,
+            "projectHistory": [
+                {"slot": h.slot, "projectName": h.project_name_snapshot}
+                for h in sorted(e.project_history or [], key=lambda x: x.slot)
+            ],
+            "language": e.language,
+            "opsComments": e.ops_comments,
+        })
 
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
+    content = build_employee_export_workbook(employees, sheet_name="Employee Directory")
     filename = f"employee-directory-{utcnow().strftime('%Y%m%d-%H%M%S')}.xlsx"
     return Response(
-        content=buf.getvalue(),
+        content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

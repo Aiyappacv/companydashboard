@@ -1,3 +1,5 @@
+from datetime import date, timedelta
+
 from app.services.calculations import (
     compute_capacity_plan,
     compute_project_metrics,
@@ -6,6 +8,7 @@ from app.services.calculations import (
     is_inactive_employee,
 )
 from app.services.demo_data import DEFAULT_CAPACITY_ASSUMPTIONS, create_base_snapshot
+from app.services.employment import employment_ended
 
 
 def test_demo_snapshot_counts():
@@ -42,3 +45,25 @@ def test_employee_status_counts_treat_on_leave_as_active():
     assert is_inactive_employee({"employmentLifecycle": "EXITED"}) is True
     assert is_inactive_employee({"employmentLifecycle": "ON_LEAVE"}) is False
     assert is_inactive_employee({}) is False
+
+
+def test_last_working_date_drives_inactive_status():
+    today = date.today()
+    past = (today - timedelta(days=1)).isoformat()
+    future = (today + timedelta(days=1)).isoformat()
+
+    assert employment_ended(first_lwd=past) is True
+    assert employment_ended(first_lwd=today.isoformat()) is False
+    assert employment_ended(first_lwd=past, third_lwd=future) is False
+    assert employment_ended(employment_end_date=past) is True
+    assert employment_ended(first_lwd=future, employment_end_date=past) is False
+    # A later directory End date overrides an older staged LWD (contract extension).
+    assert employment_ended(third_lwd=past, employment_end_date=future) is False
+    assert is_inactive_employee({"employmentLifecycle": "ACTIVE", "thirdLwd": past}) is True
+    assert is_inactive_employee({"employmentLifecycle": "ACTIVE", "thirdLwd": future}) is False
+    assert (
+        is_inactive_employee(
+            {"employmentLifecycle": "ACTIVE", "thirdLwd": past, "employmentEndDate": future}
+        )
+        is False
+    )

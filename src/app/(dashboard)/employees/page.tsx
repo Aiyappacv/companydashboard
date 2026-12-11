@@ -196,9 +196,9 @@ export default function EmployeeDirectoryPage() {
   const [importFile, setImportFile] = React.useState<File | null>(null);
   const [importPreview, setImportPreview] = React.useState<Record<string, unknown> | null>(null);
   const [pivotData, setPivotData] = React.useState<Record<string, unknown> | null>(null);
+  const [importResultTab, setImportResultTab] = React.useState<"added" | "skipped" | "conflicts">("added");
   const [importing, setImporting] = React.useState(false);
   const [committing, setCommitting] = React.useState(false);
-  const [conflictResolution, setConflictResolution] = React.useState<"skip_conflicts" | "">("");
   const [visible, setVisible] = React.useState<ColumnVisibility>(INITIAL_VISIBILITY);
   const table = useTableState<SortKey>("name");
 
@@ -757,19 +757,48 @@ export default function EmployeeDirectoryPage() {
     }
   }
 
+  const importRequestRef = React.useRef(0);
+  const importFileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  function resetImportSession(opts?: { keepFile?: boolean }) {
+    importRequestRef.current += 1; // invalidate any in-flight preview/import response
+    setImportPreview(null);
+    setImportResultTab("added");
+    setImporting(false);
+    setCommitting(false);
+    if (!opts?.keepFile) {
+      setImportFile(null);
+      if (importFileInputRef.current) importFileInputRef.current.value = "";
+    }
+  }
+
+  function handleImportFileSelected(file: File | null) {
+    // Every selection starts a fresh import session (new file, new preview, new batch).
+    resetImportSession({ keepFile: true });
+    setImportFile(file);
+    // Reset DOM value so selecting the same file again triggers onChange and a fresh preview.
+    if (importFileInputRef.current) importFileInputRef.current.value = "";
+  }
+
   async function runHeadcountPreview() {
     if (!importFile) return;
+    const requestId = ++importRequestRef.current;
+    const fileBeingPreviewed = importFile;
     setImporting(true);
+    setImportPreview(null);
     try {
       const fd = new FormData();
-      fd.append("file", importFile);
+      fd.append("file", fileBeingPreviewed);
       const res = await apiFetch<{ data: Record<string, unknown> }>("/imports/employees/preview", { method: "POST", body: fd });
+      // Ignore stale responses (user selected another file / reset session).
+      if (requestId !== importRequestRef.current) return;
       setImportPreview(res.data);
       toast.success("Preview ready", { description: `${(res.data.summary as Record<string, unknown> | undefined)?.totalRows ?? 0} rows validated. Review before committing.` });
     } catch (err: unknown) {
+      if (requestId !== importRequestRef.current) return;
       toast.error("Preview failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
-      setImporting(false);
+      if (requestId === importRequestRef.current) setImporting(false);
     }
   }
 
@@ -789,31 +818,36 @@ export default function EmployeeDirectoryPage() {
       toast.error("No valid rows to import", { description: "Fix the source file or review errors, then run preview again." });
       return;
     }
-    if (conflictRows > 0 && conflictResolution !== "skip_conflicts") {
-      toast.error("Resolve conflicts before import", { description: "Existing EMP ID/email conflicts were detected. Choose 'Skip conflicting rows (import new valid rows only)'." });
-      return;
-    }
-
+    const requestId = importRequestRef.current;
+    const batchId = String(importPreview.batchId);
     setCommitting(true);
     try {
       const fd = new FormData();
-      fd.append("batchId", String(importPreview.batchId));
-      if (conflictRows > 0) fd.append("conflictResolution", conflictResolution);
+      fd.append("batchId", batchId);
+      // No-overwrite policy: always skip conflicting existing rows and import only new valid rows.
+      if (conflictRows > 0) fd.append("conflictResolution", "skip_conflicts");
       const res = await apiFetch<{ data: Record<string, unknown> }>("/imports/employees/commit", { method: "POST", body: fd });
+      if (requestId !== importRequestRef.current) return; // stale (user started a new import session)
       const data = (res.data || {}) as Record<string, unknown>;
       const inserted = Number(data.inserted ?? 0);
       const updated = Number(data.updated ?? 0);
       const skipped = Number(data.skipped ?? 0);
       const conflicts = Array.isArray(data.conflicts) ? data.conflicts.length : 0;
       setImportPreview((prev) => ({ ...(prev || {}), ...(data || {}), committed: true }));
+      const insertedCount = Number((data || {}).inserted ?? 0);
+      setImportResultTab(insertedCount > 0 ? "added" : "skipped");
       await refresh();
+      // Notify other dashboard views (project headcount/workforce panels) to refetch.
+      window.dispatchEvent(new CustomEvent("dashboard:data-mutated"));
+      window.dispatchEvent(new CustomEvent("dashboard:data-refreshed"));
       toast.success("Import completed", {
-        description: `Inserted ${inserted}, updated ${updated}, skipped ${skipped}, failed ${errorRows}. Conflicts handled: ${conflicts}.`,
+        description: `Added ${inserted}, updated ${updated}, skipped ${skipped}, failed ${errorRows}. Conflicts handled: ${conflicts}.`,
       });
     } catch (err: unknown) {
+      if (requestId !== importRequestRef.current) return;
       toast.error("Import failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
-      setCommitting(false);
+      if (requestId === importRequestRef.current) setCommitting(false);
     }
   }
 
@@ -1170,7 +1204,7 @@ export default function EmployeeDirectoryPage() {
         )}
       </Panel>
 
-      <Dialog open={importOpen} onOpenChange={(o) => { setImportOpen(o); if (o) { void loadPivotData(); } if (!o) { setImportFile(null); setImportPreview(null); setConflictResolution(""); } }}>
+      <Dialog open={importOpen} onOpenChange={(o) => { setImportOpen(o); if (o) { void loadPivotData(); } if (!o) { resetImportSession(); } }}>
         <DialogContent className="max-w-5xl sm:max-w-5xl max-h-[calc(100dvh-2rem)] overflow-hidden flex flex-col gap-0 p-0">
           <DialogHeader className="px-5 pt-5 pb-3 border-b border-border/60 shrink-0">
             <DialogTitle>Import Employee Directory</DialogTitle>
@@ -1183,11 +1217,21 @@ export default function EmployeeDirectoryPage() {
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
               <div className="space-y-1">
                 <div className="font-medium text-foreground">1. Select workbook</div>
-                <Input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => { setImportFile(e.target.files?.[0] ?? null); setImportPreview(null); setConflictResolution(""); }} />
-                {importFile ? <div className="text-[10px] text-muted-foreground">Selected: {importFile.name}</div> : null}
+                <Input ref={importFileInputRef} type="file" accept=".xlsx,.xls,.csv" onChange={(e) => { handleImportFileSelected(e.target.files?.[0] ?? null); }} />
+                <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+                  <span>{importFile ? <>Selected: <span className="font-medium text-foreground">{importFile.name}</span></> : "No file selected. Choose an Excel/CSV file to begin."}</span>
+                  {importFile ? (
+                    <button type="button" className="font-medium text-primary hover:underline" onClick={() => resetImportSession()} disabled={importing || committing}>
+                      Clear selection
+                    </button>
+                  ) : null}
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  Selecting a new file replaces the previous file and starts a fresh preview/import batch.
+                </div>
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="outline" onClick={runHeadcountPreview} disabled={!importFile || importing || committing}>
+                <Button size="sm" variant="outline" onClick={() => void runHeadcountPreview()} disabled={!importFile || importing || committing}>
                   {importing ? "Validating…" : importPreview ? "Re-run preview" : "Preview & validate"}
                 </Button>
               </div>
@@ -1205,8 +1249,7 @@ export default function EmployeeDirectoryPage() {
               const skipped = importPreview.skipped;
               const updated = importPreview.updated;
               const committed = importPreview.committed === true;
-              const hasBlockingConflicts = conflictRows > 0 && conflictResolution !== "skip_conflicts";
-              const canImport = !!importPreview.batchId && !committing && !committed && !hasBlockingConflicts && validRows > 0;
+              const canImport = !!importPreview.batchId && !committing && !committed && validRows > 0;
               return (
                 <div className="rounded-md border border-border/60 bg-muted/10 p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1237,20 +1280,13 @@ export default function EmployeeDirectoryPage() {
                   {reviewRows > 0 || conflictRows > 0 ? (
                     <div className="rounded border border-warning/30 bg-warning/5 px-2 py-1.5 text-[11px] text-warning">
                       {reviewRows > 0 ? `${reviewRows} row(s) have warnings/review flags (non-blocking). ` : ""}
-                      {conflictRows > 0 ? `${conflictRows} conflict row(s) match existing employees by EMP ID/email (append-only; existing records are never overwritten).` : "Warnings do not block import of valid rows."}
+                      {conflictRows > 0 ? `${conflictRows} conflict row(s) match existing employees by EMP ID/email. Existing records will not be overwritten; select conflict resolution to import only new valid rows.` : "Warnings do not block import of valid rows."}
                     </div>
                   ) : null}
                   {conflictRows > 0 ? (
                     <div className="rounded-md border border-warning/40 bg-warning/5 p-3 text-[11px]">
-                      <div className="font-medium text-warning">Conflict resolution required</div>
-                      <p className="mt-1 text-muted-foreground">Choose how to handle conflicting rows before importing.</p>
-                      <div className="mt-2 flex items-center gap-2">
-                        <span className="text-muted-foreground">Conflict resolution:</span>
-                        <select className="h-8 rounded border bg-background px-2 text-[11px]" value={conflictResolution} onChange={(e) => setConflictResolution(e.target.value as "skip_conflicts" | "")}>
-                          <option value="">Select resolution…</option>
-                          <option value="skip_conflicts">Skip conflicting rows (import new valid rows only)</option>
-                        </select>
-                      </div>
+                      <div className="font-medium text-warning">Existing records detected (no overwrite)</div>
+                      <p className="mt-1 text-muted-foreground">{conflictRows} row(s) match existing employees by EMP ID/email. These rows will be skipped automatically. Only genuinely new valid rows will be imported.</p>
                     </div>
                   ) : null}
 
@@ -1300,6 +1336,68 @@ export default function EmployeeDirectoryPage() {
                     </div>
                   ))}
                 </div>
+
+                {importPreview.committed === true ? (() => {
+                  const insertedRows = (Array.isArray(importPreview.insertedRows) ? importPreview.insertedRows : []) as Array<Record<string, unknown>>;
+                  const skippedRows = (Array.isArray(importPreview.skippedRows) ? importPreview.skippedRows : []) as Array<Record<string, unknown>>;
+                  const conflicts = (Array.isArray(importPreview.conflicts) ? importPreview.conflicts : []) as Array<Record<string, unknown>>;
+                  const tabs = [
+                    { key: "added" as const, label: `Added (${insertedRows.length})` },
+                    { key: "skipped" as const, label: `Skipped (${skippedRows.length})` },
+                    { key: "conflicts" as const, label: `Conflicts (${conflicts.length})` },
+                  ];
+                  const rows = importResultTab === "added" ? insertedRows : importResultTab === "skipped" ? skippedRows : conflicts;
+                  return (
+                    <div className="space-y-2 rounded-lg border border-border/60 bg-background p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-medium text-foreground">Import details</div>
+                          <div className="text-[10px] text-muted-foreground">Review what was added/skipped. Existing records were not overwritten.</div>
+                        </div>
+                        <Button size="sm" variant="outline" onClick={() => { setImportOpen(false); resetImportSession(); }}>Close</Button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {tabs.map((t) => (
+                          <button
+                            key={t.key}
+                            type="button"
+                            onClick={() => setImportResultTab(t.key)}
+                            className={["rounded-md border px-2.5 py-1 text-[10px] font-medium", importResultTab === t.key ? "border-primary/30 bg-primary/5 text-primary" : "border-border/60 text-muted-foreground hover:bg-muted/40"].join(" ")}
+                          >
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="max-h-64 overflow-auto rounded border border-border/50">
+                        <table className="w-full text-[10px]">
+                          <thead className="sticky top-0 bg-muted/30">
+                            <tr>
+                              {["Row","EMP ID","Name","Email","Project","Manager","Status/Reason"].map((h) => (
+                                <th key={h} className="px-2 py-1.5 text-left font-medium text-muted-foreground">{h}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rows.length === 0 ? (
+                              <tr><td colSpan={7} className="px-2 py-4 text-center text-muted-foreground">No rows in this category.</td></tr>
+                            ) : rows.map((r, idx) => (
+                              <tr key={`${String(r.row ?? idx)}-${String(r.empId ?? r.email ?? idx)}`} className="border-t border-border/40">
+                                <td className="px-2 py-1.5">{String(r.row ?? "—")}</td>
+                                <td className="px-2 py-1.5">{String(r.empId ?? "—")}</td>
+                                <td className="px-2 py-1.5">{String(r.name ?? "—")}</td>
+                                <td className="px-2 py-1.5">{String(r.email ?? "—")}</td>
+                                <td className="px-2 py-1.5">{String(r.currentProject ?? "—")}</td>
+                                <td className="px-2 py-1.5">{String(r.manager ?? "—")}</td>
+                                <td className="px-2 py-1.5">{String(r.reason ?? r.action ?? "—")}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })() : null}
+
                 {(() => {
                   const mark = importPreview.markHcSplit as
                     | {
@@ -1528,10 +1626,8 @@ export default function EmployeeDirectoryPage() {
             const summary = (importPreview?.summary as Record<string, unknown> | undefined) ?? {};
             const reconciliation = (importPreview?.reconciliation as Record<string, unknown> | undefined) ?? {};
             const validRows = Number(summary.validRows ?? reconciliation.validRows ?? 0);
-            const conflictRows = Number(summary.conflictRows ?? reconciliation.conflictRows ?? 0);
             const committed = importPreview?.committed === true;
-            const hasBlockingConflicts = conflictRows > 0 && conflictResolution !== "skip_conflicts";
-            const canImport = !!importPreview?.batchId && !committing && !committed && !hasBlockingConflicts && validRows > 0;
+            const canImport = !!importPreview?.batchId && !committing && !committed && validRows > 0;
             return (
               <DialogFooter className="sticky bottom-0 z-10 mt-0 shrink-0 border-t bg-background/95 px-5 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/85">
                 <div className="mr-auto text-[10.5px] text-muted-foreground">
@@ -1539,18 +1635,16 @@ export default function EmployeeDirectoryPage() {
                     ? "Import complete. You can close this dialog."
                     : !importPreview?.batchId
                       ? "Preview required before import."
-                      : hasBlockingConflicts
-                        ? "Resolve conflicts to enable import."
-                        : validRows > 0
+                      : validRows > 0
                           ? `${validRows} valid row(s) ready to import.`
                           : "No valid rows to import."}
                 </div>
                 {!committed ? (
-                  <Button variant="ghost" onClick={() => { setImportPreview(null); setConflictResolution(""); }} disabled={committing || importing || !importPreview}>
+                  <Button variant="ghost" onClick={() => { resetImportSession({ keepFile: true }); }} disabled={committing || importing || !importPreview}>
                     Back
                   </Button>
                 ) : null}
-                <Button variant="outline" onClick={() => { setImportOpen(false); setImportFile(null); setImportPreview(null); setConflictResolution(""); }} disabled={committing || importing}>
+                <Button variant="outline" onClick={() => { setImportOpen(false); resetImportSession(); }} disabled={committing || importing}>
                   {committed ? "Close" : "Cancel"}
                 </Button>
                 {!committed ? (

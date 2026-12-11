@@ -141,13 +141,16 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     const tick = () => {
       if (document.visibilityState === "visible") void refresh({ silent: true });
     };
+    const onMutated = () => { void refresh({ silent: true }); };
     const id = window.setInterval(tick, 10000);
     window.addEventListener("focus", tick);
     document.addEventListener("visibilitychange", tick);
+    window.addEventListener("dashboard:data-mutated", onMutated);
     return () => {
       window.clearInterval(id);
       window.removeEventListener("focus", tick);
       document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("dashboard:data-mutated", onMutated);
     };
   }, [authLoading, user, refresh]);
 

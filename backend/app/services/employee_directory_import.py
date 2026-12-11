@@ -16,6 +16,24 @@ from datetime import date, datetime
 from typing import Any
 
 from openpyxl import load_workbook
+
+
+def _safe_load_workbook(content: bytes):
+    try:
+        return load_workbook(io.BytesIO(content), data_only=True)
+    except TypeError as e:
+        # Some workbooks contain pivot-cache extensions where Extension.uri is None.
+        # openpyxl's descriptor rejects None; relax and retry once.
+        if "Extension" in str(e) and "uri" in str(e):
+            try:
+                from openpyxl.descriptors.excel import Extension
+                from openpyxl.descriptors.base import String
+                if hasattr(Extension, "uri"):
+                    Extension.uri = String(allow_none=True)
+                return load_workbook(io.BytesIO(content), data_only=True)
+            except Exception:
+                pass
+        raise
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -38,6 +56,7 @@ from app.models.enums import (
     ImportRowStatus,
     ImportStatus,
 )
+from app.services.employment import lifecycle_for_dates
 
 DIRECTORY_SHEET = "Dashboard_Template"
 MARK_HC_SHEET = "Mark_HC_Split"
@@ -512,7 +531,7 @@ def read_employee_directory_workbook(content: bytes) -> dict | None:
     """Return parsed workbook data when ``Dashboard_Template`` is present."""
 
     try:
-        wb = load_workbook(io.BytesIO(content), data_only=True)
+        wb = _safe_load_workbook(content)
     except Exception:
         return None
     ws = _find_sheet(wb, DIRECTORY_SHEET)
@@ -905,24 +924,28 @@ def build_directory_preview(db: Session, workbook: dict) -> dict:
         emp_id = normalized.get("source_employee_id")
         email = normalized.get("official_email")
         existing = existing_by_emp.get(emp_id) if emp_id else None
+        matched_by = "emp_id" if existing is not None else None
         if existing is None and email:
             existing = existing_by_email.get(email.lower())
+            if existing is not None:
+                matched_by = "email"
         normalized["_existingEmployeeCode"] = existing.employee_code if existing else None
+        normalized["_matchedBy"] = matched_by
         if row["status"] == "error":
             normalized["_action"] = "skip"
             skipped_candidates += 1
         elif existing:
-            # Append-only import: existing records are conflicts and are never overwritten.
+            # No overwriting: existing EMP ID/email match is a conflict (skipped). No duplicates created.
             normalized["_action"] = "conflict"
             row["status"] = "review"
             row.setdefault("warnings", []).append({
                 "column": "EMP ID/Official Email ID",
                 "code": "conflict_existing_employee",
-                "message": f"Existing employee {existing.employee_code} matches this row (matched by {'EMP ID' if emp_id and existing.source_employee_id == emp_id else 'official email'}). Import is append-only; row will be skipped unless the conflict is removed.",
+                "message": f"Existing employee {existing.employee_code} matches this row (matched by {'EMP ID' if matched_by == 'emp_id' else 'official email'}). No overwrite; row will be skipped unless conflict resolution is selected.",
                 "severity": "warning",
             })
             normalized["needs_review"] = True
-            normalized["review_reason"] = ((normalized.get("review_reason") or "") + "; conflicts with existing employee record").strip("; ")
+            normalized["review_reason"] = ((normalized.get("review_reason") or "") + "; conflicts with existing employee record (no overwrite)").strip("; ")
             skipped_candidates += 1
         else:
             normalized["_action"] = "insert"
@@ -1177,6 +1200,9 @@ def commit_employee_directory(
 ) -> dict:
     inserted = updated = skipped = 0
     conflicts: list[dict[str, Any]] = []
+    inserted_rows: list[dict[str, Any]] = []
+    updated_rows: list[dict[str, Any]] = []
+    skipped_rows: list[dict[str, Any]] = []
     created_designations: set[str] = set()
     created_locations: set[str] = set()
     unresolved_projects: set[str] = set()
@@ -1192,14 +1218,26 @@ def commit_employee_directory(
             status = row.get("status") or normalized.get("_previewStatus")
             action = normalized.get("_action")
             if status == "error" or action == "conflict":
-                # Append-only import: never overwrite existing employee records.
+                # No-overwrite import: never overwrite existing employee records.
                 if action == "conflict":
-                    conflicts.append({
+                    conflict = {
                         "empId": normalized.get("source_employee_id"),
                         "email": (normalized.get("official_email") or "").strip().lower(),
+                        "name": normalized.get("employee_name"),
                         "row": normalized.get("source_row_number"),
-                        "reason": "Existing employee record conflict (append-only import; no overwrite)",
+                        "reason": "Existing employee record conflict (no overwrite, no duplicate)",
                         "existingEmployeeCode": normalized.get("_existingEmployeeCode"),
+                    }
+                    conflicts.append(conflict)
+                    skipped_rows.append({**conflict, "action": "skipped_conflict"})
+                else:
+                    skipped_rows.append({
+                        "empId": normalized.get("source_employee_id"),
+                        "email": (normalized.get("official_email") or "").strip().lower(),
+                        "name": normalized.get("employee_name"),
+                        "row": normalized.get("source_row_number"),
+                        "reason": "Validation error / invalid row",
+                        "action": "skipped_error",
                     })
                 skipped += 1
                 continue
@@ -1211,6 +1249,7 @@ def commit_employee_directory(
                 continue
 
             existing = None
+            matched_by = None
             if emp_id:
                 existing = db.execute(
                     select(Employee).where(
@@ -1218,23 +1257,30 @@ def commit_employee_directory(
                         Employee.deleted_at.is_(None),
                     )
                 ).scalars().first()
+                if existing is not None:
+                    matched_by = "emp_id"
             if existing is None:
-                existing = db.execute(
+                email_match = db.execute(
                     select(Employee).where(Employee.email == email, Employee.deleted_at.is_(None))
                 ).scalars().first()
+                if email_match is not None:
+                    existing = email_match
+                    matched_by = "email"
 
-            # Safety net: append-only means existing matches are never updated.
+            # No overwriting: if employee already exists (matched by EMP ID/email), skip it.
             if existing is not None:
-                conflicts.append({
+                conflict = {
                     "empId": emp_id,
                     "email": email,
+                    "name": normalized.get("employee_name"),
                     "row": normalized.get("source_row_number"),
-                    "reason": "Existing employee record conflict (append-only import; no overwrite)",
+                    "reason": f"Existing employee record conflict (matched by {'EMP ID' if matched_by == 'emp_id' else 'official email'}; no overwrite, no duplicate).",
                     "existingEmployeeCode": existing.employee_code,
-                })
+                }
+                conflicts.append(conflict)
+                skipped_rows.append({**conflict, "action": "skipped_conflict"})
                 skipped += 1
                 continue
-
             designation, designation_created = _get_or_create_designation(db, normalized.get("designation_name"))
             if designation_created and designation:
                 created_designations.add(designation.name)
@@ -1295,7 +1341,7 @@ def commit_employee_directory(
             if employment_type is not None:
                 payload["employment_type"] = employment_type
 
-            # Append-only: create a new employee record only when no conflict exists.
+            # No overwriting / no duplicates: insert only genuinely new employee records.
             employee = Employee(
                 id=uuid.uuid4(),
                 employee_code=_unique_employee_code(
@@ -1305,7 +1351,14 @@ def commit_employee_directory(
                 expected_aht_seconds=0,
                 actual_aht_seconds=0,
                 production_progress=0,
-                employment_status=EmployeeLifecycle.ACTIVE,
+                employment_status=EmployeeLifecycle(
+                    lifecycle_for_dates(
+                        first_lwd=normalized.get("first_lwd"),
+                        second_lwd=normalized.get("second_lwd"),
+                        third_lwd=normalized.get("third_lwd"),
+                        employment_end_date=normalized.get("employment_end_date"),
+                    )
+                ),
                 created_by_user_id=actor_user_id,
                 updated_by_user_id=actor_user_id,
                 **payload,
@@ -1313,6 +1366,17 @@ def commit_employee_directory(
             db.add(employee)
             db.flush()
             inserted += 1
+            inserted_rows.append({
+                "empId": employee.source_employee_id or employee.employee_code,
+                "employeeCode": employee.employee_code,
+                "name": employee.full_name,
+                "email": employee.email,
+                "designation": normalized.get("designation_name"),
+                "currentProject": current_project_name,
+                "manager": normalized.get("manager_name"),
+                "row": normalized.get("source_row_number"),
+                "action": "inserted",
+            })
 
             _upsert_project_history(db, employee, normalized.get("project_slots") or [], project_lookup)
             assignment_note = _ensure_current_assignment(
@@ -1374,6 +1438,9 @@ def commit_employee_directory(
         "updated": updated,
         "skipped": skipped,
         "conflicts": conflicts,
+        "insertedRows": inserted_rows,
+        "updatedRowsDetail": updated_rows,
+        "skippedRows": skipped_rows,
         "createdDesignations": sorted(created_designations),
         "createdLocations": sorted(created_locations),
         "unresolvedProjects": sorted(unresolved_projects),

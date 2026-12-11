@@ -33,6 +33,7 @@ from app.services.calculations import (
     progress_series,
 )
 from app.services.date_utils import DATA_AS_OF_ISO, DATA_AS_OF_TIME
+from app.services.employment import lifecycle_for_orm_employee
 
 WORK_TYPE_TO_UI = {
     "voice": "Voice",
@@ -259,7 +260,7 @@ def serialize_employee(
         "expectedAHT": _f(e.expected_aht_seconds),
         "productionProgress": _f(e.production_progress),
         "status": status,
-        "employmentLifecycle": e.employment_status.value if e.employment_status else "ACTIVE",
+        "employmentLifecycle": lifecycle_for_orm_employee(e),
         "joinedOn": _d(e.joined_on),
         "employmentEndDate": _d(e.employment_end_date),
         "workMode": e.work_mode,

@@ -137,6 +137,20 @@ export default function ContractorsPage() {
     }
   }, []);
 
+  const refreshList = React.useCallback(async () => {
+    const [s, r] = await Promise.all([
+      apiFetch<{ data: Summary }>("/contractors/summary"),
+      apiFetch<{ data: ContractorRow[] }>("/contractors"),
+    ]);
+    setSummary(s.data);
+    setRows(r.data || []);
+  }, []);
+
+  function notifyDashboard() {
+    // Keep the workforce Inactive KPI in sync immediately after a closure.
+    window.dispatchEvent(new CustomEvent("dashboard:data-mutated"));
+  }
+
   const filtered = React.useMemo(() => {
     let list = rows;
     if (search.trim()) {
@@ -358,7 +372,8 @@ export default function ContractorsPage() {
                   <Button size="sm" onClick={async () => {
                     try {
                       await apiFetch(`/contractors/${encodeURIComponent(details.employeeId)}/close`, { method: "POST", body: JSON.stringify(closeForm) });
-                      await loadDetails(details.employeeId);
+                      await Promise.all([loadDetails(details.employeeId), refreshList()]);
+                      notifyDashboard();
                       alert("Contract closed / marked inactive.");
                     } catch (e) { console.error(e); alert("Failed to close contract. Check required fields."); }
                   }}>Submit & Mark Inactive</Button>

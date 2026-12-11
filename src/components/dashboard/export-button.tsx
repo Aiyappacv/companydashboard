@@ -3,8 +3,8 @@
 import * as React from "react";
 import { Download } from "lucide-react";
 import { toast } from "sonner";
-import * as XLSX from "xlsx";
 import { Button } from "@/components/ui/button";
+import { downloadXlsx } from "@/lib/export/xlsx";
 import { cn } from "@/lib/utils";
 
 export function ExportButton({
@@ -43,11 +43,8 @@ export function ExportButton({
       });
       return out;
     });
-    const ws = XLSX.utils.json_to_sheet(data, { header: labels });
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Data");
     const outName = filename.replace(/\.csv$/i, ".xlsx").match(/\.xlsx$/i) ? filename.replace(/\.csv$/i, ".xlsx") : `${filename}.xlsx`;
-    XLSX.writeFile(wb, outName);
+    downloadXlsx(data, labels, outName, "Data");
     toast.success("Export ready", {
       description: `${rows.length} rows written to ${outName}.`,
     });
