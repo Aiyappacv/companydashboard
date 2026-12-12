@@ -30,13 +30,14 @@ export function formatWorksheet(
   };
 }
 
-export function downloadXlsx(
-  rows: ExportRow[],
-  headers: string[],
-  filename: string,
-  sheetName = "Export",
-) {
-  const safeRows = rows.map((row) => {
+export type ExportSheet = {
+  name: string;
+  rows: ExportRow[];
+  headers: string[];
+};
+
+function toSafeRows(rows: ExportRow[], headers: string[]) {
+  return rows.map((row) => {
     const out: ExportRow = {};
     for (const header of headers) {
       const v = row[header];
@@ -44,11 +45,29 @@ export function downloadXlsx(
     }
     return out;
   });
-  const ws = XLSX.utils.json_to_sheet(safeRows, { header: headers });
-  formatWorksheet(ws, headers, safeRows);
+}
+
+/** Download a workbook containing multiple formatted sheets. */
+export function downloadXlsxWorkbook(sheets: ExportSheet[], filename: string) {
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  let rowCount = 0;
+  for (const sheet of sheets) {
+    const safeRows = toSafeRows(sheet.rows, sheet.headers);
+    const ws = XLSX.utils.json_to_sheet(safeRows, { header: sheet.headers });
+    formatWorksheet(ws, sheet.headers, safeRows);
+    XLSX.utils.book_append_sheet(wb, ws, sheet.name.slice(0, 31));
+    rowCount += safeRows.length;
+  }
   const outName = filename.endsWith(".xlsx") ? filename : `${filename}.xlsx`;
   XLSX.writeFile(wb, outName);
-  return { filename: outName, rowCount: safeRows.length };
+  return { filename: outName, rowCount };
+}
+
+export function downloadXlsx(
+  rows: ExportRow[],
+  headers: string[],
+  filename: string,
+  sheetName = "Export",
+) {
+  return downloadXlsxWorkbook([{ name: sheetName, rows, headers }], filename);
 }

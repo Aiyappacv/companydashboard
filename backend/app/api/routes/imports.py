@@ -581,9 +581,86 @@ def headcount_import_history(db: Session = Depends(get_db), _user=Depends(requir
     return {"data": [{
         "id": str(b.id), "fileName": b.original_file_name, "status": b.status.value, "totalRows": b.total_rows,
         "validRows": b.valid_rows, "errorRows": b.error_rows, "duplicateRows": b.duplicate_rows,
-        "insertedRows": b.inserted_rows, "updatedRows": b.updated_rows, "createdAt": b.created_at.isoformat() if b.created_at else None,
+        "insertedRows": b.inserted_rows, "updatedRows": b.updated_rows, "skippedRows": b.skipped_rows, "createdAt": b.created_at.isoformat() if b.created_at else None,
         "committedAt": b.committed_at.isoformat() if b.committed_at else None, "summary": b.summary,
     } for b in rows]}
+
+
+@router.get("/employees/{batch_id:uuid}/details")
+def employee_import_details(
+    batch_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("imports.read")),
+):
+    """Row-level details for one employee import batch (latest state)."""
+    batch = db.get(ImportBatch, batch_id)
+    if not batch or batch.entity_type != ImportEntityType.EMPLOYEES:
+        raise HTTPException(status_code=404, detail="Employee import batch not found")
+
+    rows = db.execute(
+        select(ImportRow).where(ImportRow.batch_id == batch.id).order_by(ImportRow.row_number)
+    ).scalars().all()
+    row_errors = db.execute(
+        select(ImportRowError).where(ImportRowError.batch_id == batch.id).order_by(ImportRowError.id)
+    ).scalars().all()
+
+    errors_by_row: dict[int, list[str]] = {}
+    for error in row_errors:
+        if error.import_row_id is not None:
+            errors_by_row.setdefault(int(error.import_row_id), []).append(error.message)
+
+    committed = batch.status == ImportStatus.COMMITTED
+    counts = {"added": 0, "valid": 0, "skipped": 0, "conflicts": 0}
+    items = []
+    for row in rows:
+        normalized = dict(row.normalized_data or {})
+        action = normalized.get("_action")
+        preview_status = normalized.get("_previewStatus") or normalized.get("status")
+
+        if action == "conflict":
+            category = "conflicts"
+        elif row.status == ImportRowStatus.ERROR or action == "skip" or preview_status == "error":
+            category = "skipped"
+        elif committed:
+            category = "added"
+        else:
+            category = "valid"
+        counts[category] += 1
+
+        reason = " | ".join(errors_by_row.get(int(row.id), []))
+        if not reason:
+            reason = str(normalized.get("review_reason") or "")
+        if category == "conflicts" and normalized.get("_existingEmployeeCode"):
+            reason = reason or f"Existing employee {normalized['_existingEmployeeCode']} (no overwrite)"
+
+        items.append({
+            "row": row.row_number,
+            "empId": normalized.get("source_employee_id"),
+            "name": normalized.get("employee_name"),
+            "email": normalized.get("official_email"),
+            "currentProject": normalized.get("current_project"),
+            "manager": normalized.get("manager_name"),
+            "status": category if committed else (preview_status or row.status.value),
+            "category": category,
+            "reason": reason,
+        })
+
+    return {"data": {
+        "batchId": str(batch.id),
+        "fileName": batch.original_file_name,
+        "status": batch.status.value,
+        "totalRows": batch.total_rows,
+        "validRows": batch.valid_rows,
+        "errorRows": batch.error_rows,
+        "duplicateRows": batch.duplicate_rows,
+        "insertedRows": batch.inserted_rows,
+        "updatedRows": batch.updated_rows,
+        "skippedRows": batch.skipped_rows,
+        "createdAt": batch.created_at.isoformat() if batch.created_at else None,
+        "committedAt": batch.committed_at.isoformat() if batch.committed_at else None,
+        "counts": counts,
+        "rows": items,
+    }}
 
 
 @router.get("/employees/pivot")

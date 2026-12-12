@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import {
-  BadgeCheck,
   Columns3,
   Contact,
   Download,
@@ -24,6 +23,7 @@ import { PageHeader, Panel } from "@/components/dashboard/page-header";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { AvatarChip } from "@/components/dashboard/avatar";
 import { EmployeeDrawer } from "@/components/dashboard/employee-drawer";
+import { ImportDetailsDialog } from "@/components/dashboard/import-details-dialog";
 import { EmptyState } from "@/components/dashboard/states";
 import { Pagination, SearchInput, SortHeader, useTableState } from "@/components/dashboard/table-tools";
 import { Button } from "@/components/ui/button";
@@ -54,6 +54,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatNumber } from "@/lib/utils/format";
+import { downloadXlsxWorkbook } from "@/lib/export/xlsx";
 import { cn } from "@/lib/utils";
 import type { Employee, EmployeeCustomFieldDef } from "@/types";
 
@@ -84,9 +85,25 @@ const DIRECTORY_COLUMNS = [
   { key: "opsComments", label: "Ops Comments" },
 ] as const;
 
+const IMPORT_DETAIL_HEADERS = ["Row", "EMP ID", "Name", "Email", "Project", "Manager", "Status/Reason"] as const;
+
 type SystemSortKey = (typeof DIRECTORY_COLUMNS)[number]["key"];
 type SortKey = SystemSortKey | string;
 type ColumnVisibility = Record<string, boolean>;
+
+/** Map an import-detail row (added/skipped/conflict) to the Excel export shape. */
+function toImportDetailExportRows(rows: Array<Record<string, unknown>>) {
+  const text = (value: unknown) => (value == null ? "" : String(value));
+  return rows.map((row) => ({
+    Row: text(row.row),
+    "EMP ID": text(row.empId),
+    Name: text(row.name),
+    Email: text(row.email),
+    Project: text(row.currentProject),
+    Manager: text(row.manager),
+    "Status/Reason": text(row.reason ?? row.action ?? row.status),
+  }));
+}
 
 const INITIAL_VISIBILITY = Object.fromEntries(
   DIRECTORY_COLUMNS.map((column) => [column.key, true]),
@@ -97,6 +114,21 @@ function valueOrDash(value: string | null | undefined): string {
   if (!text || text === "-" || text.toLowerCase() === "n/a") return "—";
   return text;
 }
+
+type ImportHistoryEntry = {
+  id?: string;
+  fileName?: string | null;
+  status?: string | null;
+  totalRows?: number | null;
+  validRows?: number | null;
+  errorRows?: number | null;
+  duplicateRows?: number | null;
+  insertedRows?: number | null;
+  updatedRows?: number | null;
+  createdAt?: string | null;
+  committedAt?: string | null;
+  summary?: Record<string, unknown> | null;
+};
 
 type EmployeeFormState = {
   name: string;
@@ -193,8 +225,10 @@ export default function EmployeeDirectoryPage() {
   const [form, setForm] = React.useState<EmployeeFormState>(EMPTY_FORM);
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [importOpen, setImportOpen] = React.useState(false);
+  const [importDetailsOpen, setImportDetailsOpen] = React.useState(false);
   const [importFile, setImportFile] = React.useState<File | null>(null);
   const [importPreview, setImportPreview] = React.useState<Record<string, unknown> | null>(null);
+  const [latestImport, setLatestImport] = React.useState<ImportHistoryEntry | null>(null);
   const [pivotData, setPivotData] = React.useState<Record<string, unknown> | null>(null);
   const [importResultTab, setImportResultTab] = React.useState<"added" | "skipped" | "conflicts">("added");
   const [importing, setImporting] = React.useState(false);
@@ -243,6 +277,38 @@ export default function EmployeeDirectoryPage() {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  const fetchLatestImport = React.useCallback(async (): Promise<ImportHistoryEntry | null> => {
+    try {
+      const res = await apiFetch<{ data: ImportHistoryEntry[] }>("/imports/employees/history");
+      return Array.isArray(res.data) ? res.data[0] ?? null : null;
+    } catch {
+      // Keep the current-session summary when history is unavailable.
+      return null;
+    }
+  }, []);
+
+  const loadLatestImport = React.useCallback(async () => {
+    const latest = await fetchLatestImport();
+    // Keep the last known import visible if a poll fails transiently.
+    if (latest) setLatestImport(latest);
+  }, [fetchLatestImport]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const latest = await fetchLatestImport();
+      if (!cancelled) setLatestImport(latest);
+    })();
+    return () => { cancelled = true; };
+  }, [fetchLatestImport]);
+
+  // Keep the KPI and the open details dialog pointed at the newest upload.
+  React.useEffect(() => {
+    if (!importDetailsOpen) return;
+    const timer = window.setInterval(() => { void loadLatestImport(); }, 4000);
+    return () => { window.clearInterval(timer); };
+  }, [importDetailsOpen, loadLatestImport]);
 
   const toggleRowSelection = (id: string, checked: boolean) => {
     setSelectedRowIds((prev) => {
@@ -424,6 +490,26 @@ export default function EmployeeDirectoryPage() {
     }),
     [model.employees, currentProjectOf],
   );
+
+  const latestImportDetails = React.useMemo(() => {
+    if (!latestImport) return null;
+    const summary = (latestImport.summary ?? {}) as Record<string, unknown>;
+    const committed = latestImport.status === "committed";
+    const totalRows = Number(latestImport.totalRows ?? summary.totalRows ?? 0);
+    const inserted = Number(latestImport.insertedRows ?? summary.inserted ?? 0);
+    const skipped = Number(summary.skipped ?? latestImport.duplicateRows ?? 0);
+    const valid = Number(latestImport.validRows ?? 0);
+    const errors = Number(latestImport.errorRows ?? 0);
+    const at = latestImport.committedAt ?? latestImport.createdAt ?? "";
+    return {
+      fileName: latestImport.fileName || "Employee import",
+      totalRows,
+      meta: committed
+        ? `${formatNumber(inserted)} added · ${formatNumber(skipped)} skipped`
+        : `${formatNumber(valid)} valid · ${formatNumber(errors)} errors`,
+      at: at ? new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "",
+    };
+  }, [latestImport]);
 
   const clearFilters = () => {
     setQuery("");
@@ -793,6 +879,7 @@ export default function EmployeeDirectoryPage() {
       // Ignore stale responses (user selected another file / reset session).
       if (requestId !== importRequestRef.current) return;
       setImportPreview(res.data);
+      void loadLatestImport();
       toast.success("Preview ready", { description: `${(res.data.summary as Record<string, unknown> | undefined)?.totalRows ?? 0} rows validated. Review before committing.` });
     } catch (err: unknown) {
       if (requestId !== importRequestRef.current) return;
@@ -800,6 +887,32 @@ export default function EmployeeDirectoryPage() {
     } finally {
       if (requestId === importRequestRef.current) setImporting(false);
     }
+  }
+
+  function exportImportDetails() {
+    const insertedRows = (Array.isArray(importPreview?.insertedRows) ? importPreview.insertedRows : []) as Array<Record<string, unknown>>;
+    const skippedRows = (Array.isArray(importPreview?.skippedRows) ? importPreview.skippedRows : []) as Array<Record<string, unknown>>;
+    const conflicts = (Array.isArray(importPreview?.conflicts) ? importPreview.conflicts : []) as Array<Record<string, unknown>>;
+    const sheets = [
+      { name: "Added", rows: toImportDetailExportRows(insertedRows) },
+      { name: "Skipped", rows: toImportDetailExportRows(skippedRows) },
+      { name: "Conflicts", rows: toImportDetailExportRows(conflicts) },
+    ].map((sheet) => ({ ...sheet, headers: [...IMPORT_DETAIL_HEADERS] }));
+
+    if (sheets.every((sheet) => sheet.rows.length === 0)) {
+      toast.error("Nothing to export", { description: "This import batch has no detail rows." });
+      return;
+    }
+
+    const batchSuffix = importPreview?.batchId ? `-${String(importPreview.batchId).slice(0, 8)}` : "";
+    const stamp = new Date().toISOString().slice(0, 10);
+    const { filename, rowCount } = downloadXlsxWorkbook(
+      sheets,
+      `employee-import-details${batchSuffix}-${stamp}.xlsx`,
+    );
+    toast.success("Import details exported", {
+      description: `${rowCount} row(s) written to ${filename}.`,
+    });
   }
 
   async function commitHeadcountImport() {
@@ -836,6 +949,7 @@ export default function EmployeeDirectoryPage() {
       setImportPreview((prev) => ({ ...(prev || {}), ...(data || {}), committed: true }));
       const insertedCount = Number((data || {}).inserted ?? 0);
       setImportResultTab(insertedCount > 0 ? "added" : "skipped");
+      void loadLatestImport();
       await refresh();
       // Notify other dashboard views (project headcount/workforce panels) to refetch.
       window.dispatchEvent(new CustomEvent("dashboard:data-mutated"));
@@ -922,12 +1036,28 @@ export default function EmployeeDirectoryPage() {
           meta={<Contact className="size-3.5 text-muted-foreground" />}
         />
         <KpiCard
-          label="Deployed"
-          value={formatNumber(counts.deployed)}
-          hint="with a current project in the workbook"
-          icon={BadgeCheck}
-          tone="success"
-          meta={<UserRoundCheck className="size-3.5 text-success" />}
+          label="Import details"
+          onClick={() => setImportDetailsOpen(true)}
+          value={latestImportDetails ? formatNumber(latestImportDetails.totalRows) : "—"}
+          hint={
+            latestImportDetails
+              ? `rows in ${latestImportDetails.fileName}`
+              : "No document uploaded yet"
+          }
+          icon={FileUp}
+          tone="info"
+          meta={
+            latestImportDetails ? (
+              <span
+                className="text-[9.5px] text-muted-foreground"
+                title={`${latestImportDetails.fileName}${latestImportDetails.at ? ` · ${latestImportDetails.at}` : ""}`}
+              >
+                {latestImportDetails.meta}
+              </span>
+            ) : (
+              <span className="text-[9.5px] text-muted-foreground">awaiting upload</span>
+            )
+          }
         />
         <KpiCard
           label="Contract colleagues"
@@ -1354,7 +1484,18 @@ export default function EmployeeDirectoryPage() {
                           <div className="font-medium text-foreground">Import details</div>
                           <div className="text-[10px] text-muted-foreground">Review what was added/skipped. Existing records were not overwritten.</div>
                         </div>
-                        <Button size="sm" variant="outline" onClick={() => { setImportOpen(false); resetImportSession(); }}>Close</Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={exportImportDetails}
+                            disabled={insertedRows.length + skippedRows.length + conflicts.length === 0}
+                            title="Download import details as an Excel workbook"
+                          >
+                            <Download className="size-3.5" /> Export Excel
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => { setImportOpen(false); resetImportSession(); }}>Close</Button>
+                        </div>
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {tabs.map((t) => (
@@ -1657,6 +1798,14 @@ export default function EmployeeDirectoryPage() {
           })()}
         </DialogContent>
       </Dialog>
+
+      <ImportDetailsDialog
+        key={latestImport?.id ?? "none"}
+        open={importDetailsOpen}
+        onOpenChange={setImportDetailsOpen}
+        batchId={latestImport?.id ?? null}
+        fallbackFileName={latestImport?.fileName ?? null}
+      />
 
       <Dialog open={addOpen} onOpenChange={(o) => { setAddOpen(o); if (!o) { setEditingId(null); } }}>
         <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
