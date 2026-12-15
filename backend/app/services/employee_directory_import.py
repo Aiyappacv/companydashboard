@@ -657,8 +657,8 @@ def validate_employee_directory(rows: list[dict[str, Any]]) -> dict:
         if not email or "@" not in email:
             row_errors.append(("Official Email ID", "invalid_email", "A valid Official Email ID is required"))
         elif email_counts.get(email, 0) > 1:
-            row_warnings.append(
-                ("Official Email ID", "duplicate_official_id", f"Duplicate Official Email ID '{email}' in workbook")
+            row_errors.append(
+                ("Official Email ID", "duplicate_official_id", f"Duplicate Official Email ID '{email}' appears multiple times in the uploaded file")
             )
 
         if not role:
@@ -714,6 +714,7 @@ def validate_employee_directory(rows: list[dict[str, Any]]) -> dict:
             }
         )
 
+    duplicate_email_ids = sorted({email for email, count in email_counts.items() if count > 1})
     summary = {
         "totalRows": len(rows),
         "validRows": valid,
@@ -723,7 +724,8 @@ def validate_employee_directory(rows: list[dict[str, Any]]) -> dict:
         "missingEmpIdRows": sum(
             1 for row in preview_rows if not (row["normalized"].get("source_employee_id") or "").strip()
         ),
-        "duplicateOfficialIdRows": sum(1 for row in preview_rows if any(w["code"] == "duplicate_official_id" for w in row["warnings"])),
+        "duplicateOfficialIdRows": sum(1 for row in preview_rows if any(w["code"] == "duplicate_official_id" for w in row["warnings"] + row["errors"])),
+        "duplicateEmailIds": duplicate_email_ids,
         "uniqueOfficialIds": len(email_counts),
         "uniqueEmpIds": len(emp_counts),
     }
@@ -919,18 +921,76 @@ def build_directory_preview(db: Session, workbook: dict) -> dict:
 
     insert_candidates = update_candidates = skipped_candidates = 0
     lookup_summary = {"newDesignations": set(), "newLocations": set(), "unresolvedProjects": set()}
+    duplicate_email_details: list[dict[str, Any]] = []
+    seen_db_duplicate_rows: set[tuple[int, str]] = set()
+
     for row in rows:
         normalized = row["normalized"]
         emp_id = normalized.get("source_employee_id")
-        email = normalized.get("official_email")
+        email = (normalized.get("official_email") or "").strip().lower() or None
         existing = existing_by_emp.get(emp_id) if emp_id else None
         matched_by = "emp_id" if existing is not None else None
         if existing is None and email:
-            existing = existing_by_email.get(email.lower())
+            existing = existing_by_email.get(email)
             if existing is not None:
                 matched_by = "email"
         normalized["_existingEmployeeCode"] = existing.employee_code if existing else None
         normalized["_matchedBy"] = matched_by
+
+        # Duplicate email check against DB (different employee).
+        existing_email_owner = existing_by_email.get(email) if email else None
+        if email and existing_email_owner:
+            same_person = bool(existing and str(existing.id) == str(existing_email_owner.id))
+            # If same record (matched by EMP ID and email belongs to same record), not a duplicate-email problem.
+            # If email belongs to another DB employee, flag as duplicate email.
+            if not same_person:
+                detail_key = (int(row.get("rowNumber") or 0), email)
+                if detail_key not in seen_db_duplicate_rows:
+                    seen_db_duplicate_rows.add(detail_key)
+                    duplicate_email_details.append({
+                        "email": email,
+                        "employeeName": normalized.get("employee_name") or "",
+                        "empId": emp_id or "",
+                        "rowNumber": row.get("rowNumber"),
+                        "duplicateSource": "Existing database",
+                        "existingEmployeeCode": existing_email_owner.employee_code,
+                        "existingEmployeeName": existing_email_owner.full_name,
+                        "message": f"Email '{email}' already exists in the employee database ({existing_email_owner.employee_code} - {existing_email_owner.full_name}).",
+                    })
+                row.setdefault("errors" if not existing else "warnings", []).append({
+                    "column": "Official Email ID",
+                    "code": "duplicate_email_database",
+                    "message": f"Official Email ID '{email}' already exists in the employee database ({existing_email_owner.employee_code} - {existing_email_owner.full_name}).",
+                    "severity": "error" if not existing else "warning",
+                })
+                row["status"] = "error" if not existing else "review"
+                normalized["needs_review"] = True
+                normalized["review_reason"] = ((normalized.get("review_reason") or "") + f"; duplicate official email exists in database ({existing_email_owner.employee_code})").strip("; ")
+                if not existing:
+                    normalized["_action"] = "skip"
+                    skipped_candidates += 1
+                    # Skip the normal action assignment below.
+                    # Add lookup tracking still needed.
+                    designation = normalized.get("designation_name")
+                    if designation and designation.strip().casefold() not in designations:
+                        lookup_summary["newDesignations"].add(designation)
+                    location = normalized.get("work_location")
+                    if location and location.strip().casefold() not in locations:
+                        lookup_summary["newLocations"].add(location)
+                    project_name = normalized.get("current_project")
+                    continue
+
+        # In-file duplicate email details for popup.
+        if email and any(w.get("code") == "duplicate_official_id" for w in (row.get("errors") or []) + (row.get("warnings") or [])):
+            duplicate_email_details.append({
+                "email": email,
+                "employeeName": normalized.get("employee_name") or "",
+                "empId": emp_id or "",
+                "rowNumber": row.get("rowNumber"),
+                "duplicateSource": "Duplicate in uploaded file",
+                "message": f"Email '{email}' is repeated in the uploaded file (row {row.get('rowNumber')}).",
+            })
+
         if row["status"] == "error":
             normalized["_action"] = "skip"
             skipped_candidates += 1
@@ -980,8 +1040,29 @@ def build_directory_preview(db: Session, workbook: dict) -> dict:
                 lookup_summary["unresolvedProjects"].add(name)
 
     conflict_rows = sum(1 for row in rows if (row.get("normalized") or {}).get("_action") == "conflict")
+    # Recompute counts from final row statuses (DB duplicate checks may have changed them).
+    error_rows_count = sum(1 for row in rows if row.get("status") == "error")
+    review_rows_count = sum(1 for row in rows if row.get("status") == "review")
+    # rows ready to import = rows the commit flow will actually insert (action insert and not error)
+    ready_rows_count = sum(1 for row in rows if (row.get("normalized") or {}).get("_action") == "insert" and row.get("status") != "error")
+    # "validRows" = importable rows (no blocking errors). Warning-only rows are importable.
+    valid_rows_count = sum(1 for row in rows if row.get("status") != "error" and (row.get("normalized") or {}).get("_action") == "insert")
+    warning_rows_count = sum(
+        1 for row in rows
+        if row.get("status") != "error" and len(row.get("warnings") or []) > 0
+    )
     summary = dict(validation["summary"])
-    summary["reviewRows"] = sum(1 for row in rows if row.get("status") == "review")
+    summary["validRows"] = valid_rows_count
+    summary["warningRows"] = warning_rows_count
+    summary["reviewRows"] = review_rows_count
+    summary["errorRows"] = error_rows_count
+    summary["duplicateEmailRows"] = sum(
+        1 for row in rows
+        if any(issue.get("code") in {"duplicate_official_id", "duplicate_email_database"} for issue in (row.get("errors") or []) + (row.get("warnings") or []))
+    )
+    summary["rowsReadyToImport"] = ready_rows_count
+    summary["rowsSkippedOrNeedsCorrection"] = summary["totalRows"] - ready_rows_count
+    summary["blockingErrorRows"] = error_rows_count
     summary.update(
         {
             "insertCandidates": insert_candidates,
@@ -1006,10 +1087,21 @@ def build_directory_preview(db: Session, workbook: dict) -> dict:
         "duplicateEmpIdRows": summary["duplicateEmpIdRows"],
         "missingEmpIdRows": summary["missingEmpIdRows"],
         "duplicateOfficialIdRows": summary["duplicateOfficialIdRows"],
+        "duplicateEmailRows": summary["duplicateEmailRows"],
+        "rowsReadyToImport": summary["rowsReadyToImport"],
         "matchedProjectRefs": project_match["matchedProjectRefs"],
         "unmatchedProjectRefs": project_match["unmatchedProjectRefs"],
         "projectRecordsInMarkHcSplit": project_match["projectRecordsInMarkHcSplit"],
     }
+    # Dedupe details for stable UI rendering.
+    deduped_details: list[dict[str, Any]] = []
+    seen_detail_keys: set[tuple[Any, ...]] = set()
+    for d in duplicate_email_details:
+        key = (d.get("email"), d.get("rowNumber"), d.get("duplicateSource"), d.get("existingEmployeeCode"))
+        if key in seen_detail_keys:
+            continue
+        seen_detail_keys.add(key)
+        deduped_details.append(d)
     return {
         "importFormat": "dashboard_template",
         "sheet": workbook["sheet"],
@@ -1028,6 +1120,7 @@ def build_directory_preview(db: Session, workbook: dict) -> dict:
             "newLocations": sorted(lookup_summary["newLocations"]),
             "unresolvedProjects": sorted(lookup_summary["unresolvedProjects"]),
         },
+        "duplicateEmailDetails": deduped_details,
         "rows": rows,
         "errors": validation["errors"],
     }
@@ -1213,10 +1306,31 @@ def commit_employee_directory(
     project_match_stats = _upsert_project_headcount_rows_from_mark_hc(db, mark_hc, workbook_name)
 
     try:
+        # Revalidate in-file duplicate emails at commit time (stale/tampered preview guard).
+        commit_email_counts: dict[str, int] = {}
+        for row in rows:
+            normalized = row.get("normalized") or row
+            email = (normalized.get("official_email") or "").strip().lower()
+            if email:
+                commit_email_counts[email] = commit_email_counts.get(email, 0) + 1
+
         for row in rows:
             normalized = row.get("normalized") or row
             status = row.get("status") or normalized.get("_previewStatus")
             action = normalized.get("_action")
+            email = (normalized.get("official_email") or "").strip().lower()
+            if email and commit_email_counts.get(email, 0) > 1:
+                # Hard block: never create duplicates from a file containing repeated emails.
+                skipped_rows.append({
+                    "empId": normalized.get("source_employee_id"),
+                    "email": email,
+                    "name": normalized.get("employee_name"),
+                    "row": normalized.get("source_row_number"),
+                    "reason": f"Duplicate Official Email ID '{email}' appears multiple times in uploaded file (commit revalidation).",
+                    "action": "skipped_duplicate_email",
+                })
+                skipped += 1
+                continue
             if status == "error" or action == "conflict":
                 # No-overwrite import: never overwrite existing employee records.
                 if action == "conflict":

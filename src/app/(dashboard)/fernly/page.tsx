@@ -48,7 +48,7 @@ export default function FernlyPage() {
       <PageHeader
         eyebrow="Standalone integration"
         title="Fernly Workspace"
-        description="This route demonstrates the standalone Fernly project dashboard component. The original supplied fernly-project-dashboard.tsx file was not present in the repository, so this is a compatible same-API implementation built for integration into the FALLKM dashboard shell."
+        description="This route demonstrates the standalone Fernly project dashboard component. The original supplied fernly-project-dashboard.tsx file was not present in the repository, so this is a compatible same-API implementation built for integration into the HAN DIGITAL dashboard shell."
         actions={
           <>
             <Link

@@ -1,7 +1,9 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import { useAuth } from "@/components/providers/auth-provider";
+import { BRAND_LOGO_SRC, BRAND_NAME } from "@/components/dashboard/brand";
 
 export default function LoginPage() {
   const { login, loading } = useAuth();
@@ -27,8 +29,10 @@ export default function LoginPage() {
     <div className="flex min-h-svh items-center justify-center bg-background px-4">
       <div className="w-full max-w-md rounded-2xl border border-border/70 bg-card/80 p-6 shadow-sm backdrop-blur">
         <div className="mb-6">
-          <div className="text-xs font-semibold uppercase tracking-[0.24em] text-muted-foreground">FALLKM TECH LLP</div>
-          <h1 className="mt-2 text-2xl font-semibold tracking-tight">Operations Command</h1>
+          <div className="mb-4 flex h-12 w-full max-w-[240px] items-center overflow-hidden rounded-md bg-white px-2 py-1">
+            <Image src={BRAND_LOGO_SRC} alt={BRAND_NAME} width={1172} height={257} priority className="h-full w-full object-contain object-left" />
+          </div>
+          <h1 className="text-2xl font-semibold tracking-tight">Operations Command</h1>
           <p className="mt-1 text-sm text-muted-foreground">Sign in to access the dashboard.</p>
         </div>
         <form onSubmit={onSubmit} className="space-y-4">

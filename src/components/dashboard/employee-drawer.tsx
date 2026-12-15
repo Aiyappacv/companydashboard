@@ -174,7 +174,7 @@ export function EmployeeDrawer({
               {
                 label: "Tenure",
                 value: `${Math.max(1, Math.round(diffDays(employee.joinedOn, model.asOfDate) / 365))}y`,
-                sub: "with FALLKM",
+                sub: "with HAN DIGITAL",
               },
             ].map((stat) => (
               <div

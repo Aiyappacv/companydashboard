@@ -23,7 +23,7 @@ export function DemoBadge({ className }: { className?: string }) {
         DEMO DATA
       </TooltipTrigger>
       <TooltipContent side="bottom" className="max-w-64">
-        Seeded demonstration dataset for FALLKM TECH LLP. No live production or personal data is
+        Seeded demonstration dataset for HAN DIGITAL. No live production or personal data is
         used. Every number is computed from the shared typed data layer.
       </TooltipContent>
     </Tooltip>

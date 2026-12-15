@@ -534,7 +534,7 @@ export function computeAlerts(
           {
             id: "ev-1",
             at: `${asOf}T06:30:00+05:30`,
-            actor: "FALLKM Signal Engine",
+            actor: "HAN DIGITAL Signal Engine",
             action: "Detected",
             note: "Breach identified during the 06:30 portfolio sweep.",
           },
@@ -560,7 +560,7 @@ export function computeAlerts(
           {
             id: "ev-1",
             at: `${asOf}T06:35:00+05:30`,
-            actor: "FALLKM Capacity Engine",
+            actor: "HAN DIGITAL Capacity Engine",
             action: "Detected",
             note: "Derived from remaining effort and productive days to ETA.",
           },
@@ -587,7 +587,7 @@ export function computeAlerts(
           {
             id: "ev-1",
             at: `${asOf}T06:20:00+05:30`,
-            actor: "FALLKM Quality Engine",
+            actor: "HAN DIGITAL Quality Engine",
             action: "Detected",
             note: "Sustained AHT variance above the 8% tolerance.",
           },
@@ -614,7 +614,7 @@ export function computeAlerts(
           {
             id: "ev-1",
             at: `${asOf}T06:40:00+05:30`,
-            actor: "FALLKM Capacity Engine",
+            actor: "HAN DIGITAL Capacity Engine",
             action: "Detected",
             note: "Demand coverage exceeds the target utilisation band.",
           },
@@ -641,7 +641,7 @@ export function computeAlerts(
           {
             id: "ev-1",
             at: `${asOf}T06:25:00+05:30`,
-            actor: "FALLKM Signal Engine",
+            actor: "HAN DIGITAL Signal Engine",
             action: "Detected",
             note: "Schedule variance crossed the at-risk threshold.",
           },
@@ -669,7 +669,7 @@ export function computeAlerts(
           {
             id: "ev-1",
             at: `${asOf}T06:45:00+05:30`,
-            actor: "FALLKM Data Quality",
+            actor: "HAN DIGITAL Data Quality",
             action: "Detected",
             note: "Production data freshness threshold breached.",
           },
@@ -697,7 +697,7 @@ export function computeAlerts(
           {
             id: "ev-1",
             at: `${addDays(missed.dueDate, 1)}T09:00:00+05:30`,
-            actor: "FALLKM Signal Engine",
+            actor: "HAN DIGITAL Signal Engine",
             action: "Detected",
           },
           {

@@ -10,6 +10,7 @@ import {
   ChevronRight,
   CircleAlert,
   CircleCheck,
+  Download,
   Filter,
   Info,
   ListFilter,
@@ -24,16 +25,15 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useDashboard } from "@/components/providers/dashboard-provider";
+import { apiFetch } from "@/lib/api/client";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
 import { AlertStatusBadge, Dot, SeverityBadge } from "@/components/dashboard/status-badge";
-import { AvatarChip } from "@/components/dashboard/avatar";
 import { DemoBadge } from "@/components/dashboard/demo-badge";
 import { ExportButton } from "@/components/dashboard/export-button";
 import { NoResults } from "@/components/dashboard/states";
 import {
   Pagination,
   SearchInput,
-  SortHeader,
   useTableState,
 } from "@/components/dashboard/table-tools";
 import { Button } from "@/components/ui/button";
@@ -143,24 +143,6 @@ const CATEGORY_OPTIONS: { value: AlertCategory; label: string }[] = (
   Object.keys(ALERT_CATEGORY_LABELS) as AlertCategory[]
 ).map((value) => ({ value, label: ALERT_CATEGORY_LABELS[value] }));
 
-const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
-
-function toIst(iso: string): Date {
-  return new Date(new Date(iso).getTime() + (5 * 60 + 30) * 60 * 1000);
-}
-
-function detectedDate(iso: string): string {
-  const ist = toIst(iso);
-  return `${String(ist.getUTCDate()).padStart(2, "0")} ${MONTHS_SHORT[ist.getUTCMonth()]}`;
-}
-
-function detectedTime(iso: string): string {
-  const ist = toIst(iso);
-  const rawHours = ist.getUTCHours();
-  const ampm = rawHours >= 12 ? "pm" : "am";
-  const hours12 = rawHours % 12 || 12;
-  return `${String(hours12).padStart(2, "0")}:${String(ist.getUTCMinutes()).padStart(2, "0")} ${ampm}`;
-}
 
 function AlertsFallback() {
   return (
@@ -232,6 +214,27 @@ function AlertDetailSheet({
     [managersById],
   );
 
+  const employeeId = (alert as unknown as { employeeId?: string })?.employeeId;
+  const isEmployeeAlert = Boolean(employeeId || (alert as unknown as { sourceType?: string })?.sourceType === "notice_expiry");
+  const [employeeDetail, setEmployeeDetail] = React.useState<Record<string, unknown> | null>(null);
+  const [employeeLoading, setEmployeeLoading] = React.useState(false);
+
+  /* eslint-disable react-hooks/set-state-in-effect -- fetch employee detail when alert opens */
+  React.useEffect(() => {
+    if (!open || !employeeId) {
+      setEmployeeDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setEmployeeLoading(true);
+    apiFetch<{ data: Record<string, unknown> }>(`/employees/${encodeURIComponent(employeeId)}`)
+      .then((res) => { if (!cancelled) setEmployeeDetail((res as { data?: Record<string, unknown> }).data ?? (res as unknown as Record<string, unknown>) ?? null); })
+      .catch(() => { if (!cancelled) setEmployeeDetail(null); })
+      .finally(() => { if (!cancelled) setEmployeeLoading(false); });
+    return () => { cancelled = true; };
+  }, [open, employeeId]);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
   if (!alert) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
@@ -283,7 +286,7 @@ function AlertDetailSheet({
   return (
     <>
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent className="w-full gap-0 bg-background p-0 sm:max-w-[580px]">
+        <SheetContent className={cn("w-full gap-0 bg-background p-0", isEmployeeAlert ? "sm:max-w-[min(96vw,1200px)]" : "sm:max-w-[580px]")}>
           <div className="shrink-0 border-b border-border/70 bg-card/60 px-4 pt-4 pb-3.5 pr-12">
             <div className="flex flex-wrap items-center gap-1.5">
               <SeverityBadge severity={alert.severity} />
@@ -344,6 +347,95 @@ function AlertDetailSheet({
                 </p>
               </section>
 
+              {isEmployeeAlert ? (() => {
+                const e = (employeeDetail ?? {}) as Record<string, unknown>;
+                const hist = (Array.isArray(e.projectHistory) ? e.projectHistory : []) as Array<Record<string, unknown>>;
+                const slot = (n: number) => {
+                  const found = hist.find((h) => Number(h.slot) === n);
+                  return String(found?.projectName ?? found?.project_name_snapshot ?? "").trim() || "—";
+                };
+                const val = (v: unknown) => {
+                  const s = String(v ?? "").trim();
+                  return s && s !== "-" && s !== "null" && s !== "undefined" ? s : "—";
+                };
+                const empRow = {
+                  "S.NO": 1,
+                  "EMP ID": val(e.sourceEmployeeId ?? e.employeeCode ?? e.employeeId ?? (alert as unknown as { employeeDisplayId?: string }).employeeDisplayId),
+                  "NAME": val(e.name ?? (alert as unknown as { employeeName?: string }).employeeName),
+                  "MANAGER": val(e.managerName ?? (alert as unknown as { managerName?: string }).managerName),
+                  "CURRENT PROJECT": val(e.lob ?? e.currentProject ?? (alert as unknown as { projectName?: string }).projectName),
+                  "ROLE": val(e.employmentCategory ?? e.role),
+                  "OFFICIAL EMAIL ID": val(e.officialEmail ?? e.email),
+                  "DESIGNATION": val(e.designation),
+                  "WORK MODE": val(e.workMode),
+                  "WORK LOCATION": val(e.workLocation ?? e.location ?? e.normalizedLocation),
+                  "START DATE": val(e.joinedOn),
+                  "END DATE": val(e.employmentEndDate ?? (alert as unknown as { endDate?: string }).endDate),
+                  "SAP STATUS": val(e.sapStatus ?? e.noticeStatus),
+                  "1ST LWD": val(e.firstLwd),
+                  "2ND LWD": val(e.secondLwd),
+                  "3RD LWD": val(e.thirdLwd),
+                  "PROJECT 1": slot(1),
+                  "PROJECT 2": slot(2),
+                  "PROJECT 3": slot(3),
+                  "PROJECT 4": slot(4),
+                  "PROJECT 5": slot(5),
+                  "LANGUAGE": val(e.language ?? e.techLanguage),
+                  "OPS COMMENTS": val(e.opsComments),
+                };
+                const headers = ["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS"] as const;
+                const exportEmployeeXlsx = async () => {
+                  try {
+                    const xlsx = await import("xlsx");
+                    const ws = xlsx.utils.json_to_sheet([empRow], { header: headers as unknown as string[] });
+                    // widths
+                    (ws as unknown as Record<string, unknown>)["!cols"] = headers.map((h) => ({ wch: Math.max(12, h.length + 2, String((empRow as Record<string, unknown>)[h] ?? "").length + 2) }));
+                    (ws as unknown as Record<string, unknown>)["!autofilter"] = { ref: ws["!ref"] };
+                    const wb = xlsx.utils.book_new();
+                    xlsx.utils.book_append_sheet(wb, ws, "Employee");
+                    xlsx.writeFile(wb, `Employee_Alert_${String(empRow["EMP ID"] || "record")}_${new Date().toISOString().slice(0,10)}.xlsx`);
+                    toast.success("Excel exported");
+                  } catch (err) {
+                    toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
+                  }
+                };
+                return (
+                  <section className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-heading text-[12px] font-semibold">Employee details</h3>
+                      <Button size="sm" variant="outline" onClick={() => void exportEmployeeXlsx()} disabled={employeeLoading}>
+                        <Download className="size-3.5" /> Export Excel
+                      </Button>
+                    </div>
+                    {employeeLoading ? (
+                      <div className="rounded-xl border border-border/60 bg-muted/20 px-3 py-6 text-center text-[11px] text-muted-foreground">Loading employee details…</div>
+                    ) : (
+                      <div className="overflow-auto rounded-xl border border-border/60">
+                        <table className="w-full min-w-[2200px] text-xs">
+                          <thead className="bg-muted/20">
+                            <tr className="text-left">
+                              {headers.map((h) => (
+                                <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase whitespace-nowrap">{h}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr className="border-t border-border/40">
+                              {headers.map((h) => (
+                                <td key={h} className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={String((empRow as Record<string, unknown>)[h] ?? "—")}>
+                                  <div className="max-w-[260px] truncate">{String((empRow as Record<string, unknown>)[h] ?? "—")}</div>
+                                </td>
+                              ))}
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                    <p className="text-[10px] text-muted-foreground">Source: Employee Directory (linked by EMP ID). Missing values shown as <span className="font-medium">—</span>.</p>
+                  </section>
+                );
+              })() : null}
+
               <section>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-heading text-[12px] font-semibold">Workflow</h3>
@@ -351,6 +443,12 @@ function AlertDetailSheet({
                     <UserCheck className="size-3" /> Owner · {alert.owner}
                   </span>
                 </div>
+                {(alert as typeof alert & { sourceType?: string }).sourceType === "notice_expiry" ? (
+                  <p className="mt-2 rounded-lg border border-danger/20 bg-danger/5 px-3 py-2 text-[10.5px] text-danger">
+                    This is a computed notice-period alert. It updates automatically when the employee&apos;s END DATE or status changes.
+                  </p>
+                ) : (
+                <>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {alert.status === "open" ? (
                     <Button variant="outline" size="sm" onClick={handleAcknowledge}>
@@ -428,6 +526,8 @@ function AlertDetailSheet({
                     />
                   </div>
                 ) : null}
+                </>
+                )}
               </section>
 
               <section>
@@ -468,6 +568,14 @@ function AlertDetailSheet({
               </section>
 
               <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-3">
+                {(alert as typeof alert & { sourceType?: string; employeeId?: string }).sourceType === "notice_expiry" ? (
+                  <Link
+                    href={`/workforce?notice=1&employeeId=${encodeURIComponent((alert as typeof alert & { employeeId?: string }).employeeId || "")}`}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-danger/30 bg-danger/5 px-2 text-[10px] font-medium text-danger hover:bg-danger/10"
+                  >
+                    Open notice employee <ChevronRight className="size-2.5" />
+                  </Link>
+                ) : null}
                 <Link
                   href={`/projects?project=${alert.projectId}`}
                   className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-[10px] font-medium hover:bg-muted"
@@ -572,7 +680,7 @@ function NotificationSettingsPanel() {
             type="email"
             value={draft.companyEmail}
             onChange={(event) => patch({ companyEmail: event.target.value })}
-            placeholder="ops-alerts@fallkm.tech"
+            placeholder="ops-alerts@handigital.tech"
             className="mt-1 h-7 bg-card/60 text-[11px]"
           />
           <p className="mt-1 text-[9px] text-muted-foreground">
@@ -684,7 +792,7 @@ function NotificationSettingsPanel() {
               id="escalation-recipients"
               value={draft.escalationRecipients}
               onChange={(event) => patch({ escalationRecipients: event.target.value })}
-              placeholder="name@fallkm.tech, …"
+              placeholder="name@handigital.tech, …"
               className="mt-1 h-7 bg-card/60 text-[11px]"
             />
           </div>
@@ -1006,7 +1114,13 @@ function AlertsView() {
     projectsById,
     activeFilterCount,
     resetFilters,
+    refresh,
   } = useDashboard();
+
+  // Keep alerts/issues real-time when this page is open.
+  React.useEffect(() => {
+    void refresh({ silent: true });
+  }, [refresh]);
   const searchParams = useSearchParams();
 
   const [query, setQuery] = React.useState("");
@@ -1136,6 +1250,63 @@ function AlertsView() {
     resetLocal();
   };
 
+  const [exportingAll, setExportingAll] = React.useState(false);
+
+  async function exportAllAlerts() {
+    if (exportingAll) return;
+    setExportingAll(true);
+    try {
+      const headers = ["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS"];
+      const rows = sorted.map((alert, idx) => {
+        const project = projectsById.get(alert.projectId);
+        const emp = (alert as unknown as { employee?: Record<string, unknown> }).employee;
+        const isEmp = Boolean(emp || (alert as unknown as { sourceType?: string }).sourceType === "notice_expiry");
+        const v = (val: unknown) => { const s = String(val ?? "").trim(); return s && s !== "-" && s !== "null" && s !== "undefined" ? s : "—"; };
+        return {
+          "S.NO": idx + 1,
+          "EMP ID": v(emp?.empId ?? (alert as unknown as { employeeDisplayId?: string }).employeeDisplayId),
+          "NAME": v(emp?.name ?? (alert as unknown as { employeeName?: string }).employeeName ?? (!isEmp ? alert.title : null)),
+          "MANAGER": v(emp?.managerName ?? alert.owner),
+          "CURRENT PROJECT": v(emp?.currentProject ?? (alert as unknown as { projectName?: string }).projectName ?? project?.name),
+          "ROLE": v(emp?.role),
+          "OFFICIAL EMAIL ID": v(emp?.officialEmail),
+          "DESIGNATION": v(emp?.designation),
+          "WORK MODE": v(emp?.workMode),
+          "WORK LOCATION": v(emp?.workLocation),
+          "START DATE": v(emp?.startDate),
+          "END DATE": v(emp?.endDate ?? (alert as unknown as { endDate?: string }).endDate),
+          "SAP STATUS": v(emp?.sapStatus),
+          "1ST LWD": v(emp?.firstLwd),
+          "2ND LWD": v(emp?.secondLwd),
+          "3RD LWD": v(emp?.thirdLwd),
+          "PROJECT 1": v(emp?.project1),
+          "PROJECT 2": v(emp?.project2),
+          "PROJECT 3": v(emp?.project3),
+          "PROJECT 4": v(emp?.project4),
+          "PROJECT 5": v(emp?.project5),
+          "LANGUAGE": v(emp?.language),
+          "OPS COMMENTS": v(emp?.opsComments),
+        };
+      });
+      const xlsx = await import("xlsx");
+      const ws = xlsx.utils.json_to_sheet(rows, { header: headers });
+      (ws as unknown as Record<string, unknown>)["!cols"] = headers.map((h) => ({ wch: Math.max(12, h.length + 2) }));
+      // auto width by content (simple)
+      const cols = headers.map((h) => Math.max(h.length, ...rows.slice(0, 200).map((r) => String((r as Record<string, unknown>)[h] ?? "").length)));
+      (ws as unknown as Record<string, unknown>)["!cols"] = cols.map((w) => ({ wch: Math.min(40, Math.max(10, w + 2)) }));
+      ws["!autofilter"] = { ref: ws["!ref"] || "A1" };
+      ws["!freeze"] = { xSplit: 0, ySplit: 1, topLeftCell: "A2", activePane: "bottomLeft", state: "frozen" };
+      const wb = xlsx.utils.book_new();
+      xlsx.utils.book_append_sheet(wb, ws, "Signal Register");
+      xlsx.writeFile(wb, `Alerts_Issues_Export_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      toast.success("Alerts exported", { description: `${rows.length} record(s) exported.` });
+    } catch (err) {
+      toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setExportingAll(false);
+    }
+  }
+
   const exportRows = sorted.map((alert) => {
     const project = projectsById.get(alert.projectId);
     const latest = alert.history[alert.history.length - 1];
@@ -1173,10 +1344,13 @@ function AlertsView() {
               <RotateCcw className="size-3.5" /> Reset scope
             </Button>
             <ExportButton
-              filename="fallkm-alerts.xlsx"
+              filename="han-digital-alerts.xlsx"
               rows={exportRows}
               label="Export filtered alerts"
             />
+            <Button size="sm" onClick={() => void exportAllAlerts()} disabled={exportingAll} title="Export all alert records from database as Excel">
+              <Download className="size-3.5" /> {exportingAll ? "Exporting…" : "Export Excel"}
+            </Button>
           </>
         }
       >
@@ -1349,118 +1523,80 @@ function AlertsView() {
           </div>
         ) : (
           <>
-            <Table className="min-w-[1020px] text-xs">
+            <div className="overflow-auto">
+            <Table className="min-w-[2600px] text-xs">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <SortHeader
-                    column="severity"
-                    label="Severity"
-                    active={table.sort.column === "severity"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                    className="w-[96px] pl-4"
-                  />
-                  <SortHeader
-                    column="title"
-                    label="Signal"
-                    active={table.sort.column === "title"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                  />
-                  <SortHeader
-                    column="project"
-                    label="Project"
-                    active={table.sort.column === "project"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                  />
-                  <SortHeader
-                    column="detected"
-                    label="Detected"
-                    active={table.sort.column === "detected"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                  />
-                  <TableHead>Owner</TableHead>
-                  <TableHead>Metric vs threshold</TableHead>
-                  <SortHeader
-                    column="status"
-                    label="Status"
-                    active={table.sort.column === "status"}
-                    direction={table.sort.direction}
-                    onSort={table.onSort}
-                  />
-                  <TableHead className="pr-4 text-right">
-                    <span className="sr-only">Inspect</span>
-                  </TableHead>
+                  {["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS"].map((h, i) => {
+                    const sortCol = h === "NAME" ? "title" : h === "CURRENT PROJECT" ? "project" : h === "END DATE" ? "detected" : h === "S.NO" ? "severity" : null;
+                    return (
+                      <TableHead key={h} className={cn("sticky top-0 z-10 bg-background whitespace-nowrap px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase", i === 0 && "pl-4 w-[90px]")}>
+                        {sortCol ? (
+                          <button type="button" className="inline-flex items-center gap-1 hover:text-foreground" onClick={() => table.onSort(sortCol as "severity" | "title" | "project" | "detected" | "status")}>
+                            <span>{h}</span>
+                            <span className="text-[9px]">{table.sort.column === sortCol ? (table.sort.direction === "asc" ? "↑" : "↓") : "↕"}</span>
+                          </button>
+                        ) : h}
+                      </TableHead>
+                    );
+                  })}
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {pageRows.map((alert) => {
+                {pageRows.map((alert, idx) => {
                   const project = projectsById.get(alert.projectId);
+                  const emp = (alert as unknown as { employee?: Record<string, unknown> }).employee;
+                  const isEmp = Boolean(emp || (alert as unknown as { sourceType?: string }).sourceType === "notice_expiry");
+                  const v = (val: unknown) => { const s = String(val ?? "").trim(); return s && s !== "-" && s !== "null" && s !== "undefined" ? s : "—"; };
+                  const row = {
+                    "S.NO": (safePage - 1) * table.pageSize + idx + 1,
+                    "EMP ID": v(emp?.empId ?? (alert as unknown as { employeeDisplayId?: string }).employeeDisplayId),
+                    "NAME": v(emp?.name ?? (alert as unknown as { employeeName?: string }).employeeName ?? (!isEmp ? alert.title : null)),
+                    "MANAGER": v(emp?.managerName ?? alert.owner),
+                    "CURRENT PROJECT": v(emp?.currentProject ?? (alert as unknown as { projectName?: string }).projectName ?? project?.name),
+                    "ROLE": v(emp?.role),
+                    "OFFICIAL EMAIL ID": v(emp?.officialEmail),
+                    "DESIGNATION": v(emp?.designation),
+                    "WORK MODE": v(emp?.workMode),
+                    "WORK LOCATION": v(emp?.workLocation),
+                    "START DATE": v(emp?.startDate),
+                    "END DATE": v(emp?.endDate ?? (alert as unknown as { endDate?: string }).endDate),
+                    "SAP STATUS": v(emp?.sapStatus),
+                    "1ST LWD": v(emp?.firstLwd),
+                    "2ND LWD": v(emp?.secondLwd),
+                    "3RD LWD": v(emp?.thirdLwd),
+                    "PROJECT 1": v(emp?.project1),
+                    "PROJECT 2": v(emp?.project2),
+                    "PROJECT 3": v(emp?.project3),
+                    "PROJECT 4": v(emp?.project4),
+                    "PROJECT 5": v(emp?.project5),
+                    "LANGUAGE": v(emp?.language),
+                    "OPS COMMENTS": v(emp?.opsComments),
+                  } as Record<string, unknown>;
+                  const headers = ["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS"];
                   return (
-                    <TableRow
-                      key={alert.id}
-                      className="group cursor-pointer"
-                      onClick={() => openDetail(alert.id)}
-                    >
-                      <TableCell className="py-2.5 pl-4">
-                        <SeverityBadge severity={alert.severity} />
-                      </TableCell>
-                      <TableCell className="max-w-[300px] whitespace-normal">
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            openDetail(alert.id);
-                          }}
-                          className="max-w-full text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                        >
-                          <p className="line-clamp-2 text-[11.5px] leading-snug font-semibold group-hover:text-primary">
-                            {alert.title}
-                          </p>
-                          <p className="mt-0.5 text-[9px] text-muted-foreground">
-                            {ALERT_CATEGORY_LABELS[alert.category]}
-                          </p>
-                        </button>
-                      </TableCell>
-                      <TableCell>
-                        <p className="font-mono text-[9px] text-muted-foreground">
-                          {project?.code ?? "—"}
-                        </p>
-                        <p className="max-w-[160px] truncate text-[10.5px]">
-                          {project?.name ?? "Project unavailable"}
-                        </p>
-                      </TableCell>
-                      <TableCell>
-                        <p className="text-[10px] font-medium">{detectedDate(alert.detectedAt)}</p>
-                        <p className="text-[9px] text-muted-foreground">
-                          {detectedTime(alert.detectedAt)} IST
-                        </p>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-1.5">
-                          <AvatarChip name={alert.owner} size="xs" />
-                          <span className="max-w-[110px] truncate text-[10.5px]">{alert.owner}</span>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <p className="metric-numeral text-[10.5px] font-semibold">{alert.metric}</p>
-                        <p className="max-w-[190px] truncate text-[9px] text-muted-foreground">
-                          threshold {alert.threshold}
-                        </p>
-                      </TableCell>
-                      <TableCell>
-                        <AlertStatusBadge status={alert.status} />
-                      </TableCell>
-                      <TableCell className="pr-4 text-right">
-                        <ChevronRight className="ml-auto size-3.5 text-muted-foreground/50 group-hover:text-primary" />
-                      </TableCell>
+                    <TableRow key={alert.id} className="group cursor-pointer" onClick={() => openDetail(alert.id)}>
+                      {headers.map((h, i) => (
+                        <TableCell key={h} className={cn("px-3 py-2 whitespace-nowrap text-muted-foreground", i === 0 && "pl-4", h === "NAME" && "font-medium text-foreground")} title={String(row[h] ?? "—")}>
+                          {i === 0 ? (
+                            <div className="flex items-center gap-2 min-w-[72px]">
+                              <span className="text-[10px] text-muted-foreground tabular-nums">{String(row[h])}</span>
+                              <span title={`${SEVERITY_LABELS[alert.severity]} · ${alert.status}`} className="inline-flex items-center gap-1">
+                                <span className={cn("size-2 rounded-full", alert.severity === "critical" ? "bg-danger" : alert.severity === "high" ? "bg-danger/70" : alert.severity === "medium" ? "bg-warning" : "bg-muted-foreground/50")} />
+                                <span className="sr-only">{alert.severity} {alert.status}</span>
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="max-w-[240px] truncate">{String(row[h] ?? "—")}</div>
+                          )}
+                        </TableCell>
+                      ))}
                     </TableRow>
                   );
                 })}
               </TableBody>
             </Table>
+            </div>
             <div className="border-t border-border/60">
               <Pagination
                 page={safePage}

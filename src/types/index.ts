@@ -1,5 +1,5 @@
 /* ============================================================
-   FALLKM TECH LLP — Operations Command
+   HAN DIGITAL — Operations Command
    Shared domain types. Every view consumes these contracts so a
    real API can replace the demo service without touching the UI.
    ============================================================ */
@@ -420,6 +420,8 @@ export interface DashboardSummary {
   deliveryStaffHeadcount?: number;
   activeEmployees?: number;
   inactiveEmployees?: number;
+  noticeHeadcount?: number;
+  noticePercent?: number;
   overallUtilization: number; // 0..1
   onTrack: number;
   atRisk: number;

@@ -21,11 +21,11 @@ import { DATA_AS_OF_ISO, DATA_AS_OF_TIME, addDays, diffDays } from "@/lib/utils/
 /* --------------------------------------------------------------- constants */
 
 export const COMPANY = {
-  name: "FALLKM TECH LLP",
-  shortName: "FALLKM",
+  name: "HAN DIGITAL",
+  shortName: "HAN DIGITAL",
   tagline: "Operations Command",
   location: "Bengaluru · Pune · Kochi",
-  website: "fallkm.tech",
+  website: "handigital.com",
 };
 
 export const DEFAULT_CAPACITY_ASSUMPTIONS: CapacityAssumptions = {
@@ -38,7 +38,7 @@ export const DEFAULT_CAPACITY_ASSUMPTIONS: CapacityAssumptions = {
 };
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
-  companyEmail: "ops-alerts@fallkm.tech",
+  companyEmail: "ops-alerts@handigital.com",
   enabledCategories: [
     "eta_risk",
     "headcount_shortage",
@@ -52,7 +52,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   frequency: "immediate",
   escalationAfterMinutes: 30,
   escalationRecipients:
-    "ananya.rao@fallkm.tech, rahul.desai@fallkm.tech",
+    "ananya.rao@handigital.com, rahul.desai@handigital.com",
   includeProjectDetails: true,
   sendCriticalImmediately: true,
   quietHoursEnabled: true,
@@ -116,7 +116,7 @@ function makeName(index: number): string {
 }
 
 function emailFor(name: string): string {
-  return `${name.toLowerCase().replace(/\s+/g, ".")}@fallkm.tech`;
+  return `${name.toLowerCase().replace(/\s+/g, ".")}@handigital.com`;
 }
 
 const SKILLS: Partial<Record<Designation, string[]>> = {

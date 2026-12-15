@@ -17,6 +17,7 @@ import {
   Sparkles,
   TriangleAlert,
   UserCog,
+  UserMinus,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -83,6 +84,12 @@ const SECTIONS: NavSection[] = [
         label: "Employee Directory",
         icon: Contact,
         description: "People profiles and movements",
+      },
+      {
+        href: "/exited-employees",
+        label: "Exited Employees",
+        icon: UserMinus,
+        description: "Exited employee records and import history",
       },
       {
         href: "/capacity",
@@ -237,12 +244,12 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-16 shrink-0 items-center px-4">
+      <div className="flex h-[72px] shrink-0 items-center px-3">
         <Link
           href="/"
           onClick={onNavigate}
-          className="rounded-lg focus-visible:outline-offset-4"
-          aria-label="FALLKM Operations Command home"
+          className="flex min-w-0 flex-1 items-center rounded-lg focus-visible:outline-offset-4"
+          aria-label="HAN DIGITAL Operations Command home"
         >
           <BrandLockup />
         </Link>

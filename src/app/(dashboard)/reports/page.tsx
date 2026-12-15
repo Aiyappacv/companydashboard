@@ -590,7 +590,7 @@ export default function ReportsPage() {
   return (
     <div className="space-y-4 print:space-y-3">
       <div className="hidden print:block rounded-xl border border-border/70 bg-card px-4 py-3">
-        <p className="text-[10px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">FALLKM TECH LLP · Operations Command</p>
+        <p className="text-[10px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">HAN DIGITAL · Operations Command</p>
         <h1 className="font-heading text-lg font-semibold">Reports board pack</h1>
         <p className="text-[11px] text-muted-foreground">Snapshot {model.asOfDate} · Generated {formatDateTime(generatedAt)} · Scope: {scope}</p>
       </div>

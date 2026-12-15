@@ -828,11 +828,11 @@ export default function SettingsPage() {
 
   const handleExportJson = () => {
     downloadFile(
-      "fallkm-notification-settings.json",
+      "han-digital-notification-settings.json",
       JSON.stringify(
         {
           exportedAt: new Date().toISOString(),
-          source: "FALLKM Operations Command · demo snapshot",
+          source: "HAN DIGITAL Operations Command · demo snapshot",
           demoOnly: true,
           settings: notificationSettings,
         },
@@ -848,11 +848,11 @@ export default function SettingsPage() {
 
   const handleExportDataset = () => {
     downloadFile(
-      "fallkm-demo-dataset.json",
+      "han-digital-demo-dataset.json",
       JSON.stringify(
         {
           exportedAt: new Date().toISOString(),
-          source: "FALLKM Operations Command · demo snapshot",
+          source: "HAN DIGITAL Operations Command · demo snapshot",
           demoOnly: true,
           asOf: model.asOf,
           filters: model.filters,
@@ -913,7 +913,7 @@ export default function SettingsPage() {
               <Download className="size-3.5" /> Export JSON
             </Button>
             <ExportButton
-              filename="fallkm-notification-settings.xlsx"
+              filename="han-digital-notification-settings.xlsx"
               rows={settingsRows}
               label="Export Excel"
             />
@@ -1147,7 +1147,7 @@ export default function SettingsPage() {
                     updateNotificationSettings({ escalationRecipients: event.target.value })
                   }
                   rows={2}
-                  placeholder="ops-lead@fallkm.tech, delivery-head@fallkm.tech"
+                  placeholder="ops-lead@handigital.tech, delivery-head@handigital.tech"
                   aria-describedby="escalation-recipients-hint"
                   className="min-h-[58px] bg-card/60 text-xs"
                 />
@@ -1517,7 +1517,7 @@ export default function SettingsPage() {
               <Download className="size-3.5" /> Export dataset JSON
             </Button>
             <ExportButton
-              filename="fallkm-demo-summary.xlsx"
+              filename="han-digital-demo-summary.xlsx"
               rows={datasetRows}
               label="Export summary CSV"
             />

@@ -135,7 +135,7 @@ function DashboardFooter() {
     <footer className="border-t border-border/50 px-4 py-4 sm:px-6 print:hidden">
       <div className="mx-auto flex max-w-[98rem] flex-col gap-1.5 text-[10px] text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
         <p>
-          FALLKM TECH LLP · Operations Command · {snapshotLabel}
+          HAN DIGITAL · Operations Command · {snapshotLabel}
         </p>
         <p className="flex items-center gap-1.5">
           <span className="status-dot bg-warning" />

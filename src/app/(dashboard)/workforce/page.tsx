@@ -7,17 +7,20 @@ import Link from "next/link";
 import {
   ArrowUpRight,
   BadgeCheck,
+  BellRing,
+  AlertTriangle,
   BriefcaseBusiness,
   Contact,
   Languages,
   Timer,
   Users,
   UserCheck,
-  UserX,
   Download,
 } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { useDashboard } from "@/components/providers/dashboard-provider";
 import { apiFetch, apiFetchBlob } from "@/lib/api/client";
+import { DASHBOARD_DATA_REFRESHED, notifyDashboardDataChanged } from "@/lib/data-events";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
 import { WorkforceDonut } from "@/components/charts/workforce-donut";
@@ -33,11 +36,10 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { targetDesignationBreakdown } from "@/lib/calculations";
 import { formatNumber, formatPercent } from "@/lib/utils/format";
+import { downloadXlsxWorkbook } from "@/lib/export/xlsx";
 import { cn } from "@/lib/utils";
 import type { EmploymentType } from "@/types";
 
-
-type StatusFilter = "active" | "inactive";
 
 export default function WorkforcePage() {
   const { model, projectsById, resetFilters, refresh, loading: dashboardLoading, error: dashboardError } = useDashboard();
@@ -49,9 +51,54 @@ export default function WorkforcePage() {
   const [employmentGroupExporting, setEmploymentGroupExporting] = React.useState(false);
   const EMPLOYMENT_GROUP_PAGE_SIZE = 25;
 
-  // Status panel state
+  // Employee list panel state
   const [statusPanelOpen, setStatusPanelOpen] = React.useState(false);
-  const [statusPanelMode, setStatusPanelMode] = React.useState<StatusFilter>("active");
+
+  // Notice KPI breakdown
+  type NoticeRow = {
+    sno: number;
+    id: string;
+    empId: string;
+    name: string | null;
+    managerName: string | null;
+    currentProject: string | null;
+    role: string | null;
+    officialEmail: string | null;
+    designation: string | null;
+    workMode: string | null;
+    workLocation: string | null;
+    startDate: string | null;
+    endDate: string | null;
+    sapStatus: string | null;
+    firstLwd: string | null;
+    secondLwd: string | null;
+    thirdLwd: string | null;
+    project1: string | null;
+    project2: string | null;
+    project3: string | null;
+    project4: string | null;
+    project5: string | null;
+    language: string | null;
+    opsComments: string | null;
+    daysRemaining?: number | null;
+    criticalNotice?: boolean;
+    noticeAlert?: boolean;
+  };
+  const [noticeOpen, setNoticeOpen] = React.useState(false);
+  const [noticeLoading, setNoticeLoading] = React.useState(false);
+  const [noticeRows, setNoticeRows] = React.useState<NoticeRow[]>([]);
+  const [noticeTotal, setNoticeTotal] = React.useState(0);
+  const [noticeWorkforceTotal, setNoticeWorkforceTotal] = React.useState(0);
+  const [noticeCriticalCount, setNoticeCriticalCount] = React.useState(0);
+  const [noticeAlertCount, setNoticeAlertCount] = React.useState(0);
+  const [noticeSearch, setNoticeSearch] = React.useState("");
+  const [noticeManager, setNoticeManager] = React.useState("all");
+  const [noticeProject, setNoticeProject] = React.useState("all");
+  const [noticeDesignation, setNoticeDesignation] = React.useState("all");
+  const [noticeWorkMode, setNoticeWorkMode] = React.useState("all");
+  const [noticePage, setNoticePage] = React.useState(1);
+  const [noticeExporting, setNoticeExporting] = React.useState(false);
+  const noticePageSize = 25;
   const [statusSearch, setStatusSearch] = React.useState("");
   const [statusDesignation, setStatusDesignation] = React.useState<string>("all");
   const [statusEmploymentType, setStatusEmploymentType] = React.useState<string>("all");
@@ -185,7 +232,7 @@ export default function WorkforcePage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = filename || `fallkm-${employmentGroupFileSlug}-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.download = filename || `han-digital-${employmentGroupFileSlug}-${new Date().toISOString().slice(0, 10)}.xlsx`;
       document.body.appendChild(a); a.click(); a.remove();
       URL.revokeObjectURL(url);
       toast.success("Export ready", { description: `${employmentGroupTitle} exported as Excel (${codes.length} record(s)).` });
@@ -270,8 +317,8 @@ export default function WorkforcePage() {
   React.useEffect(() => {
     if (!pbOpen || !pbProject) return;
     const handler = () => { void loadProjectEmployees(pbProject); };
-    window.addEventListener("dashboard:data-refreshed", handler);
-    return () => window.removeEventListener("dashboard:data-refreshed", handler);
+    window.addEventListener(DASHBOARD_DATA_REFRESHED, handler);
+    return () => window.removeEventListener(DASHBOARD_DATA_REFRESHED, handler);
   }, [pbOpen, pbProject, loadProjectEmployees]);
 
   const pbFilteredEmployees = React.useMemo(() => {
@@ -314,11 +361,11 @@ export default function WorkforcePage() {
   // (employee import/add/edit/delete/status/assignment changes trigger dashboard refresh).
   React.useEffect(() => {
     const handler = () => { void loadProjectHeadcount(); };
-    window.addEventListener("dashboard:data-refreshed", handler);
+    window.addEventListener(DASHBOARD_DATA_REFRESHED, handler);
     const onFocus = () => { if (document.visibilityState === "visible") void loadProjectHeadcount(); };
     document.addEventListener("visibilitychange", onFocus);
     return () => {
-      window.removeEventListener("dashboard:data-refreshed", handler);
+      window.removeEventListener(DASHBOARD_DATA_REFRESHED, handler);
       document.removeEventListener("visibilitychange", onFocus);
     };
   }, [loadProjectHeadcount]);
@@ -359,6 +406,8 @@ export default function WorkforcePage() {
       setPhImportMsg(`Imported: ${res.data.inserted} inserted, ${res.data.updated} updated, ${res.data.skipped} skipped. Project allocation HC total: ${res.data.totalHeadcount} (not unique workforce).`);
       toast.success("Project headcount imported", { description: `${res.data.inserted} inserted, ${res.data.updated} updated.` });
       await loadProjectHeadcount();
+      // Propagate to every open view/tab immediately after the import commits.
+      notifyDashboardDataChanged();
     } catch (err: unknown) {
       toast.error("Import failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -395,6 +444,7 @@ export default function WorkforcePage() {
       setPhEditing(false);
       setPhDraft({});
       await loadProjectHeadcount();
+      notifyDashboardDataChanged();
     } catch (err: unknown) {
       toast.error("Save failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -723,8 +773,77 @@ export default function WorkforcePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [languageOpen, languagePage, languageSearch, languageCategory, languageProject, languageDesignation, languageManager, languageWorkMode, model.asOf, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType, model.filters.search]);
 
-  const openStatusPanel = React.useCallback((mode: StatusFilter) => {
-    setStatusPanelMode(mode);
+
+
+  const searchParams = useSearchParams();
+  const [noticeHighlightEmployeeId, setNoticeHighlightEmployeeId] = React.useState<string | null>(null);
+
+  const openNoticePanel = React.useCallback(() => {
+    setNoticeOpen(true);
+    setNoticeHighlightEmployeeId(null);
+    setNoticeSearch("");
+    setNoticeManager("all");
+    setNoticeProject("all");
+    setNoticeDesignation("all");
+    setNoticeWorkMode("all");
+    setNoticePage(1);
+    void refresh({ silent: true });
+  }, [refresh]);
+
+  /* eslint-disable react-hooks/set-state-in-effect, react-hooks/exhaustive-deps -- open notice modal from alert deep-link */
+  React.useEffect(() => {
+    if (searchParams.get("notice") !== "1") return;
+    const empId = searchParams.get("employeeId");
+    setNoticeHighlightEmployeeId(empId);
+    setNoticeSearch(empId || "");
+    setNoticeManager("all");
+    setNoticeProject("all");
+    setNoticeDesignation("all");
+    setNoticeWorkMode("all");
+    setNoticePage(1);
+    setNoticeOpen(true);
+    void refresh({ silent: true });
+  }, [searchParams.get("notice"), searchParams.get("employeeId")]);
+  /* eslint-enable react-hooks/set-state-in-effect, react-hooks/exhaustive-deps */
+
+  React.useEffect(() => {
+    if (!noticeOpen) return;
+    const t = window.setTimeout(() => {
+      void (async () => {
+        setNoticeLoading(true);
+        try {
+          const params = new URLSearchParams();
+          if (noticeSearch.trim()) params.set("search", noticeSearch.trim());
+          // modal filters map to server filters
+          if (noticeManager !== "all") params.set("managerName", noticeManager);
+          if (noticeDesignation !== "all") params.set("designation", noticeDesignation);
+          if (noticeProject !== "all") params.set("projectName", noticeProject);
+          if (noticeWorkMode !== "all") params.set("workMode", noticeWorkMode);
+          // preserve dashboard scope
+          if (model.filters.employmentType && model.filters.employmentType !== "all") params.set("employmentType", String(model.filters.employmentType));
+          if (model.filters.projectId && model.filters.projectId !== "all" && noticeProject === "all") params.set("projectId", String(model.filters.projectId));
+          if (model.filters.managerId && model.filters.managerId !== "all" && noticeManager === "all") params.set("managerId", String(model.filters.managerId));
+          if (model.filters.dateRange && model.filters.dateRange !== "all") params.set("dateRange", String(model.filters.dateRange));
+          params.set("page", String(noticePage));
+          params.set("pageSize", String(noticePageSize));
+          const res = await apiFetch<{ data: { rows: NoticeRow[]; total: number; workforceTotal: number; page: number; criticalCount?: number; noticeAlertCount?: number } }>(`/workforce/notice-breakdown?${params.toString()}`);
+          setNoticeRows(res.data.rows || []);
+          setNoticeTotal(res.data.total || 0);
+          setNoticeWorkforceTotal(res.data.workforceTotal || 0);
+          setNoticeCriticalCount(res.data.criticalCount || 0);
+          setNoticeAlertCount(res.data.noticeAlertCount || 0);
+        } catch (err) {
+          toast.error("Failed to load notice breakdown", { description: err instanceof Error ? err.message : String(err) });
+          setNoticeRows([]); setNoticeTotal(0);
+        } finally {
+          setNoticeLoading(false);
+        }
+      })();
+    }, noticeSearch ? 250 : 0);
+    return () => window.clearTimeout(t);
+  }, [noticeOpen, noticePage, noticeSearch, noticeManager, noticeProject, noticeDesignation, noticeWorkMode, model.asOf, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType]);
+
+  const openStatusPanel = React.useCallback(() => {
     setStatusPanelOpen(true);
     setStatusPage(1);
     setStatusSearch("");
@@ -736,15 +855,9 @@ export default function WorkforcePage() {
     void refresh({ silent: true });
   }, [refresh]);
 
-  // Derived from the same live dashboard workforce scope that produces the KPI
-  // counts (active = not EXITED, inactive = EXITED). No separate unfiltered query,
-  // so global filters and real-time refreshes keep the KPI and list in lockstep.
-  const statusEmployees = React.useMemo(() => {
-    return model.employees.filter((employee) => {
-      const inactive = String(employee.employmentLifecycle ?? "ACTIVE").toUpperCase() === "EXITED";
-      return statusPanelMode === "inactive" ? inactive : !inactive;
-    });
-  }, [model.employees, statusPanelMode]);
+  // Same live dashboard workforce scope that produces the KPI count. No separate
+  // unfiltered query, so global filters and refreshes keep the KPI and list in lockstep.
+  const statusEmployees = model.employees;
 
   const statusFilteredEmployees = React.useMemo(() => {
     const q = statusSearch.trim().toLowerCase();
@@ -791,12 +904,7 @@ export default function WorkforcePage() {
     ? "Loading workforce data…"
     : dashboardError
       ? "Unable to load workforce data"
-      : `${formatPercent((summary.activeEmployees ?? 0) / Math.max(1, summary.totalWorkforce), 0)} of workforce`;
-  const inactiveHint = dashboardLoading
-    ? "Loading workforce data…"
-    : dashboardError
-      ? "Unable to load workforce data"
-      : `${formatPercent((summary.inactiveEmployees ?? 0) / Math.max(1, summary.totalWorkforce), 0)} of workforce`;
+      : `${model.projects.length} projects in scope`;
 
   return (
     <div className="space-y-4">
@@ -836,7 +944,7 @@ export default function WorkforcePage() {
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement("a");
                     a.href = url;
-                    a.download = filename || `fallkm-workforce-${new Date().toISOString().slice(0, 10)}.xlsx`;
+                    a.download = filename || `han-digital-workforce-${new Date().toISOString().slice(0, 10)}.xlsx`;
                     document.body.appendChild(a); a.click(); a.remove();
                     URL.revokeObjectURL(url);
                     toast.success("Export ready", { description: `${codes.length} employee(s) exported.` });
@@ -873,7 +981,7 @@ export default function WorkforcePage() {
         </div>
       </PageHeader>
 
-      <section aria-label="Workforce indicators" className="grid grid-cols-2 gap-2.5 md:grid-cols-4 xl:grid-cols-7">
+      <section aria-label="Workforce indicators" className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-7">
         <KpiCard
           label="Total workforce"
           value={kpiDisplayValue(summary.totalWorkforce)}
@@ -912,22 +1020,22 @@ export default function WorkforcePage() {
         />
         <KpiCard
           label="Active Employees"
-          value={kpiDisplayValue(summary.activeEmployees)}
+          value={kpiDisplayValue(summary.totalWorkforce)}
           hint={activeHint}
           icon={UserCheck}
           tone="success"
           meta={<span className="text-[9.5px] font-semibold text-success">Active</span>}
-          onClick={() => openStatusPanel("active")}
+          onClick={openStatusPanel}
           action={<span className="text-[9px] text-muted-foreground">Click to view</span>}
         />
         <KpiCard
-          label="Inactive Employees"
-          value={kpiDisplayValue(summary.inactiveEmployees)}
-          hint={inactiveHint}
-          icon={UserX}
-          tone="info"
-          meta={<span className="text-[9.5px] font-semibold text-muted-foreground">Inactive</span>}
-          onClick={() => openStatusPanel("inactive")}
+          label="Notice"
+          value={kpiDisplayValue((summary as { noticeHeadcount?: number }).noticeHeadcount ?? 0)}
+          hint={dashboardLoading ? "Loading workforce data…" : dashboardError ? "Unable to load workforce data" : `${formatPercent(Number((summary as { noticePercent?: number }).noticePercent ?? 0), 0)} of workforce · Employees serving notice period`}
+          icon={BellRing}
+          onClick={() => void openNoticePanel()}
+          tone="warning"
+          meta={<span className="text-[9.5px] text-muted-foreground">serving notice</span>}
           action={<span className="text-[9px] text-muted-foreground">Click to view</span>}
         />
         <KpiCard
@@ -1129,7 +1237,7 @@ export default function WorkforcePage() {
                 </table>
               )}
             </div>
-            <p className="mt-2 text-[10px] text-muted-foreground">Head Count source: Employee Directory (<span className="font-medium">Current Project / employees.lob</span>) — calculated from actual employee records (non-deleted, ACTIVE/ON_LEAVE). Project metadata (Start/End/Stage/Action Needed) is retained from imported workbook when available; missing values show “—”. “dup alloc” flags employees whose Project 1-5 history indicates multiple project associations. Totals are project-allocation counts and may overlap; unique workforce totals remain in KPI cards.</p>
+            <p className="mt-2 text-[10px] text-muted-foreground">Head Count source: Employee Directory (<span className="font-medium">Current Project / employees.lob</span>) — calculated from all non-deleted employee records, regardless of employment lifecycle. Project metadata (Start/End/Stage/Action Needed) is retained from imported workbook when available; missing values show “—”. “dup alloc” flags employees whose Project 1-5 history indicates multiple project associations. Totals are project-allocation counts and may overlap; unique workforce totals remain in KPI cards.</p>
           </div>
         </Panel>
       </div>
@@ -1231,11 +1339,11 @@ export default function WorkforcePage() {
         </DialogContent>
       </Dialog>
 
-      {/* Active/Inactive Employees Panel */}
+      {/* Employee list panel */}
       <Dialog open={statusPanelOpen} onOpenChange={setStatusPanelOpen}>
         <DialogContent className="max-w-[96vw] sm:max-w-[96vw] w-[96vw] h-[90vh] flex flex-col">
           <DialogHeader>
-            <DialogTitle>{statusPanelMode === "active" ? "Active Employees" : "Inactive Employees"}</DialogTitle>
+            <DialogTitle>Active Employees</DialogTitle>
           </DialogHeader>
           <div className="flex flex-wrap items-center gap-2 pb-3">
             <SearchInput value={statusSearch} onChange={(v) => { setStatusSearch(v); setStatusPage(1); }} placeholder="Search name, ID, email" label="Search employees" />
@@ -1298,7 +1406,7 @@ export default function WorkforcePage() {
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement("a");
                     a.href = url;
-                    a.download = filename || `fallkm-${statusPanelMode}-employees-${new Date().toISOString().slice(0, 10)}.xlsx`;
+                    a.download = filename || `han-digital-active-employees-${new Date().toISOString().slice(0, 10)}.xlsx`;
                     document.body.appendChild(a); a.click(); a.remove();
                     URL.revokeObjectURL(url);
                     toast.success("Export ready", { description: `${codes.length} employee(s) exported.` });
@@ -1364,7 +1472,7 @@ export default function WorkforcePage() {
           <div className="flex items-center justify-between pt-2 text-[11px] text-muted-foreground">
             <span>
               Showing {statusPageRows.length === 0 ? 0 : (statusSafePage - 1) * STATUS_PAGE_SIZE + 1}–{(statusSafePage - 1) * STATUS_PAGE_SIZE + statusPageRows.length} of {formatNumber(statusFilteredEmployees.length)}
-              {statusFilteredEmployees.length === (summary[statusPanelMode === "active" ? "activeEmployees" : "inactiveEmployees"] ?? 0) ? "" : ` (filtered from ${formatNumber(statusEmployees.length)})`}
+              {statusFilteredEmployees.length === statusEmployees.length ? "" : ` (filtered from ${formatNumber(statusEmployees.length)})`}
             </span>
             <div className="flex items-center gap-2">
               <span>Page {statusSafePage} of {statusPageCount}</span>
@@ -1627,6 +1735,25 @@ export default function WorkforcePage() {
             </p>
           </DialogHeader>
 
+          {noticeAlertCount > 0 ? (
+            <div className={cn("rounded-xl border px-4 py-3", noticeCriticalCount > 0 ? "border-danger/30 bg-danger/5" : "border-amber-300/60 bg-amber-50")}>
+              <div className="flex items-start gap-3">
+                <div className={cn("mt-0.5 grid size-8 place-items-center rounded-full", noticeCriticalCount > 0 ? "bg-danger/10 text-danger" : "bg-amber-100 text-amber-700")}>
+                  <AlertTriangle className="size-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className={cn("text-[12px] font-semibold tracking-[0.01em]", noticeCriticalCount > 0 ? "text-danger" : "text-amber-900")}>
+                    {noticeCriticalCount > 0 ? "NOTICE PERIOD ALERT — ACTION REQUIRED" : "NOTICE PERIOD ENDING SOON"}
+                  </p>
+                  <p className={cn("mt-0.5 text-[11px]", noticeCriticalCount > 0 ? "text-danger/90" : "text-amber-900/90")}>
+                    {formatNumber(noticeAlertCount)} employee{noticeAlertCount === 1 ? "" : "s"} {noticeAlertCount === 1 ? "has" : "have"} less than 15 days remaining in their notice period.
+                    {noticeCriticalCount > 0 ? <span className="ml-1 font-semibold text-danger">{formatNumber(noticeCriticalCount)} critical (less than 7 days).</span> : null}
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           <div className="flex flex-wrap items-center gap-2 pb-2">
             <SearchInput
               value={languageSearch}
@@ -1760,6 +1887,222 @@ export default function WorkforcePage() {
             pageSize={LANGUAGE_PAGE_SIZE}
             total={languageTotalRows}
             onPageChange={setLanguagePage}
+          />
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={noticeOpen} onOpenChange={setNoticeOpen}>
+        <DialogContent className="max-w-[96vw] sm:max-w-[96vw] w-[min(96vw,1100px)] h-[90vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle className="pr-8">Employees serving notice</DialogTitle>
+            <p className="flex items-center gap-2 text-[11px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-1.5 rounded-full bg-warning" aria-hidden="true" />
+                Notice
+              </span>
+              <span>·</span>
+              <span>{formatNumber(noticeTotal)} employee(s) serving notice</span>
+              <span>·</span>
+              <span>{formatPercent(noticeWorkforceTotal ? noticeTotal / noticeWorkforceTotal : 0, 1)} of workforce</span>
+            </p>
+          </DialogHeader>
+
+          {noticeAlertCount > 0 ? (
+            <div className={cn("rounded-xl border px-4 py-3", noticeCriticalCount > 0 ? "border-danger/30 bg-danger/5" : "border-amber-300/60 bg-amber-50")}>
+              <div className="flex items-start gap-3">
+                <div className={cn("mt-0.5 grid size-8 place-items-center rounded-full", noticeCriticalCount > 0 ? "bg-danger/10 text-danger" : "bg-amber-100 text-amber-700")}>
+                  <AlertTriangle className="size-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className={cn("text-[12px] font-semibold tracking-[0.01em]", noticeCriticalCount > 0 ? "text-danger" : "text-amber-900")}>
+                    {noticeCriticalCount > 0 ? "NOTICE PERIOD ALERT — ACTION REQUIRED" : "NOTICE PERIOD ENDING SOON"}
+                  </p>
+                  <p className={cn("mt-0.5 text-[11px]", noticeCriticalCount > 0 ? "text-danger/90" : "text-amber-900/90")}>
+                    {formatNumber(noticeAlertCount)} employee{noticeAlertCount === 1 ? "" : "s"} {noticeAlertCount === 1 ? "has" : "have"} less than 15 days remaining in their notice period.
+                    {noticeCriticalCount > 0 ? <span className="ml-1 font-semibold text-danger">{formatNumber(noticeCriticalCount)} critical (less than 7 days).</span> : null}
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2 pb-2">
+            <SearchInput
+              value={noticeSearch}
+              onChange={(value) => { setNoticeSearch(value); setNoticePage(1); }}
+              placeholder="Search employee name or ID"
+              label="Search notice employees"
+              className="sm:w-64"
+            />
+            <Select value={noticeManager} onValueChange={(v) => { setNoticeManager(v ?? "all"); setNoticePage(1); }}>
+              <SelectTrigger className="h-8 w-40 text-xs">
+                <SelectValue placeholder="Manager" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All managers</SelectItem>
+                {Array.from(new Set(model.employees.map((e) => (e as unknown as { managerName?: string }).managerName).filter((v): v is string => Boolean(v)))).sort().map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={noticeProject} onValueChange={(v) => { setNoticeProject(v ?? "all"); setNoticePage(1); }}>
+              <SelectTrigger className="h-8 w-44 text-xs">
+                <SelectValue placeholder="Current Project" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All projects</SelectItem>
+                {Array.from(new Set(model.allProjects.map((p) => p.name).filter(Boolean))).sort().map((p) => <SelectItem key={p} value={p}>{p}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={noticeDesignation} onValueChange={(v) => { setNoticeDesignation(v ?? "all"); setNoticePage(1); }}>
+              <SelectTrigger className="h-8 w-40 text-xs">
+                <SelectValue placeholder="Designation" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All designations</SelectItem>
+                {Array.from(new Set(model.employees.map((e) => e.designation).filter((v): v is string => Boolean(v)))).sort().map((d) => <SelectItem key={d} value={d}>{d}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={noticeWorkMode} onValueChange={(v) => { setNoticeWorkMode(v ?? "all"); setNoticePage(1); }}>
+              <SelectTrigger className="h-8 w-36 text-xs">
+                <SelectValue placeholder="Work mode" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All work modes</SelectItem>
+                {Array.from(new Set(model.employees.map((e) => (e as unknown as { workMode?: string }).workMode).filter((v): v is string => Boolean(v)))).sort().map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => { setNoticeSearch(""); setNoticeManager("all"); setNoticeProject("all"); setNoticeDesignation("all"); setNoticeWorkMode("all"); setNoticePage(1); }}>Clear</Button>
+            <span className="ml-auto text-[10.5px] text-muted-foreground">
+              {noticeSearch.trim() || noticeManager !== "all" || noticeProject !== "all" || noticeDesignation !== "all" || noticeWorkMode !== "all"
+                ? `${formatNumber(noticeTotal)} matching record(s)`
+                : `${formatNumber(noticeTotal)} total record(s)`}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={async () => {
+                setNoticeExporting(true);
+                try {
+                  const all: NoticeRow[] = [];
+                  let page = 1;
+                  for (;;) {
+                    const params = new URLSearchParams();
+                    if (noticeSearch.trim()) params.set("search", noticeSearch.trim());
+                    if (noticeManager !== "all") params.set("managerName", noticeManager);
+                    if (noticeDesignation !== "all") params.set("designation", noticeDesignation);
+                    if (noticeProject !== "all") params.set("projectName", noticeProject);
+                    if (noticeWorkMode !== "all") params.set("workMode", noticeWorkMode);
+                    if (model.filters.employmentType && model.filters.employmentType !== "all") params.set("employmentType", String(model.filters.employmentType));
+                    if (model.filters.projectId && model.filters.projectId !== "all" && noticeProject === "all") params.set("projectId", String(model.filters.projectId));
+                    if (model.filters.managerId && model.filters.managerId !== "all" && noticeManager === "all") params.set("managerId", String(model.filters.managerId));
+                    if (model.filters.dateRange && model.filters.dateRange !== "all") params.set("dateRange", String(model.filters.dateRange));
+                    params.set("page", String(page));
+                    params.set("pageSize", "200");
+                    const res = await apiFetch<{ data: { rows: NoticeRow[]; total: number } }>(`/workforce/notice-breakdown?${params.toString()}`);
+                    all.push(...(res.data.rows || []));
+                    if (all.length >= (res.data.total || 0) || (res.data.rows || []).length === 0) break;
+                    page += 1;
+                  }
+                  if (!all.length) { toast.error("Nothing to export"); return; }
+                  const headers = ["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS","ACTIONS"];
+                  downloadXlsxWorkbook([{
+                    name: "Notice Employees",
+                    headers,
+                    rows: all.map((r) => ({
+                      "S.NO": r.sno, "EMP ID": r.empId, "NAME": r.name, "MANAGER": r.managerName, "CURRENT PROJECT": r.currentProject,
+                      "ROLE": r.role, "OFFICIAL EMAIL ID": r.officialEmail, "DESIGNATION": r.designation, "WORK MODE": r.workMode,
+                      "WORK LOCATION": r.workLocation, "START DATE": r.startDate, "END DATE": r.endDate, "SAP STATUS": r.sapStatus,
+                      "1ST LWD": r.firstLwd, "2ND LWD": r.secondLwd, "3RD LWD": r.thirdLwd, "PROJECT 1": r.project1, "PROJECT 2": r.project2,
+                      "PROJECT 3": r.project3, "PROJECT 4": r.project4, "PROJECT 5": r.project5, "LANGUAGE": r.language, "OPS COMMENTS": r.opsComments, "ACTIONS": "",
+                    })),
+                  }], `notice-employees-${new Date().toISOString().slice(0,10)}.xlsx`);
+                  toast.success("Export ready", { description: `${all.length} notice employee(s) exported.` });
+                } catch (err) {
+                  toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
+                } finally { setNoticeExporting(false); }
+              }}
+              disabled={noticeExporting || noticeLoading}
+              title="Export notice employees as Excel"
+            >
+              <Download className="size-3.5" /> {noticeExporting ? "Exporting…" : "Export Excel"}
+            </Button>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
+            <table className="w-full min-w-[2800px] text-xs table-fixed border-separate border-spacing-0">
+              <colgroup>
+                <col style={{ width: 65 }} /><col style={{ width: 100 }} /><col style={{ width: 180 }} /><col style={{ width: 170 }} /><col style={{ width: 170 }} />
+                <col style={{ width: 120 }} /><col style={{ width: 230 }} /><col style={{ width: 150 }} /><col style={{ width: 110 }} /><col style={{ width: 140 }} />
+                <col style={{ width: 120 }} /><col style={{ width: 120 }} /><col style={{ width: 120 }} /><col style={{ width: 120 }} /><col style={{ width: 120 }} />
+                <col style={{ width: 120 }} /><col style={{ width: 150 }} /><col style={{ width: 150 }} /><col style={{ width: 150 }} /><col style={{ width: 150 }} />
+                <col style={{ width: 150 }} /><col style={{ width: 130 }} /><col style={{ width: 240 }} /><col style={{ width: 100 }} />
+              </colgroup>
+              <thead>
+                <tr className="bg-muted/20 text-left">
+                  {["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS","ACTIONS"].map((h) => (
+                    <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase whitespace-nowrap">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {noticeLoading ? (
+                  <tr><td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">Loading notice employees…</td></tr>
+                ) : noticeRows.length === 0 ? (
+                  <tr><td colSpan={24} className="px-3 py-10 text-center text-sm text-muted-foreground">{noticeSearch.trim() || noticeManager !== "all" || noticeProject !== "all" || noticeDesignation !== "all" || noticeWorkMode !== "all" ? "No employees match the selected filters." : "No employees currently serving notice for the current workforce scope."}</td></tr>
+                ) : noticeRows.map((r) => {
+                  const cell = (v: unknown) => { const s = String(v ?? "").trim(); return s && s !== "-" ? s : "—"; };
+                  const isHighlighted = !!noticeHighlightEmployeeId && (r.id === noticeHighlightEmployeeId || r.empId === noticeHighlightEmployeeId);
+                  return (
+                  <tr key={r.id} className={cn("border-t border-border/40 hover:bg-muted/20", isHighlighted && "bg-danger/5 ring-1 ring-inset ring-danger/20")}>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{r.sno}</td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.empId)}><div className="truncate">{cell(r.empId)}</div></td>
+                    <td className="px-3 py-2 font-medium text-foreground whitespace-nowrap" title={cell(r.name)}><div className="truncate">{cell(r.name)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.managerName)}><div className="truncate">{cell(r.managerName)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.currentProject)}><div className="truncate">{cell(r.currentProject)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.role)}><div className="truncate">{cell(r.role)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.officialEmail)}><div className="truncate">{cell(r.officialEmail)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.designation)}><div className="truncate">{cell(r.designation)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.workMode)}><div className="truncate">{cell(r.workMode)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.workLocation)}><div className="truncate">{cell(r.workLocation)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{cell(r.startDate)}</td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      <div className={cn("text-muted-foreground", r.criticalNotice ? "text-danger font-medium" : r.noticeAlert ? "text-amber-700 font-medium" : "")}>{cell(r.endDate)}</div>
+                      {(r.noticeAlert || r.criticalNotice) ? (
+                        <div className={cn(
+                          "mt-1 inline-flex rounded-full border px-1.5 py-0.5 text-[9px] font-semibold",
+                          r.criticalNotice
+                            ? "border-danger/40 bg-danger text-white"
+                            : "border-amber-300 bg-amber-100 text-amber-900"
+                        )}>
+                          {r.daysRemaining === 0 ? "Due today" : `${r.daysRemaining} day${r.daysRemaining === 1 ? "" : "s"} left`}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{cell(r.sapStatus)}</td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{cell(r.firstLwd)}</td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{cell(r.secondLwd)}</td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{cell(r.thirdLwd)}</td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.project1)}><div className="truncate">{cell(r.project1)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.project2)}><div className="truncate">{cell(r.project2)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.project3)}><div className="truncate">{cell(r.project3)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.project4)}><div className="truncate">{cell(r.project4)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.project5)}><div className="truncate">{cell(r.project5)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.language)}><div className="truncate">{cell(r.language)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.opsComments)}><div className="truncate">{cell(r.opsComments)}</div></td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">
+                      <button type="button" className="font-medium text-primary hover:underline" onClick={() => { setSelectedEmployee(r.id); setDrawerOpen(true); }}>View</button>
+                    </td>
+                  </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <Pagination
+            page={noticePage}
+            pageSize={noticePageSize}
+            total={noticeTotal}
+            onPageChange={setNoticePage}
           />
         </DialogContent>
       </Dialog>

@@ -10,6 +10,7 @@ from app.services.date_utils import (
     diff_days,
     format_date,
     format_month,
+    parse_date,
     period_ends,
     week_number,
     working_days_between,
@@ -320,6 +321,101 @@ def _is_support_staff_employee(employee: dict) -> bool:
     return name in {"audit team", "manager"}
 
 
+def is_notice_employee(employee: dict) -> bool:
+    """True when an employee is currently serving notice.
+
+    Source of truth (main HC workbook / Dashboard_Template): ``SAP Status`` column.
+    Explicit values observed: "Notice", "Not in Notice", "Active".
+    Legacy headcount imports may store the same signal in ``noticeStatus``.
+
+    Rules:
+    - explicit positive notice marker only ("Notice" / "Serving Notice")
+    - "Not in Notice" / "Active" are NOT notice
+    - exited/deleted employees are not currently serving notice
+    """
+    if is_inactive_employee(employee):
+        return False
+
+    def _norm(value: object) -> str:
+        return " ".join(str(value or "").strip().casefold().split())
+
+    sap = _norm(employee.get("sapStatus"))
+    notice = _norm(employee.get("noticeStatus"))
+    positive = {"notice", "serving notice"}
+    negative = {"not in notice", "active", "inactive", "exited", "not serving notice"}
+
+    # Prefer SAP Status when it carries an explicit value.
+    if sap:
+        if sap in positive:
+            return True
+        if sap in negative:
+            return False
+        # Unknown SAP value: fall back to explicit noticeStatus.
+    if notice in positive:
+        return True
+    return False
+
+
+def notice_employee_count(employees: list[dict]) -> int:
+    """Count unique employees currently serving notice."""
+    seen: set[str] = set()
+    count = 0
+    for employee in employees:
+        if not is_notice_employee(employee):
+            continue
+        key = str(employee.get("sourceEmployeeId") or employee.get("employeeId") or employee.get("id") or "").strip().upper()
+        if not key:
+            key = str(employee.get("id") or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        count += 1
+    return count
+
+
+def notice_days_remaining(employee: dict, as_of: str | None = None) -> int | None:
+    """Days until END DATE (date-only). None when missing/invalid.
+
+    Uses real current date by default (real-time alerting), unless as_of is provided.
+    """
+    raw = employee.get("employmentEndDate") or employee.get("endDate")
+    if not raw:
+        return None
+    try:
+        end = parse_date(str(raw))
+        ref = parse_date(as_of) if as_of else __import__("datetime").date.today()
+    except Exception:
+        return None
+    return (end - ref).days
+
+
+def is_notice_expiry_alert(employee: dict, as_of: str | None = None) -> bool:
+    """Upcoming notice alert: serving notice and END DATE is less than 15 days away.
+
+    Includes 0-14 days remaining (today through 14). Excludes past (<0), 15+ days,
+    and missing/invalid dates. Excludes exited/non-notice employees.
+    """
+    if not is_notice_employee(employee):
+        return False
+    days = notice_days_remaining(employee, as_of)
+    if days is None:
+        return False
+    return 0 <= days < 15
+
+
+def is_critical_notice_expiry(employee: dict, as_of: str | None = None) -> bool:
+    """Critical notice alert: serving notice and END DATE is less than 7 days away.
+
+    Includes 0-6 days remaining. Excludes past (<0), 7+ days, and missing/invalid dates.
+    """
+    if not is_notice_employee(employee):
+        return False
+    days = notice_days_remaining(employee, as_of)
+    if days is None:
+        return False
+    return 0 <= days < 7
+
+
 def employee_status_counts(employees: list[dict]) -> tuple[int, int]:
     """Return (active, inactive) counts for already-scoped employees."""
     inactive = sum(1 for employee in employees if is_inactive_employee(employee))
@@ -368,6 +464,7 @@ def compute_summary(
         by_rag[m["rag"]] = by_rag.get(m["rag"], 0) + 1
 
     active_employees, inactive_employees = employee_status_counts(employees)
+    notice_count = notice_employee_count(employees)
 
     return {
         "totalActiveProjects": len(active),
@@ -379,6 +476,8 @@ def compute_summary(
         "deliveryStaffHeadcount": len(delivery_staff),
         "activeEmployees": active_employees,
         "inactiveEmployees": inactive_employees,
+        "noticeHeadcount": notice_count,
+        "noticePercent": (notice_count / len(employees)) if employees else 0,
         "overallUtilization": overall_utilization,
         "onTrack": by_rag["on_track"],
         "atRisk": by_rag["at_risk"],

@@ -28,6 +28,9 @@ from app.services.calculations import (
     compute_project_metrics,
     compute_summary,
     designation_stats,
+    is_critical_notice_expiry,
+    is_notice_expiry_alert,
+    notice_days_remaining,
     filter_data,
     productivity_series,
     progress_series,
@@ -570,6 +573,78 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
         owner = owner_name_by_uuid.get(str(a.owner_employee_id), "Operations") if a.owner_employee_id else "Operations"
         all_alerts.append(serialize_alert(a, p_legacy, owner))
     alerts = [a for a in all_alerts if a["projectId"] in project_ids]
+
+    # Computed notice-period expiry alerts (deterministic, no DB rows).
+    # Threshold: 1-14 calendar days remaining. Critical (<7 days) shown with stronger emphasis.
+    notice_alert_rows: list[dict] = []
+    seen_notice_alerts: set[str] = set()
+    for e in employees:
+        if not is_notice_expiry_alert(e):
+            continue
+        emp_code = str(e.get("employeeCode") or e.get("id") or "")
+        if not emp_code or emp_code in seen_notice_alerts:
+            continue
+        seen_notice_alerts.add(emp_code)
+        days = notice_days_remaining(e)
+        end_date = e.get("employmentEndDate")
+        proj_id = e.get("currentProjectId") or ""
+        proj_name = next((p.get("name") for p in all_projects if p.get("id") == proj_id), e.get("lob") or "Unassigned project")
+        critical = bool(is_critical_notice_expiry(e))
+        days_label = "Due today" if days == 0 else f"{days} day{'s' if days != 1 else ''} left"
+        severity = "critical" if critical else "medium"  # <7 red, 7-14 yellow
+        notice_alert_rows.append({
+            "id": f"notice-expiry-{emp_code}",
+            "projectId": proj_id,
+            "severity": severity,
+            "category": "operational",
+            "title": "Notice Period Critical (< 7 days)" if critical else "Notice Period Ending Soon (< 15 days)",
+            "description": f"{e.get('name') or emp_code} (EMP ID: {e.get('sourceEmployeeId') or emp_code}, {proj_name}) has {days_label}. End Date: {end_date}. Manager: {e.get('managerName') or '—'}.",
+            "detectedAt": DATA_AS_OF_TIME,
+            "owner": e.get("managerName") or "Operations",
+            "metric": days_label,
+            "threshold": "< 7 days remaining" if critical else "< 15 days remaining",
+            "recommendedAction": "Review handover and exit/extension plan before the notice end date.",
+            "status": "open",
+            "history": [],
+            "sourceType": "notice_expiry",
+            "employeeId": emp_code,
+            "employeeName": e.get("name"),
+            "employeeDisplayId": e.get("sourceEmployeeId") or emp_code,
+            "managerName": e.get("managerName"),
+            "projectName": proj_name,
+            "endDate": end_date,
+            "daysRemaining": days,
+            "critical": critical,
+            "employee": {
+                "empId": e.get("sourceEmployeeId") or emp_code,
+                "name": e.get("name"),
+                "managerName": e.get("managerName"),
+                "currentProject": proj_name,
+                "role": e.get("employmentCategory"),
+                "officialEmail": e.get("officialEmail") or e.get("email"),
+                "designation": e.get("designation"),
+                "workMode": e.get("workMode"),
+                "workLocation": e.get("location") or e.get("normalizedLocation"),
+                "startDate": e.get("joinedOn"),
+                "endDate": e.get("employmentEndDate"),
+                "sapStatus": e.get("sapStatus") or e.get("noticeStatus"),
+                "firstLwd": e.get("firstLwd"),
+                "secondLwd": e.get("secondLwd"),
+                "thirdLwd": e.get("thirdLwd"),
+                "project1": next((s.get("name") for s in (e.get("projectSlots") or []) if int(s.get("slot") or 0) == 1), None),
+                "project2": next((s.get("name") for s in (e.get("projectSlots") or []) if int(s.get("slot") or 0) == 2), None),
+                "project3": next((s.get("name") for s in (e.get("projectSlots") or []) if int(s.get("slot") or 0) == 3), None),
+                "project4": next((s.get("name") for s in (e.get("projectSlots") or []) if int(s.get("slot") or 0) == 4), None),
+                "project5": next((s.get("name") for s in (e.get("projectSlots") or []) if int(s.get("slot") or 0) == 5), None),
+                "language": e.get("language") or e.get("techLanguage"),
+                "opsComments": e.get("opsComments"),
+            },
+        })
+    # Most urgent first (fewest days remaining).
+    notice_alert_rows.sort(key=lambda a: (a.get("daysRemaining") if a.get("daysRemaining") is not None else 9999, str(a.get("employeeName") or "")))
+    for notice_alert in reversed(notice_alert_rows):
+        all_alerts.insert(0, notice_alert)
+        alerts.insert(0, notice_alert)
 
     movement_rows = db.execute(
         select(EmployeeMovement)

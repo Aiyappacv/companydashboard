@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { Users, UserCheck, UserX, Clock, AlertTriangle, BadgeCheck, Copy, ThumbsUp, ThumbsDown } from "lucide-react";
 import { apiFetch } from "@/lib/api/client";
+import { notifyDashboardDataChanged } from "@/lib/data-events";
 import { PageHeader, Panel } from "@/components/dashboard/page-header";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { Button } from "@/components/ui/button";
@@ -147,8 +148,8 @@ export default function ContractorsPage() {
   }, []);
 
   function notifyDashboard() {
-    // Keep the workforce Inactive KPI in sync immediately after a closure.
-    window.dispatchEvent(new CustomEvent("dashboard:data-mutated"));
+    // Keep the workforce KPIs/project headcount in sync immediately after a change.
+    notifyDashboardDataChanged();
   }
 
   const filtered = React.useMemo(() => {

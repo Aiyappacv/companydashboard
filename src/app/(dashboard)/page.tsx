@@ -248,7 +248,7 @@ export default function OverviewPage() {
       <PageHeader
         eyebrow="Portfolio cockpit · as of 02 Dec 2026"
         title="Operations at a glance"
-        description="A single read on delivery health, workforce mix and capacity pressure. Every figure is derived from the shared FALLKM dataset and respects the filters in the top bar."
+        description="A single read on delivery health, workforce mix and capacity pressure. Every figure is derived from the shared HAN DIGITAL dataset and respects the filters in the top bar."
         actions={
           <>
             <Link
@@ -258,7 +258,7 @@ export default function OverviewPage() {
               <FileBarChart className="size-3.5" /> Reports
             </Link>
             <ExportButton
-              filename="fallkm-portfolio-snapshot.xlsx"
+              filename="han-digital-portfolio-snapshot.xlsx"
               rows={exportRows}
               label="Export snapshot"
             />

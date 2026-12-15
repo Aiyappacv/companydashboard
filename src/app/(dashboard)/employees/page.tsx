@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import {
+  AlertTriangle,
   Columns3,
   Contact,
   Download,
@@ -19,6 +20,7 @@ import { toast } from "sonner";
 import { useDashboard } from "@/components/providers/dashboard-provider";
 import { useAuth } from "@/components/providers/auth-provider";
 import { apiFetch, apiFetchBlob } from "@/lib/api/client";
+import { notifyDashboardDataChanged } from "@/lib/data-events";
 import { PageHeader, Panel } from "@/components/dashboard/page-header";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { AvatarChip } from "@/components/dashboard/avatar";
@@ -211,6 +213,13 @@ export default function EmployeeDirectoryPage() {
   const { hasPermission } = useAuth();
   const canWrite = hasPermission("employees.write");
   const canDelete = hasPermission("employees.delete");
+
+  // Refresh this view and broadcast the change so every other open dashboard
+  // view/tab picks up imports and edits immediately.
+  const refreshAll = React.useCallback(async () => {
+    await refresh();
+    notifyDashboardDataChanged();
+  }, [refresh]);
   const [query, setQuery] = React.useState("");
   const [designation, setDesignation] = React.useState("all");
   const [role, setRole] = React.useState("all");
@@ -233,6 +242,7 @@ export default function EmployeeDirectoryPage() {
   const [importResultTab, setImportResultTab] = React.useState<"added" | "skipped" | "conflicts">("added");
   const [importing, setImporting] = React.useState(false);
   const [committing, setCommitting] = React.useState(false);
+  const [duplicateEmailDialogOpen, setDuplicateEmailDialogOpen] = React.useState(false);
   const [visible, setVisible] = React.useState<ColumnVisibility>(INITIAL_VISIBILITY);
   const table = useTableState<SortKey>("name");
 
@@ -595,7 +605,7 @@ export default function EmployeeDirectoryPage() {
       setAddOpen(false);
       setEditingId(null);
       setForm(EMPTY_FORM);
-      await refresh();
+      await refreshAll();
       await loadCustomFields();
     } catch (err: unknown) {
       toast.error(editingId ? "Update failed" : "Create failed", { description: err instanceof Error ? err.message : String(err) });
@@ -623,7 +633,7 @@ export default function EmployeeDirectoryPage() {
       await apiFetch(`/employees/${inlineEdit.rowId}/custom-values`, { method: "PATCH", body: JSON.stringify({ values: { [inlineEdit.fieldId]: inlineEdit.value } }) });
       toast.success("Value saved");
       setInlineEdit(null);
-      await refresh();
+      await refreshAll();
     } catch (err: unknown) {
       toast.error("Save failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -642,7 +652,7 @@ export default function EmployeeDirectoryPage() {
       setAddColumnOpen(false);
       setNewColumnLabel(""); setNewColumnType("text"); setNewColumnOptions("");
       await loadCustomFields();
-      await refresh();
+      await refreshAll();
     } catch (err: unknown) {
       toast.error("Could not add column", { description: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -659,7 +669,7 @@ export default function EmployeeDirectoryPage() {
       setDeleteColumnOpen(false);
       setDeleteColumnId("");
       await loadCustomFields();
-      await refresh();
+      await refreshAll();
     } catch (err: unknown) {
       toast.error("Could not delete column", { description: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -676,7 +686,7 @@ export default function EmployeeDirectoryPage() {
       toast.success("Rows deleted", { description: `${res.deleted} employee record(s) permanently deleted.` });
       setDeleteRowsOpen(false);
       clearSelection();
-      await refresh();
+      await refreshAll();
     } catch (err: unknown) {
       toast.error("Delete failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -695,8 +705,11 @@ export default function EmployeeDirectoryPage() {
       toast.success("Employee directory data removed", { description: `${res.deleted} record(s) permanently deleted. Column definitions were preserved.` });
       setRemoveOpen(false);
       setRemoveText(""); setRemoveAcknowledge(false);
+      setLatestImport(null);
+      setImportPreview(null);
+      setImportDetailsOpen(false);
       clearSelection();
-      await refresh();
+      await refreshAll();
       await loadCustomFields();
     } catch (err: unknown) {
       toast.error("Remove data failed", { description: err instanceof Error ? err.message : String(err) });
@@ -922,13 +935,14 @@ export default function EmployeeDirectoryPage() {
     const conflictRows = Number(summary.conflictRows ?? reconciliation.conflictRows ?? 0);
     const validRows = Number(summary.validRows ?? reconciliation.validRows ?? 0);
     const errorRows = Number(summary.errorRows ?? reconciliation.errorRows ?? 0);
+    const rowsReadyToImport = Number(summary.rowsReadyToImport ?? summary.insertCandidates ?? validRows);
 
     if (importPreview.committed === true) {
       toast.message("This import batch was already committed.");
       return;
     }
-    if (validRows <= 0) {
-      toast.error("No valid rows to import", { description: "Fix the source file or review errors, then run preview again." });
+    if (rowsReadyToImport <= 0) {
+      toast.error("No rows ready to import", { description: "Fix duplicate emails/errors in the source file, then run preview again." });
       return;
     }
     const requestId = importRequestRef.current;
@@ -950,10 +964,7 @@ export default function EmployeeDirectoryPage() {
       const insertedCount = Number((data || {}).inserted ?? 0);
       setImportResultTab(insertedCount > 0 ? "added" : "skipped");
       void loadLatestImport();
-      await refresh();
-      // Notify other dashboard views (project headcount/workforce panels) to refetch.
-      window.dispatchEvent(new CustomEvent("dashboard:data-mutated"));
-      window.dispatchEvent(new CustomEvent("dashboard:data-refreshed"));
+      await refreshAll();
       toast.success("Import completed", {
         description: `Added ${inserted}, updated ${updated}, skipped ${skipped}, failed ${errorRows}. Conflicts handled: ${conflicts}.`,
       });
@@ -1375,25 +1386,31 @@ export default function EmployeeDirectoryPage() {
               const reviewRows = Number(summary.reviewRows ?? reconciliation.reviewRows ?? 0);
               const errorRows = Number(summary.errorRows ?? reconciliation.errorRows ?? 0);
               const conflictRows = Number(summary.conflictRows ?? reconciliation.conflictRows ?? 0);
+              const duplicateEmailRows = Number(summary.duplicateEmailRows ?? summary.duplicateOfficialIdRows ?? 0);
+              const rowsReadyToImport = Number(summary.rowsReadyToImport ?? summary.insertCandidates ?? validRows);
+              const rowsSkippedOrNeedsCorrection = Number(summary.rowsSkippedOrNeedsCorrection ?? Math.max(0, totalRows - rowsReadyToImport));
+              const duplicateEmailDetails = (Array.isArray(importPreview.duplicateEmailDetails) ? importPreview.duplicateEmailDetails : []) as Array<Record<string, unknown>>;
               const inserted = importPreview.inserted;
               const skipped = importPreview.skipped;
               const updated = importPreview.updated;
               const committed = importPreview.committed === true;
-              const canImport = !!importPreview.batchId && !committing && !committed && validRows > 0;
+              const canImport = !!importPreview.batchId && !committing && !committed && rowsReadyToImport > 0;
               return (
                 <div className="rounded-md border border-border/60 bg-muted/10 p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="font-medium text-foreground">2. Review validation</div>
                     <div className="text-[10px] text-muted-foreground">{importPreview.batchId ? `Batch ${String(importPreview.batchId)}` : ""}</div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-8">
                     {[
                       ["Total rows", totalRows],
-                      ["Valid / importable", validRows],
-                      ["Warnings / review", reviewRows],
-                      ["Errors (will skip)", errorRows],
+                      ["Importable rows", validRows],
+                      ["Blocking errors", errorRows],
+                      ["Duplicate email IDs", duplicateEmailRows],
+                      ["Warning rows", Number(summary.warningRows ?? reviewRows)],
+                      ["Rows ready to import", rowsReadyToImport],
+                      ["Rows skipped / correction", rowsSkippedOrNeedsCorrection],
                       ["Conflicts", conflictRows],
-                      ["Matched project refs", String(reconciliation.matchedProjectRefs ?? summary.matchedProjectRefs ?? "—")],
                     ].map(([k, v]) => (
                       <div key={String(k)} className="rounded border border-border/50 bg-background px-2 py-1.5">
                         <div className="text-[10px] text-muted-foreground">{String(k)}</div>
@@ -1401,6 +1418,28 @@ export default function EmployeeDirectoryPage() {
                       </div>
                     ))}
                   </div>
+
+                  {duplicateEmailDetails.length > 0 ? (
+                    <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-amber-950">
+                      <div className="flex items-start gap-2">
+                        <span className="mt-0.5 inline-flex size-5 items-center justify-center rounded-full bg-amber-100 text-amber-700 ring-1 ring-amber-300">
+                          <AlertTriangle className="size-3.5" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12px] font-semibold">Duplicate Email IDs Found</div>
+                          <p className="mt-0.5 text-[11px] text-amber-900/90">
+                            The following email IDs already exist in the employee database or are repeated in this upload. Please check before proceeding.
+                          </p>
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <Button type="button" size="sm" variant="outline" className="h-7 border-amber-300 bg-white text-amber-900 hover:bg-amber-100" onClick={() => setDuplicateEmailDialogOpen(true)}>
+                              Review Duplicates ({duplicateEmailDetails.length})
+                            </Button>
+                            <span className="text-[10px] text-amber-800">Duplicate rows are blocked from import; valid rows can still proceed.</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
 
                   {errorRows > 0 ? (
                     <div className="rounded border border-danger/30 bg-danger/5 px-2 py-1.5 text-[11px] text-danger">
@@ -1767,18 +1806,23 @@ export default function EmployeeDirectoryPage() {
             const summary = (importPreview?.summary as Record<string, unknown> | undefined) ?? {};
             const reconciliation = (importPreview?.reconciliation as Record<string, unknown> | undefined) ?? {};
             const validRows = Number(summary.validRows ?? reconciliation.validRows ?? 0);
+            const rowsReadyToImport = Number(summary.rowsReadyToImport ?? summary.insertCandidates ?? validRows);
+            const errorRows = Number(summary.errorRows ?? reconciliation.errorRows ?? 0);
             const committed = importPreview?.committed === true;
-            const canImport = !!importPreview?.batchId && !committing && !committed && validRows > 0;
+            const canImport = !!importPreview?.batchId && !committing && !committed && rowsReadyToImport > 0;
+            const disabledReason = !importPreview?.batchId
+              ? "Preview required before import."
+              : rowsReadyToImport <= 0
+                ? (errorRows > 0 ? "No eligible rows to import (all rows have blocking errors/conflicts)." : "No eligible rows to import.")
+                : null;
             return (
               <DialogFooter className="sticky bottom-0 z-10 mt-0 shrink-0 border-t bg-background/95 px-5 py-3 backdrop-blur supports-[backdrop-filter]:bg-background/85">
                 <div className="mr-auto text-[10.5px] text-muted-foreground">
                   {committed
                     ? "Import complete. You can close this dialog."
-                    : !importPreview?.batchId
-                      ? "Preview required before import."
-                      : validRows > 0
-                          ? `${validRows} valid row(s) ready to import.`
-                          : "No valid rows to import."}
+                    : canImport
+                      ? `${rowsReadyToImport} row(s) ready to import.`
+                      : disabledReason}
                 </div>
                 {!committed ? (
                   <Button variant="ghost" onClick={() => { resetImportSession({ keepFile: true }); }} disabled={committing || importing || !importPreview}>
@@ -1789,13 +1833,78 @@ export default function EmployeeDirectoryPage() {
                   {committed ? "Close" : "Cancel"}
                 </Button>
                 {!committed ? (
-                  <Button onClick={commitHeadcountImport} disabled={!canImport || importing}>
+                  <Button onClick={commitHeadcountImport} disabled={!canImport || importing} title={!canImport && disabledReason ? disabledReason : undefined}>
                     {committing ? "Importing…" : "Import Data"}
                   </Button>
                 ) : null}
               </DialogFooter>
             );
           })()}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={duplicateEmailDialogOpen} onOpenChange={setDuplicateEmailDialogOpen}>
+        <DialogContent className="max-w-3xl sm:max-w-3xl max-h-[calc(100dvh-2rem)] overflow-hidden flex flex-col gap-0 p-0">
+          <DialogHeader className="px-5 pt-5 pb-3 border-b border-border/60 shrink-0">
+            <DialogTitle className="flex items-center gap-2 text-amber-900">
+              <span className="inline-flex size-7 items-center justify-center rounded-full bg-amber-100 text-amber-700 ring-1 ring-amber-300">
+                <AlertTriangle className="size-4" />
+              </span>
+              Duplicate Email IDs Found
+            </DialogTitle>
+            <DialogDescription>
+              The following email IDs already exist in the employee database or are repeated in this upload. Please check before proceeding.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex-1 min-h-0 overflow-auto px-5 py-4">
+            {(() => {
+              const details = (Array.isArray(importPreview?.duplicateEmailDetails) ? importPreview?.duplicateEmailDetails : []) as Array<Record<string, unknown>>;
+              if (details.length === 0) {
+                return <div className="rounded-md border border-border/60 bg-muted/20 px-3 py-6 text-center text-xs text-muted-foreground">No duplicate email IDs detected.</div>;
+              }
+              return (
+                <div className="rounded-md border border-amber-200 overflow-hidden">
+                  <div className="max-h-[50vh] overflow-auto">
+                    <table className="w-full text-xs">
+                      <thead className="sticky top-0 z-10 bg-amber-50">
+                        <tr className="text-left text-[10px] font-semibold tracking-[0.06em] text-amber-900 uppercase">
+                          {["Email ID", "Employee Name", "EMP ID", "Row", "Duplicate Source"].map((h) => (
+                            <th key={h} className="border-b border-amber-200 px-3 py-2 whitespace-nowrap">{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {details.map((d, idx) => {
+                          const source = String(d.duplicateSource ?? "");
+                          const isDb = source.toLowerCase().includes("database");
+                          return (
+                            <tr key={`${String(d.email ?? "")}-${String(d.rowNumber ?? "")}-${idx}`} className="border-t border-amber-100 bg-white">
+                              <td className="px-3 py-2 font-medium text-foreground whitespace-nowrap">{String(d.email ?? "—")}</td>
+                              <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{String(d.employeeName ?? "—")}</td>
+                              <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{String(d.empId ?? "—")}</td>
+                              <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{String(d.rowNumber ?? "—")}</td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <span className={isDb ? "inline-flex rounded-full border border-danger/25 bg-danger/5 px-2 py-0.5 text-[10px] font-medium text-danger" : "inline-flex rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800"}>
+                                  {source || "—"}
+                                </span>
+                                {d.existingEmployeeCode ? (
+                                  <div className="mt-1 text-[10px] text-muted-foreground">Existing: {String(d.existingEmployeeCode)}{d.existingEmployeeName ? ` (${String(d.existingEmployeeName)})` : ""}</div>
+                                ) : null}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+          <DialogFooter className="px-5 py-3 border-t border-border/60 shrink-0">
+            <div className="mr-auto text-[10px] text-muted-foreground">Correct the source file and re-run preview to clear duplicates.</div>
+            <Button variant="outline" onClick={() => setDuplicateEmailDialogOpen(false)}>Close</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

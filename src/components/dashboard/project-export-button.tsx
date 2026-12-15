@@ -57,7 +57,7 @@ export function ProjectExportButton({
         }
       }
       const { blob, filename } = await apiFetchBlob(`/projects/export?${params.toString()}`);
-      const downloadName = filename || `FALLKM_Project_Register_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      const downloadName = filename || `HAN_Digital_Project_Register_${new Date().toISOString().slice(0, 10)}.xlsx`;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;

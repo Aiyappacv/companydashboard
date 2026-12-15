@@ -17,8 +17,9 @@ from app.db.session import get_db
 from app.models import AuditLog, Designation, Employee, EmployeeMovement, EmployeeProjectHistory, Project, ProjectAssignment
 from sqlalchemy.orm import aliased, joinedload
 from app.models.enums import AuditAction, EmploymentType, MovementType
-from app.services.calculations import employee_status_counts, is_inactive_employee
-from app.services.employment import lifecycle_for_dates, lifecycle_for_orm_employee
+from app.services.calculations import employee_status_counts, is_critical_notice_expiry, is_inactive_employee, is_notice_employee, is_notice_expiry_alert, notice_days_remaining
+from app.services.employment import lifecycle_for_orm_employee
+from app.services.date_utils import DATA_AS_OF_ISO
 import re
 
 router = APIRouter(tags=["workforce-mutations"])
@@ -818,9 +819,9 @@ def _employee_project_memberships(db: Session) -> dict[str, dict]:
     the directory Current Project text was not populated. No values are fabricated.
 
     Counting rules:
-    - Include non-deleted employees only (deleted_at IS NULL).
-    - Include ACTIVE and ON_LEAVE employees (current workforce). Exclude EXITED employees
-      from active project headcount so departed employees do not inflate project totals.
+    - Include all non-deleted employees assigned to a project (deleted_at IS NULL).
+      Employment lifecycle (ACTIVE/ON_LEAVE/EXITED) does not affect project headcount;
+      every employee record with a Current Project counts toward that project's total.
     - Group by normalized project name (_norm_project_name: trim + casefold + collapse spaces).
     - Employees with blank/unmatched project names are not assigned to any project.
     - Each employee counts once per normalized project name (distinct employee id).
@@ -835,11 +836,6 @@ def _employee_project_memberships(db: Session) -> dict[str, dict]:
             Employee.employee_code,
             Employee.full_name,
             Employee.lob,
-            Employee.employment_status,
-            Employee.first_lwd,
-            Employee.second_lwd,
-            Employee.third_lwd,
-            Employee.employment_end_date,
             Employee.work_mode,
             Designation.name,
         )
@@ -880,25 +876,9 @@ def _employee_project_memberships(db: Session) -> dict[str, dict]:
         code,
         name,
         lob,
-        status,
-        first_lwd,
-        second_lwd,
-        third_lwd,
-        employment_end_date,
         work_mode,
         designation,
     ) in employees:
-        if (
-            lifecycle_for_dates(
-                stored=status,
-                first_lwd=first_lwd,
-                second_lwd=second_lwd,
-                third_lwd=third_lwd,
-                employment_end_date=employment_end_date,
-            )
-            == "EXITED"
-        ):
-            continue
         project_name = (lob or "").strip() or assignment_project_by_emp.get(emp_id, "")
         norm = _norm_project_name(project_name)
         if not norm:
@@ -1012,8 +992,8 @@ def get_project_headcount_overview(db: Session = Depends(get_db), _user=Depends(
             "headcountSource": "employee_directory",
             "headcountSourceField": "employees.lob (Current Project / Dashboard_Template.Current Project)",
             "countingRules": {
-                "includes": "Non-deleted employees whose latest LWD/employment end date has not passed (ACTIVE/ON_LEAVE) and who have a non-empty Current Project",
-                "excludes": "Deleted employees, employees past their latest LWD/employment end date, employees with blank Current Project",
+                "includes": "All non-deleted employees with a non-empty Current Project, regardless of employment lifecycle (ACTIVE/ON_LEAVE/EXITED)",
+                "excludes": "Deleted employees and employees with blank Current Project",
                 "grouping": "Normalized project name (trim + casefold + collapse whitespace)",
                 "multiProjectAllocation": "Counted once per current project; duplicate_allocation_count flags employees with >1 distinct project names in Project 1-5 history/current project",
                 "uniqueWorkforceTotals": "Dashboard workforce KPIs remain unique-employee totals; this table shows project allocations derived from employee records",
@@ -1036,7 +1016,7 @@ def get_project_employee_breakdown(
     ``projectName`` query parameter takes precedence and is what the dashboard uses.
 
     Membership is resolved with the exact same rules as the overview headcount
-    (non-deleted, ACTIVE/ON_LEAVE, Current Project first with assignment fallback,
+    (all non-deleted employees, Current Project first with assignment fallback,
     normalized project-name matching), so the returned count matches the row.
     """
     memberships = _employee_project_memberships(db)
@@ -1333,3 +1313,187 @@ def update_project_headcount_row(
     db.refresh(row)
     return {"data": serialize_project_headcount_row(row, 0)}
 
+
+
+@router.get("/workforce/notice-breakdown")
+def workforce_notice_breakdown(
+    search: str | None = Query(None),
+    projectId: str | None = Query(None),
+    projectName: str | None = Query(None),
+    managerId: str | None = Query(None),
+    managerName: str | None = Query(None),
+    designation: str | None = Query(None),
+    workMode: str | None = Query(None),
+    employmentType: str | None = Query(None),
+    dateRange: str | None = Query(None),
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(25, ge=1, le=200),
+    sortBy: str = Query("name"),
+    sortDirection: Literal["asc", "desc"] = Query("asc"),
+    db: Session = Depends(get_db),
+    _user=Depends(require_permissions("projects.read")),
+):
+    """Paginated employees currently serving notice (same rule as workforce KPI)."""
+    from app.services.dashboard_service import build_dashboard_model
+
+    model = build_dashboard_model(db, {
+        "search": search or "",
+        "projectId": projectId or "all",
+        "managerId": managerId or "all",
+        "designation": designation or "all",
+        "employmentType": employmentType or "all",
+        "dateRange": dateRange or "all",
+    })
+    scoped = model["employees"]
+    projects_by_id = {p["id"]: p for p in model["allProjects"]}
+
+    # Deduplicate defensively by EMP ID (sourceEmployeeId), then employee code/id.
+    seen: set[str] = set()
+    notice_rows: list[dict] = []
+    for e in scoped:
+        if not is_notice_employee(e):
+            continue
+        key = str(e.get("sourceEmployeeId") or e.get("employeeId") or e.get("id") or "").strip().upper()
+        if key in seen:
+            continue
+        seen.add(key)
+        notice_rows.append(e)
+
+    # Optional modal filters by name (for breakdown controls).
+    if projectName and projectName.strip():
+        wanted = " ".join(projectName.strip().casefold().split())
+        filtered_rows: list[dict] = []
+        for e in notice_rows:
+            proj = projects_by_id.get(e.get("currentProjectId")) if e.get("currentProjectId") else None
+            name = " ".join(str((proj.get("name") if proj else None) or e.get("lob") or "").casefold().split())
+            if name == wanted:
+                filtered_rows.append(e)
+        notice_rows = filtered_rows
+    if managerName and managerName.strip():
+        wanted = " ".join(managerName.strip().casefold().split())
+        notice_rows = [e for e in notice_rows if " ".join(str(e.get("managerName") or "").casefold().split()) == wanted]
+
+    # Optional work mode filter (modal control)
+    if workMode and workMode.strip():
+        wanted = " ".join(workMode.strip().casefold().split())
+        notice_rows = [e for e in notice_rows if " ".join(str(e.get("workMode") or "").casefold().split()) == wanted]
+
+    total = len(notice_rows)
+
+    def _project_name(e: dict) -> str:
+        proj = projects_by_id.get(e.get("currentProjectId")) if e.get("currentProjectId") else None
+        return str((proj.get("name") if proj else None) or e.get("lob") or "")
+
+    def _history_slot(e: dict, slot: int) -> str | None:
+        for h in (e.get("projectHistory") or []):
+            try:
+                if int(h.get("slot") or 0) == slot:
+                    return str(h.get("projectName") or "").strip() or None
+            except Exception:
+                continue
+        return None
+
+    def sort_key(e: dict) -> str:
+        k = sortBy
+        mapping = {
+            "empId": str(e.get("sourceEmployeeId") or e.get("employeeCode") or e.get("employeeId") or ""),
+            "name": str(e.get("name") or ""),
+            "manager": str(e.get("managerName") or ""),
+            "project": _project_name(e),
+            "currentProject": _project_name(e),
+            "role": str(e.get("employmentCategory") or ""),
+            "officialEmail": str(e.get("officialEmail") or e.get("email") or ""),
+            "designation": str(e.get("designation") or ""),
+            "workMode": str(e.get("workMode") or ""),
+            "workLocation": str(e.get("location") or e.get("normalizedLocation") or ""),
+            "startDate": str(e.get("joinedOn") or ""),
+            "endDate": str(e.get("employmentEndDate") or ""),
+            "sapStatus": str(e.get("sapStatus") or e.get("noticeStatus") or ""),
+            "firstLwd": str(e.get("firstLwd") or ""),
+            "secondLwd": str(e.get("secondLwd") or ""),
+            "thirdLwd": str(e.get("thirdLwd") or ""),
+            "project1": str(_history_slot(e, 1) or ""),
+            "project2": str(_history_slot(e, 2) or ""),
+            "project3": str(_history_slot(e, 3) or ""),
+            "project4": str(_history_slot(e, 4) or ""),
+            "project5": str(_history_slot(e, 5) or ""),
+            "language": str(e.get("language") or e.get("techLanguage") or ""),
+            "opsComments": str(e.get("opsComments") or ""),
+        }
+        return str(mapping.get(k, e.get("name") or ""))
+
+    reverse = sortDirection == "desc"
+    def _urgency_key(e: dict):
+        days = notice_days_remaining(e)
+        alert = is_notice_expiry_alert(e)
+        # Alert rows first, fewest days remaining first.
+        return (0 if alert else 1, days if (alert and days is not None) else 9999)
+
+    notice_rows.sort(
+        key=lambda e: (_urgency_key(e)[0], _urgency_key(e)[1], sort_key(e).casefold(), str(e.get("name") or "").casefold()),
+        reverse=False if not reverse else False,  # urgency always first; secondary respects direction
+    )
+    # Apply requested sort direction only to the secondary key by sorting in two passes is messy;
+    # simpler: if user explicitly sorts non-default, respect direction but still keep urgent rows on top.
+    if sortDirection == "desc":
+        # Stable re-sort within urgency groups by secondary key desc.
+        from itertools import groupby
+        grouped = []
+        for k, grp in groupby(notice_rows, key=lambda e: _urgency_key(e)):
+            items = list(grp)
+            items.sort(key=lambda e: (sort_key(e).casefold(), str(e.get("name") or "").casefold()), reverse=True)
+            grouped.extend(items)
+        notice_rows = grouped
+
+    start = (page - 1) * pageSize
+    page_rows = notice_rows[start:start + pageSize]
+    data_rows = []
+    for idx, e in enumerate(page_rows, start=start + 1):
+        proj = projects_by_id.get(e.get("currentProjectId")) if e.get("currentProjectId") else None
+        days_remaining = notice_days_remaining(e)
+        critical = is_critical_notice_expiry(e)
+        notice_alert = is_notice_expiry_alert(e)
+        data_rows.append({
+            "sno": idx,
+            "id": e.get("id"),
+            "empId": e.get("sourceEmployeeId") or e.get("employeeCode") or e.get("employeeId") or "",
+            "name": e.get("name"),
+            "managerName": e.get("managerName"),
+            "currentProject": (proj.get("name") if proj else None) or e.get("lob") or None,
+            "role": e.get("employmentCategory") or None,
+            "officialEmail": e.get("officialEmail") or e.get("email") or None,
+            "designation": e.get("designation") or None,
+            "workMode": e.get("workMode") or None,
+            "workLocation": e.get("location") or e.get("normalizedLocation") or None,
+            "startDate": e.get("joinedOn") or None,
+            "endDate": e.get("employmentEndDate") or None,
+            "sapStatus": e.get("sapStatus") or e.get("noticeStatus") or None,
+            "firstLwd": e.get("firstLwd") or None,
+            "secondLwd": e.get("secondLwd") or None,
+            "thirdLwd": e.get("thirdLwd") or None,
+            "project1": _history_slot(e, 1),
+            "project2": _history_slot(e, 2),
+            "project3": _history_slot(e, 3),
+            "project4": _history_slot(e, 4),
+            "project5": _history_slot(e, 5),
+            "language": e.get("language") or e.get("techLanguage") or None,
+            "opsComments": e.get("opsComments") or None,
+            "daysRemaining": days_remaining,
+            "criticalNotice": critical,      # < 7 days (1-6)
+            "noticeAlert": notice_alert,      # 1-14 days
+        })
+
+    # Sort most urgent first (fewest days remaining) for rows in this response? keep pagination stable by not changing order except we can sort before pagination.
+    critical_count = sum(1 for e in notice_rows if is_critical_notice_expiry(e))
+    notice_alert_count = sum(1 for e in notice_rows if is_notice_expiry_alert(e))
+
+    return {"data": {
+        "rows": data_rows,
+        "total": total,
+        "page": page,
+        "pageSize": pageSize,
+        "workforceTotal": len(scoped),
+        "noticePercent": (total / len(scoped)) if scoped else 0,
+        "criticalCount": critical_count,
+        "noticeAlertCount": notice_alert_count,
+    }}

@@ -20,22 +20,22 @@ const mono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "FALLKM Operations Command",
-    template: "%s · FALLKM Operations Command",
+    default: "HAN DIGITAL Operations Command",
+    template: "%s · HAN DIGITAL Operations Command",
   },
   description:
-    "Delivery, workforce, capacity and productivity intelligence for FALLKM TECH LLP. A fully connected operations command centre built on a single typed data layer.",
-  applicationName: "FALLKM Operations Command",
-  authors: [{ name: "FALLKM TECH LLP" }],
+    "Delivery, workforce, capacity and productivity intelligence for HAN DIGITAL. A fully connected operations command centre built on a single typed data layer.",
+  applicationName: "HAN DIGITAL Operations Command",
+  authors: [{ name: "HAN DIGITAL" }],
   keywords: [
     "operations dashboard",
     "workforce management",
     "capacity planning",
     "project delivery",
-    "FALLKM",
+    "HAN DIGITAL",
   ],
   icons: {
-    icon: "/favicon.ico",
+    icon: "/icon.png",
   },
 };
 

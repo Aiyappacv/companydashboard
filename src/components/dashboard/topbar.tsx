@@ -221,10 +221,15 @@ function NotificationMenu() {
               No open signals for this filter set.
             </p>
           ) : (
-            recent.map((alert) => (
+            recent.map((alert) => {
+              const noticeAlert = alert as typeof alert & { sourceType?: string; employeeId?: string };
+              const href = noticeAlert.sourceType === "notice_expiry"
+                ? `/workforce?notice=1&employeeId=${encodeURIComponent(noticeAlert.employeeId || "")}`
+                : "/alerts";
+              return (
               <Link
                 key={alert.id}
-                href="/alerts"
+                href={href}
                 className="block border-b border-border/40 px-3.5 py-2.5 last:border-b-0 hover:bg-muted/50"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -240,7 +245,8 @@ function NotificationMenu() {
                   {alert.owner} · {alert.metric}
                 </p>
               </Link>
-            ))
+              );
+            })
           )}
         </div>
         <div className="p-1.5">
@@ -334,11 +340,8 @@ export function Topbar({ onOpenNav }: { onOpenNav: () => void }) {
           <Menu aria-hidden className="size-4.5" />
         </Button>
 
-        <Link href="/" className="flex items-center gap-2 lg:hidden" aria-label="FALLKM home">
-          <BrandMark className="size-7 rounded-[9px]" />
-          <span className="font-heading text-[13px] font-bold tracking-wide sm:block">
-            FALLKM
-          </span>
+        <Link href="/" className="flex items-center gap-2 lg:hidden" aria-label="HAN DIGITAL home">
+          <BrandMark className="h-8 w-[148px] rounded-md px-1.5 py-0.5" />
         </Link>
 
         <div className="hidden items-center gap-2 md:flex">

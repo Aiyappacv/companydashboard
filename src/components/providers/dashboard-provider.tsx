@@ -13,6 +13,7 @@ import type {
 } from "@/types";
 import { DEFAULT_FILTERS, type DashboardModel } from "@/lib/services";
 import { apiFetch } from "@/lib/api/client";
+import { DASHBOARD_DATA_MUTATED, DASHBOARD_DATA_REFRESHED, isDashboardDataVersionKey } from "@/lib/data-events";
 import { formatDateTime } from "@/lib/utils/date";
 import { useAuth } from "@/components/providers/auth-provider";
 
@@ -113,7 +114,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
       setLastRefreshedAt(new Date().toISOString());
       if (!opts?.silent) setNotificationDraft(res.data.notificationSettings);
       if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("dashboard:data-refreshed"));
+        window.dispatchEvent(new CustomEvent(DASHBOARD_DATA_REFRESHED));
       }
     } catch (err: unknown) {
       if (opts?.silent) {
@@ -142,15 +143,21 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
       if (document.visibilityState === "visible") void refresh({ silent: true });
     };
     const onMutated = () => { void refresh({ silent: true }); };
+    // An import in another tab bumps the shared version key; refresh this tab too.
+    const onStorage = (event: StorageEvent) => {
+      if (isDashboardDataVersionKey(event.key)) void refresh({ silent: true });
+    };
     const id = window.setInterval(tick, 10000);
     window.addEventListener("focus", tick);
     document.addEventListener("visibilitychange", tick);
-    window.addEventListener("dashboard:data-mutated", onMutated);
+    window.addEventListener(DASHBOARD_DATA_MUTATED, onMutated);
+    window.addEventListener("storage", onStorage);
     return () => {
       window.clearInterval(id);
       window.removeEventListener("focus", tick);
       document.removeEventListener("visibilitychange", tick);
-      window.removeEventListener("dashboard:data-mutated", onMutated);
+      window.removeEventListener(DASHBOARD_DATA_MUTATED, onMutated);
+      window.removeEventListener("storage", onStorage);
     };
   }, [authLoading, user, refresh]);
 
@@ -226,7 +233,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     }
     return {
       to: model.notificationSettings.companyEmail,
-      from: "FALLKM Ops Signals <signals@fallkm.tech>",
+      from: "HAN DIGITAL Ops Signals <signals@fallkm.tech>",
       subject: `[${alert.severity.toUpperCase()}] ${alert.title}`,
       severity: alert.severity,
       intro: alert.description,
