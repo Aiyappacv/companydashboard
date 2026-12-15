@@ -42,6 +42,8 @@ The app covers employee directory management, workforce/headcount views, project
 
 ### 1) Backend (FastAPI)
 
+#### macOS / Linux
+
 ```bash
 cd backend
 python3 -m venv venv
@@ -50,9 +52,33 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
+#### Windows (PowerShell)
+
+```powershell
+cd backend
+py -3 -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env
+```
+
+#### Windows (Command Prompt)
+
+```cmd
+cd backend
+py -3 -m venv venv
+venv\Scripts\activate.bat
+pip install -r requirements.txt
+copy .env.example .env
+```
+
+> If `py` is not available, use `python` instead (e.g. `python -m venv venv`). If PowerShell blocks script execution, run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` in that terminal session, then activate again.
+
 Update `backend/.env` with your local values (database URL, JWT secret, CORS origin, seed settings).
 
 Run migrations (recommended):
+
+#### macOS / Linux
 
 ```bash
 cd backend
@@ -60,11 +86,31 @@ source venv/bin/activate
 alembic upgrade head
 ```
 
+#### Windows (PowerShell / Command Prompt)
+
+```powershell
+cd backend
+.\venv\Scripts\Activate.ps1   # PowerShell
+# venv\Scripts\activate.bat   # Command Prompt
+alembic upgrade head
+```
+
 Start the API:
+
+#### macOS / Linux
 
 ```bash
 cd backend
 source venv/bin/activate
+uvicorn app.main:app --reload --port 8000
+```
+
+#### Windows (PowerShell / Command Prompt)
+
+```powershell
+cd backend
+.\venv\Scripts\Activate.ps1   # PowerShell
+# venv\Scripts\activate.bat   # Command Prompt
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -73,7 +119,7 @@ API base: `http://localhost:8000/api/v1`
 
 ### 2) Frontend (Next.js)
 
-In a new terminal:
+In a new terminal (same commands on macOS, Linux, and Windows):
 
 ```bash
 npm install
@@ -143,9 +189,31 @@ npm run start    # run production build
 
 ### Backend
 
+#### macOS / Linux
+
 ```bash
 cd backend
 source venv/bin/activate
+uvicorn app.main:app --reload --port 8000
+python -m pytest -q
+alembic upgrade head
+```
+
+#### Windows (PowerShell)
+
+```powershell
+cd backend
+.\venv\Scripts\Activate.ps1
+uvicorn app.main:app --reload --port 8000
+python -m pytest -q
+alembic upgrade head
+```
+
+#### Windows (Command Prompt)
+
+```cmd
+cd backend
+venv\Scripts\activate.bat
 uvicorn app.main:app --reload --port 8000
 python -m pytest -q
 alembic upgrade head

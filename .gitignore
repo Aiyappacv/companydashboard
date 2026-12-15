@@ -45,3 +45,9 @@ next-env.d.ts
 
 # local data imports
 Overall_HC_Details_Dec*.xlsx
+
+# local artifacts
+venv/
+backups/
+local_tables.txt
+neon_tables.txt
