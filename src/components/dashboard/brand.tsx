@@ -1,9 +1,29 @@
-import Image from "next/image";
 import { cn } from "@/lib/utils";
 
 export const BRAND_NAME = "HAN DIGITAL";
-// Cropped from the supplied original asset to remove excess canvas whitespace; original preserved as han-digital-logo-original.png.
-export const BRAND_LOGO_SRC = "/brand/han-digital-logo.png";
+// Stable public asset path (committed to git, served from /public).
+export const BRAND_LOGO_SRC = "/images/han-digital-logo.png";
+
+type BrandLogoProps = {
+  className?: string;
+  priority?: boolean;
+};
+
+function BrandLogo({ className, priority = false }: BrandLogoProps) {
+  return (
+    // eslint-disable-next-line @next/next/no-img-element -- static brand logo; plain img is most reliable across local/Vercel
+    <img
+      src={BRAND_LOGO_SRC}
+      alt="HAN DIGITAL"
+      width={1172}
+      height={257}
+      loading={priority ? "eager" : "lazy"}
+      decoding="async"
+      draggable={false}
+      className={cn("block h-full w-full object-contain object-center", className)}
+    />
+  );
+}
 
 export function BrandMark({ className }: { className?: string }) {
   return (
@@ -14,14 +34,7 @@ export function BrandMark({ className }: { className?: string }) {
       )}
       aria-hidden
     >
-      <Image
-        src={BRAND_LOGO_SRC}
-        alt="HAN DIGITAL"
-        width={1172}
-        height={257}
-        priority
-        className="h-full w-full object-contain object-center"
-      />
+      <BrandLogo priority />
     </span>
   );
 }
@@ -35,14 +48,7 @@ export function BrandLockup({ compact = false }: { compact?: boolean }) {
           compact ? "h-9 w-[150px] px-2 py-1" : "h-11 w-full max-w-[228px] px-2 py-1",
         )}
       >
-        <Image
-          src={BRAND_LOGO_SRC}
-          alt="HAN DIGITAL"
-          width={1172}
-          height={257}
-          priority
-          className="h-full w-full object-contain object-center"
-        />
+        <BrandLogo priority />
       </span>
       {!compact ? <span className="sr-only">{BRAND_NAME} Operations Command</span> : null}
     </div>
