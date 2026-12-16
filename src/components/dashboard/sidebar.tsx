@@ -4,18 +4,14 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  ChartSpline,
   ChevronDown,
   ClipboardCheck,
   Contact,
-  FileBarChart,
   FolderKanban,
-  Gauge,
   LayoutDashboard,
   LifeBuoy,
   ScrollText,
   Settings,
-  Sparkles,
   TriangleAlert,
   UserCog,
   UserMinus,
@@ -95,40 +91,11 @@ const SECTIONS: NavSection[] = [
         icon: ClipboardCheck,
         description: "Manager project grading and performance reviews",
       },
-      {
-        href: "/capacity",
-        label: "Capacity Planning",
-        icon: Gauge,
-        description: "Demand coverage and recommendations",
-      },
-    ],
-  },
-  {
-    label: "Insight",
-    entries: [
-      {
-        href: "/productivity",
-        label: "Productivity Analytics",
-        icon: ChartSpline,
-        description: "AHT, hours and utilisation trends",
-      },
-      {
-        href: "/reports",
-        label: "Reports",
-        icon: FileBarChart,
-        description: "Exportable operating packs",
-      },
     ],
   },
   {
     label: "Workspace",
     entries: [
-      {
-        href: "/fernly",
-        label: "Fernly Workspace",
-        icon: Sparkles,
-        description: "Integrated project workspace concept",
-      },
       {
         href: "/settings",
         label: "Settings",
