@@ -10,6 +10,7 @@ from app.models.auth import (
 from app.models.delivery import Project, ProjectDailyMetric, ProjectMilestone, ProjectPhase
 from app.models.enums import *  # noqa: F401,F403
 from app.models.exited_employees import ExitedEmployee, ExitedEmployeeImportBatch
+from app.models.evaluations import PerformanceEvaluation, PerformanceEvaluationAudit
 from app.models.imports import ImportBatch, ImportMapping, ImportRow, ImportRowError
 from app.models.operations import (
     Alert,
@@ -68,6 +69,8 @@ __all__ = [
     "Employee",
     "ExitedEmployee",
     "ExitedEmployeeImportBatch",
+    "PerformanceEvaluation",
+    "PerformanceEvaluationAudit",
     "EmployeeCustomField",
     "EmployeeCustomFieldValue",
     "EmployeeMovement",

@@ -4,6 +4,9 @@ export const BRAND_NAME = "HAN DIGITAL";
 // Stable public asset path (committed to git, served from /public).
 export const BRAND_LOGO_SRC = "/images/han-digital-logo.png";
 
+const BRAND_LOGO_WIDTH = 2172;
+const BRAND_LOGO_HEIGHT = 724;
+
 type BrandLogoProps = {
   className?: string;
   priority?: boolean;
@@ -15,8 +18,8 @@ function BrandLogo({ className, priority = false }: BrandLogoProps) {
     <img
       src={BRAND_LOGO_SRC}
       alt="HAN DIGITAL"
-      width={1172}
-      height={257}
+      width={BRAND_LOGO_WIDTH}
+      height={BRAND_LOGO_HEIGHT}
       loading={priority ? "eager" : "lazy"}
       decoding="async"
       draggable={false}
@@ -29,7 +32,7 @@ export function BrandMark({ className }: { className?: string }) {
   return (
     <span
       className={cn(
-        "relative flex shrink-0 items-center justify-center overflow-hidden bg-white",
+        "relative flex shrink-0 items-center justify-center overflow-hidden",
         className,
       )}
       aria-hidden
@@ -44,8 +47,8 @@ export function BrandLockup({ compact = false }: { compact?: boolean }) {
     <div className={cn("flex min-w-0 items-center", compact ? "" : "w-full")}>
       <span
         className={cn(
-          "relative flex shrink-0 items-center justify-center overflow-hidden rounded-md bg-white",
-          compact ? "h-9 w-[150px] px-2 py-1" : "h-11 w-full max-w-[228px] px-2 py-1",
+          "relative flex shrink-0 items-center justify-center overflow-hidden",
+          compact ? "h-11 w-[190px]" : "h-14 w-full max-w-[320px]",
         )}
       >
         <BrandLogo priority />

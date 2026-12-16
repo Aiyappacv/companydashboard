@@ -1479,8 +1479,8 @@ def workforce_notice_breakdown(
             "language": e.get("language") or e.get("techLanguage") or None,
             "opsComments": e.get("opsComments") or None,
             "daysRemaining": days_remaining,
-            "criticalNotice": critical,      # < 7 days (1-6)
-            "noticeAlert": notice_alert,      # 1-14 days
+            "criticalNotice": critical,      # <= 7 days
+            "noticeAlert": notice_alert,      # <= 15 days
         })
 
     # Sort most urgent first (fewest days remaining) for rows in this response? keep pagination stable by not changing order except we can sort before pagination.

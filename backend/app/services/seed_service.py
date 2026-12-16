@@ -148,6 +148,9 @@ def seed_if_empty(db: Session, superuser_email: str, superuser_password: str) ->
         ("audit.read","Read audit","audit",True),("audit.export","Export audit","audit",True),
         ("imports.read","Read imports","imports",False),("imports.write","Write imports","imports",False),
         ("exports.run","Run exports","exports",False),
+        ("evaluations.read","Read employment lifecycle evaluations","evaluations",False),
+        ("evaluations.write","Submit employment lifecycle evaluations","evaluations",False),
+        ("evaluations.admin","Administer all employment lifecycle evaluations","evaluations",True),
     ]
     for key, desc, cat, sensitive in perm_keys:
         db.add(Permission(key=key, description=desc, category=cat, is_sensitive=sensitive))

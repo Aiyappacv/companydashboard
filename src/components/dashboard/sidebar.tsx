@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import {
   ChartSpline,
   ChevronDown,
+  ClipboardCheck,
   Contact,
   FileBarChart,
   FolderKanban,
@@ -75,9 +76,6 @@ const SECTIONS: NavSection[] = [
         label: "Workforce",
         icon: Users,
         description: "FTE, contract and designation mix",
-        children: [
-          { href: "/workforce/contractors", label: "Contractors", description: "Contractor lifecycle and reminders" },
-        ],
       },
       {
         href: "/employees",
@@ -90,6 +88,12 @@ const SECTIONS: NavSection[] = [
         label: "Exited Employees",
         icon: UserMinus,
         description: "Exited employee records and import history",
+      },
+      {
+        href: "/employment-lifecycle",
+        label: "Employment Lifecycle",
+        icon: ClipboardCheck,
+        description: "Manager project grading and performance reviews",
       },
       {
         href: "/capacity",
@@ -231,16 +235,28 @@ function NavRow({
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const { openAlerts, model } = useDashboard();
-  const { hasPermission } = useAuth();
+  const { user, hasPermission } = useAuth();
   const critical = openAlerts.filter((alert) => alert.severity === "critical").length;
   const needsCapacity = model.plans.filter(
     (plan) => plan.recommendation === "add" || plan.recommendation === "investigate",
   ).length;
   const [expandedKeys, setExpandedKeys] = React.useState<Record<string, boolean>>({});
-  const visibleSections = SECTIONS.filter((section) => {
-    if (section.label !== "Admin") return true;
-    return hasPermission("users.read") || hasPermission("audit.read");
-  }).map((section) => section.label === "Admin" ? ({...section, entries: section.entries.filter((e) => (e.href === "/users" ? hasPermission("users.read") : e.href === "/audit" ? hasPermission("audit.read") : true))}) : section);
+  const isManagerUser = user?.role === "SUPERUSER" || !!user?.employeeId; // backend enforces manager-role/ownership
+  const visibleSections = SECTIONS
+    .map((section) => {
+      if (section.label === "People & capacity") {
+        return {
+          ...section,
+          entries: section.entries.filter((e) => e.href !== "/employment-lifecycle" || (isManagerUser && hasPermission("evaluations.read"))),
+        };
+      }
+      if (section.label !== "Admin") return section;
+      return {
+        ...section,
+        entries: section.entries.filter((e) => (e.href === "/users" ? hasPermission("users.read") : e.href === "/audit" ? hasPermission("audit.read") : true)),
+      };
+    })
+    .filter((section) => section.entries.length > 0 && (section.label !== "Admin" || hasPermission("users.read") || hasPermission("audit.read")));
 
   return (
     <div className="flex h-full min-h-0 flex-col">

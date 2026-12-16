@@ -76,11 +76,11 @@ def cumulative_production(project: dict, at_iso: str) -> int:
     start = project.get("startDate") or ""
     actual = int(project.get("actualProduction") or 0)
     planned = int(project.get("plannedProduction") or 0)
-    if at_iso >= "2026-12-02":
+    if at_iso >= DATA_AS_OF_ISO:
         return actual
     if not start or at_iso <= start:
         return 0
-    now_fraction = schedule_fraction(project, "2026-12-02")
+    now_fraction = schedule_fraction(project, DATA_AS_OF_ISO)
     then_fraction = schedule_fraction(project, at_iso)
     if now_fraction <= 0:
         return 0
@@ -390,9 +390,9 @@ def notice_days_remaining(employee: dict, as_of: str | None = None) -> int | Non
 
 
 def is_notice_expiry_alert(employee: dict, as_of: str | None = None) -> bool:
-    """Upcoming notice alert: serving notice and END DATE is less than 15 days away.
+    """Upcoming notice alert: serving notice and END DATE is 15 days away or less.
 
-    Includes 0-14 days remaining (today through 14). Excludes past (<0), 15+ days,
+    Includes 0-15 days remaining. Excludes past (<0), >15 days,
     and missing/invalid dates. Excludes exited/non-notice employees.
     """
     if not is_notice_employee(employee):
@@ -400,20 +400,20 @@ def is_notice_expiry_alert(employee: dict, as_of: str | None = None) -> bool:
     days = notice_days_remaining(employee, as_of)
     if days is None:
         return False
-    return 0 <= days < 15
+    return 0 <= days <= 15
 
 
 def is_critical_notice_expiry(employee: dict, as_of: str | None = None) -> bool:
-    """Critical notice alert: serving notice and END DATE is less than 7 days away.
+    """Critical notice alert: serving notice and END DATE is 7 days away or less.
 
-    Includes 0-6 days remaining. Excludes past (<0), 7+ days, and missing/invalid dates.
+    Includes 0-7 days remaining. Excludes past (<0), >7 days, and missing/invalid dates.
     """
     if not is_notice_employee(employee):
         return False
     days = notice_days_remaining(employee, as_of)
     if days is None:
         return False
-    return 0 <= days < 7
+    return 0 <= days <= 7
 
 
 def employee_status_counts(employees: list[dict]) -> tuple[int, int]:
@@ -902,7 +902,7 @@ def build_heatmap(projects: list[dict], employees: list[dict], weeks: int = 8) -
     project_map = {p["id"]: p for p in projects}
     production = [e for e in employees if e.get("currentProjectId") and not e.get("managerRole")][:14]
     cells = []
-    week_ends = period_ends("weekly", weeks, "2026-12-02")
+    week_ends = period_ends("weekly", weeks, DATA_AS_OF_ISO)
     for employee_index, employee in enumerate(production):
         project = project_map.get(employee.get("currentProjectId") or "")
         base = ((project["projectAHT"] / employee["actualAHT"]) - 1) if project and employee.get("actualAHT") else 0

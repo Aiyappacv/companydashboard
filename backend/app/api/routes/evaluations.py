@@ -1,0 +1,995 @@
+from __future__ import annotations
+
+import csv
+import io
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, aliased, joinedload
+
+from app.api.deps import CurrentUser, require_permissions
+from app.core.time import utcnow
+from app.db.session import get_db
+from app.models import AuditLog, Employee, Project, ProjectAssignment
+from app.models.enums import AppRole, AuditAction, ProjectLifecycle
+from app.models.evaluations import PerformanceEvaluation, PerformanceEvaluationAudit
+from app.services.employment import lifecycle_for_orm_employee
+
+router = APIRouter(prefix="/evaluations", tags=["evaluations"])
+
+CATEGORY_KEYS = [
+    "technical_skills",
+    "productivity",
+    "quality_of_work",
+    "communication",
+    "teamwork",
+    "ownership",
+    "problem_solving",
+]
+
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class EvaluationIn(BaseModel):
+    employeeId: str
+    projectId: str
+    technicalSkills: int = Field(ge=1, le=5)
+    productivity: int = Field(ge=1, le=5)
+    qualityOfWork: int = Field(ge=1, le=5)
+    communication: int = Field(ge=1, le=5)
+    teamwork: int = Field(ge=1, le=5)
+    ownership: int = Field(ge=1, le=5)
+    problemSolving: int = Field(ge=1, le=5)
+    categoryComments: dict[str, str | None] = Field(default_factory=dict)
+    overallFeedback: str | None = None
+    strengths: str | None = None
+    improvementAreas: str | None = None
+    recommendations: str | None = None
+    confirmSubmitted: bool = False
+
+
+class SuperuserEditIn(BaseModel):
+    technicalSkills: int = Field(ge=1, le=5)
+    productivity: int = Field(ge=1, le=5)
+    qualityOfWork: int = Field(ge=1, le=5)
+    communication: int = Field(ge=1, le=5)
+    teamwork: int = Field(ge=1, le=5)
+    ownership: int = Field(ge=1, le=5)
+    problemSolving: int = Field(ge=1, le=5)
+    categoryComments: dict[str, str | None] = Field(default_factory=dict)
+    overallFeedback: str | None = None
+    strengths: str | None = None
+    improvementAreas: str | None = None
+    recommendations: str | None = None
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+def _is_superuser(current: CurrentUser) -> bool:
+    return current.role == AppRole.SUPERUSER
+
+
+def _resolve_current_employee(db: Session, current: CurrentUser) -> Employee | None:
+    if current.employee_id:
+        emp = db.get(Employee, current.employee_id)
+        if emp and emp.deleted_at is None:
+            return emp
+    # Fallback: match by email against workforce employee records.
+    email = (current.email or "").strip().lower()
+    if not email:
+        return None
+    emp = db.execute(
+        select(Employee).where(
+            Employee.deleted_at.is_(None),
+            func.lower(func.coalesce(Employee.official_email, Employee.email)) == email,
+        ).limit(1)
+    ).scalar_one_or_none()
+    return emp
+
+
+def _require_manager_employee(
+    db: Session,
+    current: CurrentUser,
+    *,
+    allow_superuser_without_employee: bool = False,
+    manager_employee_code: str | None = None,
+) -> Employee | None:
+    if _is_superuser(current):
+        # Superuser can inspect a specific workforce manager's scope.
+        if manager_employee_code:
+            mgr = db.execute(
+                select(Employee).where(Employee.employee_code == manager_employee_code, Employee.deleted_at.is_(None))
+            ).scalar_one_or_none()
+            if not mgr:
+                raise HTTPException(status_code=404, detail="Manager not found in workforce records")
+            return mgr
+        emp = _resolve_current_employee(db, current)
+        if emp is not None:
+            return emp
+        if allow_superuser_without_employee:
+            return None
+        raise HTTPException(status_code=403, detail="Manager employee identity required for this action")
+
+    # Non-superusers: always scoped to their own linked workforce employee record.
+    if manager_employee_code:
+        raise HTTPException(status_code=403, detail="You cannot view another manager's scope")
+    emp = _resolve_current_employee(db, current)
+    if not emp:
+        raise HTTPException(status_code=403, detail="Your account is not linked to an employee record")
+    if emp.manager_role is None:
+        raise HTTPException(status_code=403, detail="Manager access required")
+    return emp
+
+
+def _emp_project_rows_for_manager(db: Session, manager_id: uuid.UUID) -> list[dict[str, Any]]:
+    """Employees reporting to this manager and projects this manager is authorized for.
+
+    Uses both active assignments and historical project-history links so completed/past
+    projects remain gradable.
+    """
+    from app.models import EmployeeProjectHistory
+
+    base_filters = [
+        Employee.deleted_at.is_(None),
+        Employee.manager_id == manager_id,
+        Project.deleted_at.is_(None),
+        or_(
+            Project.manager_employee_id == manager_id,
+            Project.assistant_manager_employee_id == manager_id,
+            Project.operations_manager_employee_id == manager_id,
+            Project.senior_manager_employee_id == manager_id,
+        ),
+    ]
+
+    assignment_rows = db.execute(
+        select(Employee, Project)
+        .join(ProjectAssignment, ProjectAssignment.employee_id == Employee.id)
+        .join(Project, Project.id == ProjectAssignment.project_id)
+        .where(*base_filters, ProjectAssignment.deleted_at.is_(None))
+        .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+    ).all()
+
+    history_rows = db.execute(
+        select(Employee, Project)
+        .join(EmployeeProjectHistory, EmployeeProjectHistory.employee_id == Employee.id)
+        .join(Project, Project.id == EmployeeProjectHistory.project_id)
+        .where(*base_filters)
+        .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+    ).all()
+
+    # dedupe by (employee, project)
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, Any]] = []
+    for emp, proj in [*assignment_rows, *history_rows]:
+        key = (str(emp.id), str(proj.id))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"employee": emp, "project": proj})
+    return out
+
+
+def _emp_project_rows_for_all_managers(db: Session) -> list[dict[str, Any]]:
+    """Superuser scope: all workforce employees who report to any manager, with projects
+    authorized for that employee's own manager."""
+    from app.models import EmployeeProjectHistory
+
+    base_filters = [
+        Employee.deleted_at.is_(None),
+        Employee.manager_id.is_not(None),
+        Project.deleted_at.is_(None),
+        or_(
+            Project.manager_employee_id == Employee.manager_id,
+            Project.assistant_manager_employee_id == Employee.manager_id,
+            Project.operations_manager_employee_id == Employee.manager_id,
+            Project.senior_manager_employee_id == Employee.manager_id,
+        ),
+    ]
+
+    assignment_rows = db.execute(
+        select(Employee, Project)
+        .join(ProjectAssignment, ProjectAssignment.employee_id == Employee.id)
+        .join(Project, Project.id == ProjectAssignment.project_id)
+        .where(*base_filters, ProjectAssignment.deleted_at.is_(None))
+        .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+    ).all()
+
+    history_rows = db.execute(
+        select(Employee, Project)
+        .join(EmployeeProjectHistory, EmployeeProjectHistory.employee_id == Employee.id)
+        .join(Project, Project.id == EmployeeProjectHistory.project_id)
+        .where(*base_filters)
+        .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+    ).all()
+
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, Any]] = []
+    for emp, proj in [*assignment_rows, *history_rows]:
+        key = (str(emp.id), str(proj.id))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"employee": emp, "project": proj})
+    return out
+
+
+def _manager_can_grade_pair(db: Session, *, manager: Employee, employee: Employee, project: Project) -> bool:
+    if employee.deleted_at is not None or project.deleted_at is not None:
+        return False
+    if employee.manager_id != manager.id:
+        return False
+    managed = manager.id in {
+        project.manager_employee_id,
+        project.assistant_manager_employee_id,
+        project.operations_manager_employee_id,
+        project.senior_manager_employee_id,
+    }
+    if not managed:
+        return False
+    # employee must have assignment/history link to project
+    assigned = db.execute(
+        select(ProjectAssignment.id).where(
+            ProjectAssignment.employee_id == employee.id,
+            ProjectAssignment.project_id == project.id,
+            ProjectAssignment.deleted_at.is_(None),
+        ).limit(1)
+    ).first()
+    if assigned:
+        return True
+    # fallback: employee.project_history slot pointing to project
+    from app.models import EmployeeProjectHistory
+    hist = db.execute(
+        select(EmployeeProjectHistory.id).where(EmployeeProjectHistory.employee_id == employee.id, EmployeeProjectHistory.project_id == project.id).limit(1)
+    ).first()
+    return bool(hist)
+
+
+def _is_project_completed(project: Project) -> bool:
+    if project.lifecycle_status == ProjectLifecycle.COMPLETED:
+        return True
+    cls = (project.lifecycle_classification or "").strip().lower()
+    raw = (project.project_status_raw or "").strip().lower()
+    return cls == "completed" or raw in {"completed", "closed", "done"}
+
+
+def _overall_grade(payload: EvaluationIn | SuperuserEditIn) -> Decimal:
+    values = [
+        payload.technicalSkills,
+        payload.productivity,
+        payload.qualityOfWork,
+        payload.communication,
+        payload.teamwork,
+        payload.ownership,
+        payload.problemSolving,
+    ]
+    avg = sum(values) / len(values)
+    return Decimal(str(avg)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _payload_values(payload: EvaluationIn | SuperuserEditIn, overall: Decimal) -> dict[str, Any]:
+    return {
+        "technicalSkills": payload.technicalSkills,
+        "productivity": payload.productivity,
+        "qualityOfWork": payload.qualityOfWork,
+        "communication": payload.communication,
+        "teamwork": payload.teamwork,
+        "ownership": payload.ownership,
+        "problemSolving": payload.problemSolving,
+        "overallGrade": float(overall),
+        "overallFeedback": payload.overallFeedback,
+        "strengths": payload.strengths,
+        "improvementAreas": payload.improvementAreas,
+        "recommendations": payload.recommendations,
+        "categoryComments": {k: (payload.categoryComments or {}).get(k) for k in CATEGORY_KEYS},
+    }
+
+
+def _evaluation_values(row: PerformanceEvaluation) -> dict[str, Any]:
+    return {
+        "technicalSkills": row.technical_skills,
+        "productivity": row.productivity,
+        "qualityOfWork": row.quality_of_work,
+        "communication": row.communication,
+        "teamwork": row.teamwork,
+        "ownership": row.ownership,
+        "problemSolving": row.problem_solving,
+        "overallGrade": float(row.overall_grade),
+        "overallFeedback": row.overall_feedback,
+        "strengths": row.strengths,
+        "improvementAreas": row.improvement_areas,
+        "recommendations": row.recommendations,
+        "categoryComments": row.category_comments or {},
+        "status": row.status,
+        "submittedAt": row.submitted_at.isoformat() if row.submitted_at else None,
+        "lastEditedAt": row.last_edited_at.isoformat() if row.last_edited_at else None,
+        "lastEditReason": row.last_edit_reason,
+    }
+
+
+def _serialize_eval(row: PerformanceEvaluation, *, include_audit: bool = False) -> dict[str, Any]:
+    emp = row.employee
+    proj = row.project
+    mgr = row.manager
+    data = {
+        "id": str(row.id),
+        "employeeId": emp.employee_code if emp else None,
+        "employeeUuid": str(row.employee_id),
+        "employeeName": emp.full_name if emp else None,
+        "projectId": proj.legacy_id if proj else None,
+        "projectUuid": str(row.project_id),
+        "projectName": proj.name if proj else None,
+        "projectStatus": proj.project_status_raw if proj else None,
+        "projectCompletedDate": (proj.project_actual_closure_date or proj.end_date).isoformat() if proj and (proj.project_actual_closure_date or proj.end_date) else None,
+        "managerId": mgr.employee_code if mgr else None,
+        "managerUuid": str(row.manager_id),
+        "managerName": mgr.full_name if mgr else None,
+        "technicalSkills": row.technical_skills,
+        "productivity": row.productivity,
+        "qualityOfWork": row.quality_of_work,
+        "communication": row.communication,
+        "teamwork": row.teamwork,
+        "ownership": row.ownership,
+        "problemSolving": row.problem_solving,
+        "overallGrade": float(row.overall_grade),
+        "overallFeedback": row.overall_feedback,
+        "strengths": row.strengths,
+        "improvementAreas": row.improvement_areas,
+        "recommendations": row.recommendations,
+        "categoryComments": row.category_comments or {},
+        "status": row.status,
+        "submittedAt": row.submitted_at.isoformat() if row.submitted_at else None,
+        "lastEditedAt": row.last_edited_at.isoformat() if row.last_edited_at else None,
+        "lastEditedBy": row.last_edited_by.email if row.last_edited_by else None,
+        "lastEditReason": row.last_edit_reason,
+        "submittedBy": row.submitted_by.email if row.submitted_by else None,
+    }
+    if include_audit:
+        data["auditHistory"] = [
+            {
+                "id": str(a.id),
+                "action": a.action,
+                "previousValues": a.previous_values,
+                "newValues": a.new_values,
+                "reason": a.reason,
+                "editedByEmail": a.edited_by_email,
+                "createdAt": a.created_at.isoformat() if a.created_at else None,
+            }
+            for a in (row.audits or [])
+        ]
+    return data
+
+
+def _manager_detail(emp: Employee | None) -> dict[str, Any] | None:
+    if not emp:
+        return None
+    return {
+        "employeeId": emp.employee_code,
+        "employeeUuid": str(emp.id),
+        "name": emp.full_name,
+        "email": emp.official_email or emp.email,
+        "designation": emp.designation.name if getattr(emp, "designation", None) else None,
+        "managerRole": emp.manager_role.value if emp.manager_role else None,
+        "workMode": emp.work_mode,
+    }
+
+
+@router.get("/workforce-managers")
+def list_workforce_managers(
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("evaluations.read")),
+):
+    """Manager details sourced from workforce employee records."""
+    # Managers are employees marked with a manager role, or employees referenced as manager_id.
+    mgr_role_rows = db.execute(
+        select(Employee)
+        .options(joinedload(Employee.designation))
+        .where(Employee.deleted_at.is_(None), Employee.manager_role.is_not(None))
+        .order_by(Employee.full_name.asc())
+    ).scalars().all()
+    referenced_ids = db.execute(select(Employee.manager_id).where(Employee.deleted_at.is_(None), Employee.manager_id.is_not(None)).distinct()).scalars().all()
+    ref_rows = []
+    if referenced_ids:
+        ref_rows = db.execute(select(Employee).options(joinedload(Employee.designation)).where(Employee.id.in_(referenced_ids), Employee.deleted_at.is_(None))).scalars().all()
+    by_id: dict[str, Employee] = {}
+    for e in [*mgr_role_rows, *ref_rows]:
+        by_id[str(e.id)] = e
+    rows = sorted(by_id.values(), key=lambda e: (e.full_name or "").lower())
+    return {"data": [_manager_detail(e) for e in rows if e]}
+
+
+@router.get("/manager/employees")
+def manager_employee_directory(
+    search: str | None = None,
+    projectId: str | None = None,
+    designation: str | None = None,
+    gradingStatus: str | None = Query(None, description="not_started|pending|submitted|superuser_edited"),
+    managerEmployeeId: str | None = Query(None, description="Superuser only: inspect a workforce manager scope"),
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(25, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("evaluations.read")),
+):
+    # Superadmin/superuser default: see ALL workforce managers + their employees/projects.
+    # They can optionally select a specific manager via managerEmployeeId.
+    if _is_superuser(current) and not managerEmployeeId:
+        manager = None
+        is_super_all = True
+    else:
+        manager = _require_manager_employee(db, current, allow_superuser_without_employee=True, manager_employee_code=managerEmployeeId)
+        is_super_all = False
+
+    if is_super_all:
+        pairs = _emp_project_rows_for_all_managers(db)
+        eval_rows = db.execute(select(PerformanceEvaluation)).scalars().all()
+        eval_by_pair = {(str(e.employee_id), str(e.project_id), str(e.manager_id)): e for e in eval_rows}
+        manager_payload = {
+            "employeeId": None,
+            "employeeUuid": None,
+            "name": "All Managers",
+            "email": current.email,
+            "designation": "Superuser",
+            "managerRole": "SUPERUSER",
+            "workMode": None,
+        }
+    else:
+        if manager is None:
+            # Non-superuser/no-resolved manager should not reach here, but keep safe.
+            return {
+                "data": [],
+                "total": 0,
+                "page": page,
+                "pageSize": pageSize,
+                "filters": {"projects": [], "designations": []},
+                "manager": {"employeeId": None, "employeeUuid": None, "name": current.full_name, "email": current.email, "designation": None, "managerRole": "SUPERUSER", "workMode": None},
+            }
+        pairs = _emp_project_rows_for_manager(db, manager.id)
+        eval_rows = db.execute(
+            select(PerformanceEvaluation).where(PerformanceEvaluation.manager_id == manager.id)
+        ).scalars().all()
+        eval_by_pair = {(str(e.employee_id), str(e.project_id)): e for e in eval_rows}
+        manager_payload = _manager_detail(manager)
+
+    # group by employee
+    by_emp: dict[str, dict[str, Any]] = {}
+    for pair in pairs:
+        emp: Employee = pair["employee"]
+        proj: Project = pair["project"]
+        key = str(emp.id)
+        if key not in by_emp:
+            by_emp[key] = {
+                "employee": emp,
+                "projects": [],
+                "completedCount": 0,
+                "submittedCount": 0,
+                "pendingCount": 0,
+            }
+        completed = _is_project_completed(proj)
+        ev = eval_by_pair.get((str(emp.id), str(proj.id), str(emp.manager_id or ""))) if is_super_all else eval_by_pair.get((str(emp.id), str(proj.id)))
+        status = "NOT_STARTED"
+        if ev:
+            status = ev.status
+        elif completed:
+            status = "PENDING"
+        if completed:
+            by_emp[key]["completedCount"] += 1
+            if ev:
+                by_emp[key]["submittedCount"] += 1
+            else:
+                by_emp[key]["pendingCount"] += 1
+        by_emp[key]["projects"].append({
+            "projectId": proj.legacy_id,
+            "projectUuid": str(proj.id),
+            "projectName": proj.name,
+            "projectStatusRaw": proj.project_status_raw,
+            "lifecycleStatus": proj.lifecycle_status.value if proj.lifecycle_status else None,
+            "completed": completed,
+            "completionDate": (proj.project_actual_closure_date or proj.end_date).isoformat() if (proj.project_actual_closure_date or proj.end_date) else None,
+            "gradingStatus": status,
+            "evaluationId": str(ev.id) if ev else None,
+        })
+
+    # Include direct reports even if no manager-authorized project pair exists.
+    if is_super_all:
+        direct_reports = db.execute(
+            select(Employee)
+            .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+            .where(Employee.deleted_at.is_(None), Employee.manager_id.is_not(None))
+            .order_by(Employee.full_name.asc())
+        ).scalars().all()
+    else:
+        direct_reports = db.execute(
+            select(Employee)
+            .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+            .where(Employee.deleted_at.is_(None), Employee.manager_id == manager.id)
+            .order_by(Employee.full_name.asc())
+        ).scalars().all()
+    for emp in direct_reports:
+        key = str(emp.id)
+        if key not in by_emp:
+            by_emp[key] = {"employee": emp, "projects": [], "completedCount": 0, "submittedCount": 0, "pendingCount": 0}
+
+    rows = []
+    for item in by_emp.values():
+        emp: Employee = item["employee"]
+        projects = sorted(item["projects"], key=lambda p: (not p["completed"], p["projectName"] or ""))
+        if projectId:
+            if not any(p["projectId"] == projectId for p in projects):
+                continue
+        if designation and (emp.designation.name if emp.designation else "") != designation:
+            continue
+        if search:
+            s = search.strip().lower()
+            hay = f"{emp.employee_code} {emp.full_name} {emp.source_employee_id or ''}".lower()
+            if s not in hay:
+                continue
+        # overall status for directory row
+        pending = item["pendingCount"]
+        submitted = item["submittedCount"]
+        def _ev_for(p):
+            if is_super_all:
+                return eval_by_pair.get((str(emp.id), p["projectUuid"], str(emp.manager_id) if emp.manager_id else ""))
+            return eval_by_pair.get((str(emp.id), p["projectUuid"]))
+        any_super = any((_ev_for(p) and _ev_for(p).status == "SUPERUSER_EDITED") for p in projects)
+        if submitted == 0 and pending == 0:
+            overall = "NOT_STARTED"
+        elif pending > 0:
+            overall = "PENDING"
+        elif any_super:
+            overall = "SUPERUSER_EDITED"
+        else:
+            overall = "SUBMITTED"
+        if gradingStatus:
+            wanted = gradingStatus.strip().upper()
+            if overall != wanted:
+                continue
+        current_project = next((p["projectName"] for p in projects if not p["completed"]), projects[0]["projectName"] if projects else None)
+        rows.append({
+            "sNo": 0,
+            "employeeId": emp.employee_code,
+            "employeeUuid": str(emp.id),
+            "employeeName": emp.full_name,
+            "currentProject": current_project,
+            "designation": emp.designation.name if emp.designation else "",
+            "role": emp.employment_category or (emp.employment_type.value if emp.employment_type else ""),
+            "workMode": emp.work_mode or "",
+            "manager": emp.manager.full_name if emp.manager else (emp.manager_name or ""),
+            "projectStatus": "Pending Grading" if pending > 0 else ("Graded" if submitted > 0 else "No Completed Project"),
+            "gradingStatus": overall,
+            "completedProjectCount": item["completedCount"],
+            "submittedCount": submitted,
+            "pendingCount": pending,
+            "projects": projects,
+        })
+
+    rows.sort(key=lambda r: (r["gradingStatus"] != "PENDING", r["employeeName"] or ""))
+    total = len(rows)
+    start = (page - 1) * pageSize
+    paged = rows[start:start + pageSize]
+    for i, r in enumerate(paged, start=start + 1):
+        r["sNo"] = i
+
+    # filter options
+    all_designations = sorted({(p["employee"].designation.name if p["employee"].designation else "") for p in pairs if (p["employee"].designation and p["employee"].designation.name)})
+    all_projects = sorted({(p["project"].legacy_id, p["project"].name) for p in pairs}, key=lambda x: x[1] or "")
+    return {
+        "data": paged,
+        "total": total,
+        "page": page,
+        "pageSize": pageSize,
+        "filters": {
+            "projects": [{"id": pid, "name": name} for pid, name in all_projects],
+            "designations": all_designations,
+        },
+        "manager": manager_payload,
+        "scope": "all_managers" if is_super_all else "manager",
+    }
+
+
+@router.get("/manager/employees/{employee_code}/projects")
+def manager_employee_projects(
+    employee_code: str,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("evaluations.read")),
+):
+    manager = _require_manager_employee(db, current, allow_superuser_without_employee=True)
+    if manager is None:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    emp = db.execute(select(Employee).where(Employee.employee_code == employee_code, Employee.deleted_at.is_(None))).scalar_one_or_none()
+    if not emp or emp.manager_id != manager.id:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    pairs = _emp_project_rows_for_manager(db, manager.id)
+    eval_rows = db.execute(select(PerformanceEvaluation).where(PerformanceEvaluation.manager_id == manager.id, PerformanceEvaluation.employee_id == emp.id)).scalars().all()
+    by_project = {str(r.project_id): r for r in eval_rows}
+    out = []
+    seen = set()
+    for pair in pairs:
+        if pair["employee"].id != emp.id:
+            continue
+        proj: Project = pair["project"]
+        if str(proj.id) in seen:
+            continue
+        seen.add(str(proj.id))
+        ev = by_project.get(str(proj.id))
+        completed = _is_project_completed(proj)
+        out.append({
+            "projectId": proj.legacy_id,
+            "projectUuid": str(proj.id),
+            "projectName": proj.name,
+            "projectStatusRaw": proj.project_status_raw,
+            "completed": completed,
+            "completionDate": (proj.project_actual_closure_date or proj.end_date).isoformat() if (proj.project_actual_closure_date or proj.end_date) else None,
+            "canGrade": completed and ev is None,
+            "evaluation": _serialize_eval(ev) if ev else None,
+        })
+    out.sort(key=lambda x: (not x["completed"], x["projectName"] or ""))
+    return {"data": out, "employee": {"employeeId": emp.employee_code, "name": emp.full_name}}
+
+
+@router.post("/manager/submit")
+def submit_evaluation(
+    payload: EvaluationIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("evaluations.write")),
+):
+    manager = _require_manager_employee(db, current)
+    if manager is None:
+        raise HTTPException(status_code=403, detail="Manager employee identity required for this action")
+    if not payload.confirmSubmitted:
+        raise HTTPException(status_code=400, detail="Submission confirmation is required")
+
+    emp = db.execute(select(Employee).where(Employee.employee_code == payload.employeeId, Employee.deleted_at.is_(None))).scalar_one_or_none()
+    proj = db.execute(select(Project).where(Project.legacy_id == payload.projectId, Project.deleted_at.is_(None))).scalar_one_or_none()
+    if not emp or not proj:
+        raise HTTPException(status_code=404, detail="Employee or project not found")
+
+    if not _manager_can_grade_pair(db, manager=manager, employee=emp, project=proj):
+        raise HTTPException(status_code=403, detail="You are not authorized to grade this employee for this project")
+    if not _is_project_completed(proj):
+        raise HTTPException(status_code=400, detail="Only completed projects can be graded")
+
+    existing = db.execute(
+        select(PerformanceEvaluation).where(
+            PerformanceEvaluation.employee_id == emp.id,
+            PerformanceEvaluation.project_id == proj.id,
+            PerformanceEvaluation.manager_id == manager.id,
+        )
+    ).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=409, detail="Evaluation already submitted for this employee and project. Submitted evaluations cannot be changed by managers.")
+
+    overall = _overall_grade(payload)
+    now = utcnow()
+    row = PerformanceEvaluation(
+        id=uuid.uuid4(),
+        employee_id=emp.id,
+        project_id=proj.id,
+        manager_id=manager.id,
+        technical_skills=payload.technicalSkills,
+        productivity=payload.productivity,
+        quality_of_work=payload.qualityOfWork,
+        communication=payload.communication,
+        teamwork=payload.teamwork,
+        ownership=payload.ownership,
+        problem_solving=payload.problemSolving,
+        overall_grade=overall,
+        overall_feedback=(payload.overallFeedback or "").strip() or None,
+        strengths=(payload.strengths or "").strip() or None,
+        improvement_areas=(payload.improvementAreas or "").strip() or None,
+        recommendations=(payload.recommendations or "").strip() or None,
+        category_comments={k: ((payload.categoryComments or {}).get(k) or "").strip() or None for k in CATEGORY_KEYS},
+        status="SUBMITTED",
+        submitted_at=now,
+        submitted_by_user_id=current.id,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(row)
+    db.flush()
+    values = _evaluation_values(row)
+    db.add(PerformanceEvaluationAudit(
+        id=uuid.uuid4(),
+        evaluation_id=row.id,
+        employee_id=row.employee_id,
+        project_id=row.project_id,
+        manager_id=row.manager_id,
+        action="SUBMITTED",
+        previous_values=None,
+        new_values=values,
+        reason=None,
+        edited_by_user_id=current.id,
+        edited_by_email=current.email,
+        created_at=now,
+    ))
+    db.add(AuditLog(
+        actor_user_id=current.id,
+        actor_email=current.email,
+        action=AuditAction.CREATE,
+        entity_type="performance_evaluation",
+        entity_id=str(row.id),
+        previous_values=None,
+        new_values={"employeeId": emp.employee_code, "projectId": proj.legacy_id, "managerId": manager.employee_code, **values},
+        created_at=now,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    ))
+    db.commit()
+    db.refresh(row)
+    return {"data": _serialize_eval(row, include_audit=True)}
+
+
+@router.get("/manager/submitted")
+def manager_submitted_evaluations(
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("evaluations.read")),
+):
+    manager = _require_manager_employee(db, current, allow_superuser_without_employee=True)
+    if manager is None:
+        return {"data": []}
+    rows = db.execute(
+        select(PerformanceEvaluation)
+        .options(
+            joinedload(PerformanceEvaluation.employee).joinedload(Employee.designation),
+            joinedload(PerformanceEvaluation.project),
+            joinedload(PerformanceEvaluation.manager),
+            joinedload(PerformanceEvaluation.submitted_by),
+            joinedload(PerformanceEvaluation.last_edited_by),
+            joinedload(PerformanceEvaluation.audits),
+        )
+        .where(PerformanceEvaluation.manager_id == manager.id)
+        .order_by(PerformanceEvaluation.submitted_at.desc())
+    ).unique().scalars().all()
+    return {"data": [_serialize_eval(r, include_audit=True) for r in rows]}
+
+
+
+@router.get("/admin/all")
+def admin_list_evaluations(
+    managerId: str | None = None,
+    employeeId: str | None = None,
+    projectId: str | None = None,
+    status: str | None = None,
+    dateFrom: str | None = None,
+    dateTo: str | None = None,
+    search: str | None = None,
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(25, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("evaluations.admin")),
+):
+    if not _is_superuser(current):
+        raise HTTPException(status_code=403, detail="Superuser access required")
+
+    ManagerEmp = aliased(Employee)
+    q = (
+        select(PerformanceEvaluation)
+        .join(Employee, PerformanceEvaluation.employee_id == Employee.id)
+        .join(Project, PerformanceEvaluation.project_id == Project.id)
+        .join(ManagerEmp, PerformanceEvaluation.manager_id == ManagerEmp.id)
+        .options(
+            joinedload(PerformanceEvaluation.employee).joinedload(Employee.designation),
+            joinedload(PerformanceEvaluation.project),
+            joinedload(PerformanceEvaluation.manager),
+            joinedload(PerformanceEvaluation.submitted_by),
+            joinedload(PerformanceEvaluation.last_edited_by),
+            joinedload(PerformanceEvaluation.audits),
+        )
+    )
+    if managerId:
+        q = q.where(ManagerEmp.employee_code == managerId)
+    if employeeId:
+        q = q.where(Employee.employee_code == employeeId)
+    if projectId:
+        q = q.where(Project.legacy_id == projectId)
+    if status:
+        q = q.where(PerformanceEvaluation.status == status.strip().upper())
+    if dateFrom:
+        try:
+            q = q.where(PerformanceEvaluation.submitted_at >= datetime.fromisoformat(dateFrom))
+        except Exception:
+            pass
+    if dateTo:
+        try:
+            q = q.where(PerformanceEvaluation.submitted_at <= datetime.fromisoformat(dateTo))
+        except Exception:
+            pass
+    if search:
+        s = f"%{search.strip().lower()}%"
+        q = q.where(or_(func.lower(Employee.full_name).like(s), func.lower(Employee.employee_code).like(s), func.lower(ManagerEmp.full_name).like(s), func.lower(Project.name).like(s)))
+
+    total = db.execute(select(func.count()).select_from(q.subquery())).scalar_one()
+    rows = db.execute(q.order_by(PerformanceEvaluation.submitted_at.desc()).offset((page - 1) * pageSize).limit(pageSize)).unique().scalars().all()
+
+    # filter options
+    managers = db.execute(select(Employee.employee_code, Employee.full_name).join(PerformanceEvaluation, PerformanceEvaluation.manager_id == Employee.id).distinct().order_by(Employee.full_name)).all()
+    projects = db.execute(select(Project.legacy_id, Project.name).join(PerformanceEvaluation, PerformanceEvaluation.project_id == Project.id).distinct().order_by(Project.name)).all()
+    return {
+        "data": [_serialize_eval(r, include_audit=True) for r in rows],
+        "total": total,
+        "page": page,
+        "pageSize": pageSize,
+        "filters": {
+            "managers": [{"id": m[0], "name": m[1]} for m in managers],
+            "projects": [{"id": p[0], "name": p[1]} for p in projects],
+        },
+    }
+
+
+@router.patch("/admin/{evaluation_id}")
+def superuser_edit_evaluation(
+    evaluation_id: uuid.UUID,
+    payload: SuperuserEditIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("evaluations.admin")),
+):
+    if not _is_superuser(current):
+        raise HTTPException(status_code=403, detail="Superuser access required")
+
+    row = db.execute(
+        select(PerformanceEvaluation)
+        .options(joinedload(PerformanceEvaluation.audits))
+        .where(PerformanceEvaluation.id == evaluation_id)
+    ).unique().scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail="Evaluation not found")
+
+    prev = _evaluation_values(row)
+    overall = _overall_grade(payload)
+    now = utcnow()
+    row.technical_skills = payload.technicalSkills
+    row.productivity = payload.productivity
+    row.quality_of_work = payload.qualityOfWork
+    row.communication = payload.communication
+    row.teamwork = payload.teamwork
+    row.ownership = payload.ownership
+    row.problem_solving = payload.problemSolving
+    row.overall_grade = overall
+    row.overall_feedback = (payload.overallFeedback or "").strip() or None
+    row.strengths = (payload.strengths or "").strip() or None
+    row.improvement_areas = (payload.improvementAreas or "").strip() or None
+    row.recommendations = (payload.recommendations or "").strip() or None
+    row.category_comments = {k: ((payload.categoryComments or {}).get(k) or "").strip() or None for k in CATEGORY_KEYS}
+    row.status = "SUPERUSER_EDITED"
+    row.last_edited_at = now
+    row.last_edited_by_user_id = current.id
+    row.last_edit_reason = payload.reason.strip()
+    row.updated_at = now
+
+    new_vals = _evaluation_values(row)
+    db.add(PerformanceEvaluationAudit(
+        id=uuid.uuid4(),
+        evaluation_id=row.id,
+        employee_id=row.employee_id,
+        project_id=row.project_id,
+        manager_id=row.manager_id,
+        action="SUPERUSER_EDIT",
+        previous_values=prev,
+        new_values=new_vals,
+        reason=payload.reason.strip(),
+        edited_by_user_id=current.id,
+        edited_by_email=current.email,
+        created_at=now,
+    ))
+    db.add(AuditLog(
+        actor_user_id=current.id,
+        actor_email=current.email,
+        action=AuditAction.UPDATE,
+        entity_type="performance_evaluation",
+        entity_id=str(row.id),
+        previous_values=prev,
+        new_values=new_vals,
+        changed_fields=[k for k in new_vals.keys() if prev.get(k) != new_vals.get(k)],
+        created_at=now,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    ))
+    db.commit()
+    db.refresh(row)
+    # reload full
+    row = db.execute(select(PerformanceEvaluation).options(joinedload(PerformanceEvaluation.employee).joinedload(Employee.designation), joinedload(PerformanceEvaluation.project), joinedload(PerformanceEvaluation.manager), joinedload(PerformanceEvaluation.submitted_by), joinedload(PerformanceEvaluation.last_edited_by), joinedload(PerformanceEvaluation.audits)).where(PerformanceEvaluation.id == evaluation_id)).unique().scalar_one()
+    return {"data": _serialize_eval(row, include_audit=True)}
+
+
+@router.get("/admin/export")
+def export_evaluations(
+    managerId: str | None = None,
+    employeeId: str | None = None,
+    projectId: str | None = None,
+    status: str | None = None,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("evaluations.admin")),
+):
+    if not _is_superuser(current):
+        raise HTTPException(status_code=403, detail="Superuser access required")
+    # reuse list logic simply
+    ManagerEmp = aliased(Employee)
+    q = (
+        select(PerformanceEvaluation)
+        .join(Employee, PerformanceEvaluation.employee_id == Employee.id)
+        .join(Project, PerformanceEvaluation.project_id == Project.id)
+        .join(ManagerEmp, PerformanceEvaluation.manager_id == ManagerEmp.id)
+        .options(joinedload(PerformanceEvaluation.employee), joinedload(PerformanceEvaluation.project), joinedload(PerformanceEvaluation.manager), joinedload(PerformanceEvaluation.last_edited_by))
+    )
+    if managerId: q = q.where(ManagerEmp.employee_code == managerId)
+    if employeeId: q = q.where(Employee.employee_code == employeeId)
+    if projectId: q = q.where(Project.legacy_id == projectId)
+    if status: q = q.where(PerformanceEvaluation.status == status.strip().upper())
+    rows = db.execute(q.order_by(PerformanceEvaluation.submitted_at.desc())).unique().scalars().all()
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Evaluations"
+    headers = ["Evaluation ID","Employee ID","Employee Name","Project ID","Project Name","Manager ID","Manager Name","Technical Skills","Productivity","Quality of Work","Communication","Teamwork","Ownership","Problem Solving","Overall Grade","Status","Submitted At","Last Edited At","Last Edited By","Last Edit Reason","Overall Feedback","Strengths","Improvement Areas","Recommendations"]
+    ws.append(headers)
+    header_fill = PatternFill("solid", fgColor="DCEBDD")
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="17372C")
+        cell.fill = header_fill
+        cell.alignment = Alignment(vertical="center")
+    for r in rows:
+        ws.append([
+            str(r.id),
+            r.employee.employee_code if r.employee else "",
+            r.employee.full_name if r.employee else "",
+            r.project.legacy_id if r.project else "",
+            r.project.name if r.project else "",
+            r.manager.employee_code if r.manager else "",
+            r.manager.full_name if r.manager else "",
+            r.technical_skills, r.productivity, r.quality_of_work, r.communication, r.teamwork, r.ownership, r.problem_solving,
+            float(r.overall_grade), r.status,
+            r.submitted_at.replace(tzinfo=None) if r.submitted_at else None,
+            r.last_edited_at.replace(tzinfo=None) if r.last_edited_at else None,
+            r.last_edited_by.email if r.last_edited_by else "",
+            r.last_edit_reason or "",
+            r.overall_feedback or "", r.strengths or "", r.improvement_areas or "", r.recommendations or "",
+        ])
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{max(ws.max_row,1)}"
+    for idx, h in enumerate(headers, start=1):
+        width = min(max(len(h) + 2, 14), 40)
+        ws.column_dimensions[get_column_letter(idx)].width = width
+
+    out = io.BytesIO()
+    wb.save(out)
+    return Response(
+        content=out.getvalue(),
+        media_type=XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": 'attachment; filename="employment-lifecycle-evaluations.xlsx"'},
+    )
+
+@router.get("/{evaluation_id}")
+def get_evaluation(
+    evaluation_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("evaluations.read")),
+):
+    row = db.execute(
+        select(PerformanceEvaluation)
+        .options(
+            joinedload(PerformanceEvaluation.employee).joinedload(Employee.designation),
+            joinedload(PerformanceEvaluation.project),
+            joinedload(PerformanceEvaluation.manager),
+            joinedload(PerformanceEvaluation.submitted_by),
+            joinedload(PerformanceEvaluation.last_edited_by),
+            joinedload(PerformanceEvaluation.audits),
+        )
+        .where(PerformanceEvaluation.id == evaluation_id)
+    ).unique().scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail="Evaluation not found")
+
+    if not _is_superuser(current):
+        manager = _require_manager_employee(db, current)
+        if manager is None or row.manager_id != manager.id:
+            raise HTTPException(status_code=403, detail="You do not have access to this evaluation")
+    return {"data": _serialize_eval(row, include_audit=True)}

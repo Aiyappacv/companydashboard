@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable
 
-DATA_AS_OF_ISO = "2026-12-02"
-DATA_AS_OF_TIME = "2026-12-02T09:30:00+05:30"
+DATA_AS_OF_ISO = "2026-12-16"
+DATA_AS_OF_TIME = "2026-12-16T09:30:00+05:30"
 
 DAY_MS = 86_400_000
 MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]

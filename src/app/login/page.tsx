@@ -28,9 +28,9 @@ export default function LoginPage() {
     <div className="flex min-h-svh items-center justify-center bg-background px-4">
       <div className="w-full max-w-md rounded-2xl border border-border/70 bg-card/80 p-6 shadow-sm backdrop-blur">
         <div className="mb-6">
-          <div className="mb-4 flex h-12 w-full max-w-[240px] items-center overflow-hidden rounded-md bg-white px-2 py-1">
+          <div className="mb-4 flex h-16 w-full max-w-[340px] items-center overflow-hidden">
             {/* eslint-disable-next-line @next/next/no-img-element -- static brand logo; plain img is most reliable across local/Vercel */}
-            <img src={BRAND_LOGO_SRC} alt={BRAND_NAME} width={1172} height={257} loading="eager" decoding="async" draggable={false} className="block h-full w-full object-contain object-left" />
+            <img src={BRAND_LOGO_SRC} alt={BRAND_NAME} width={2172} height={724} loading="eager" decoding="async" draggable={false} className="block h-full w-full object-contain object-left" />
           </div>
           <h1 className="text-2xl font-semibold tracking-tight">Operations Command</h1>
           <p className="mt-1 text-sm text-muted-foreground">Sign in to access the dashboard.</p>

@@ -18,6 +18,7 @@ import type {
 import {
   addDays,
   clamp,
+  DATA_AS_OF_ISO,
   diffDays,
   formatDate,
   formatMonth,
@@ -102,9 +103,9 @@ function scheduleFraction(project: Project, atIso: string): number {
 }
 
 function cumulativeProduction(project: Project, atIso: string): number {
-  if (atIso >= "2026-12-02") return project.actualProduction;
+  if (atIso >= DATA_AS_OF_ISO) return project.actualProduction;
   if (atIso <= project.startDate) return 0;
-  const nowFraction = scheduleFraction(project, "2026-12-02");
+  const nowFraction = scheduleFraction(project, DATA_AS_OF_ISO);
   const thenFraction = scheduleFraction(project, atIso);
   if (nowFraction <= 0) return 0;
   const variance = (project.actualProduction / project.plannedProduction) - nowFraction;
@@ -923,7 +924,7 @@ export function buildHeatmap(
     .filter((employee) => employee.currentProjectId && !employee.managerRole)
     .slice(0, 14);
   const cells: HeatmapCell[] = [];
-  const weekEnds = periodEnds("weekly", weeks, "2026-12-02");
+  const weekEnds = periodEnds("weekly", weeks, DATA_AS_OF_ISO);
 
   production.forEach((employee, employeeIndex) => {
     const project = projectMap.get(employee.currentProjectId ?? "");

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -543,7 +543,11 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
     employees = filtered["employees"]
     project_ids = {p["id"] for p in projects}
 
-    all_metrics = [compute_project_metrics(p, all_employees, DATA_AS_OF_ISO, assumptions) for p in all_projects]
+    now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    as_of_time = now.isoformat(timespec="seconds")
+    as_of_date = now.date().isoformat()
+
+    all_metrics = [compute_project_metrics(p, all_employees, as_of_date, assumptions) for p in all_projects]
     metrics = [m for m in all_metrics if m["projectId"] in project_ids]
     all_plans = []
     plan_map = {}
@@ -551,7 +555,7 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
         p = next((x for x in all_projects if x["id"] == m["projectId"]), None)
         if not p:
             continue
-        plan = compute_capacity_plan(p, m, DATA_AS_OF_ISO, assumptions)
+        plan = compute_capacity_plan(p, m, as_of_date, assumptions)
         all_plans.append(plan)
         plan_map[p["id"]] = plan
     plans = [plan_map[m["projectId"]] for m in metrics if m["projectId"] in plan_map]
@@ -575,7 +579,7 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
     alerts = [a for a in all_alerts if a["projectId"] in project_ids]
 
     # Computed notice-period expiry alerts (deterministic, no DB rows).
-    # Threshold: 1-14 calendar days remaining. Critical (<7 days) shown with stronger emphasis.
+    # Threshold: 0-15 calendar days remaining. Critical (<=7 days) shown with stronger emphasis.
     notice_alert_rows: list[dict] = []
     seen_notice_alerts: set[str] = set()
     for e in employees:
@@ -588,21 +592,30 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
         days = notice_days_remaining(e)
         end_date = e.get("employmentEndDate")
         proj_id = e.get("currentProjectId") or ""
-        proj_name = next((p.get("name") for p in all_projects if p.get("id") == proj_id), e.get("lob") or "Unassigned project")
+        proj_name = next((p.get("name") for p in all_projects if p.get("id") == proj_id), None)
+        if not proj_name:
+            slots = e.get("projectSlots") or []
+            slot1 = next((s.get("name") for s in slots if int(s.get("slot") or 0) == 1 and str(s.get("name") or "").strip()), None)
+            proj_name = (
+                slot1
+                or str(e.get("lob") or "").strip()
+                or str(e.get("projectName") or "").strip()
+                or "Unassigned project"
+            )
         critical = bool(is_critical_notice_expiry(e))
         days_label = "Due today" if days == 0 else f"{days} day{'s' if days != 1 else ''} left"
-        severity = "critical" if critical else "medium"  # <7 red, 7-14 yellow
+        severity = "critical" if critical else "medium"  # <=7 red, 8-15 yellow
         notice_alert_rows.append({
             "id": f"notice-expiry-{emp_code}",
             "projectId": proj_id,
             "severity": severity,
             "category": "operational",
-            "title": "Notice Period Critical (< 7 days)" if critical else "Notice Period Ending Soon (< 15 days)",
+            "title": "Notice Period Critical (<= 7 days)" if critical else "Notice Period Ending Soon (<= 15 days)",
             "description": f"{e.get('name') or emp_code} (EMP ID: {e.get('sourceEmployeeId') or emp_code}, {proj_name}) has {days_label}. End Date: {end_date}. Manager: {e.get('managerName') or '—'}.",
-            "detectedAt": DATA_AS_OF_TIME,
+            "detectedAt": as_of_time,
             "owner": e.get("managerName") or "Operations",
             "metric": days_label,
-            "threshold": "< 7 days remaining" if critical else "< 15 days remaining",
+            "threshold": "<= 7 days remaining" if critical else "<= 15 days remaining",
             "recommendedAction": "Review handover and exit/extension plan before the notice end date.",
             "status": "open",
             "history": [],
@@ -680,8 +693,8 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
     summary = compute_summary(projects, employees, metrics, assumptions)
 
     return {
-        "asOf": DATA_AS_OF_TIME,
-        "asOfDate": DATA_AS_OF_ISO,
+        "asOf": as_of_time,
+        "asOfDate": as_of_date,
         "filters": filters,
         "projects": projects,
         "allProjects": all_projects,
@@ -697,5 +710,5 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
         "summary": summary,
         "notificationSettings": notification_settings,
         "assumptions": assumptions,
-        "generatedAt": DATA_AS_OF_TIME,
+        "generatedAt": as_of_time,
     }

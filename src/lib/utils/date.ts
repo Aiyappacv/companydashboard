@@ -1,7 +1,7 @@
 import type { DateRangePreset } from "@/types";
 
-export const DATA_AS_OF_ISO = "2026-12-02";
-export const DATA_AS_OF_TIME = "2026-12-02T09:30:00+05:30";
+export const DATA_AS_OF_ISO = "2026-12-16";
+export const DATA_AS_OF_TIME = "2026-12-16T09:30:00+05:30";
 
 const DAY_MS = 86_400_000;
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;

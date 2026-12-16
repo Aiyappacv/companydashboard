@@ -1061,7 +1061,7 @@ export default function WorkforcePage() {
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <h2 className="font-heading text-[13px] font-semibold tracking-[-0.01em] text-foreground">Employment mix</h2>
-              <p className="mt-0.5 text-[11px] text-muted-foreground">FTE and contract composition for the current filter set.</p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">FTE and freelancer composition for the current filter set.</p>
             </div>
             <div className="shrink-0 text-right">
               <p className="text-[9px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">Total filtered</p>
@@ -1361,7 +1361,7 @@ export default function WorkforcePage() {
               <SelectContent>
                 <SelectItem value="all">All types</SelectItem>
                 <SelectItem value="FTE">FTE</SelectItem>
-                <SelectItem value="Contract">Contract</SelectItem>
+                <SelectItem value="Contract">Freelancers</SelectItem>
                 <SelectItem value="SupportStaff">Support Staff</SelectItem>
                 <SelectItem value="Other">Other</SelectItem>
               </SelectContent>
@@ -1746,8 +1746,8 @@ export default function WorkforcePage() {
                     {noticeCriticalCount > 0 ? "NOTICE PERIOD ALERT — ACTION REQUIRED" : "NOTICE PERIOD ENDING SOON"}
                   </p>
                   <p className={cn("mt-0.5 text-[11px]", noticeCriticalCount > 0 ? "text-danger/90" : "text-amber-900/90")}>
-                    {formatNumber(noticeAlertCount)} employee{noticeAlertCount === 1 ? "" : "s"} {noticeAlertCount === 1 ? "has" : "have"} less than 15 days remaining in their notice period.
-                    {noticeCriticalCount > 0 ? <span className="ml-1 font-semibold text-danger">{formatNumber(noticeCriticalCount)} critical (less than 7 days).</span> : null}
+                    {formatNumber(noticeAlertCount)} employee{noticeAlertCount === 1 ? "" : "s"} {noticeAlertCount === 1 ? "has" : "have"} 15 days or less remaining in their notice period.
+                    {noticeCriticalCount > 0 ? <span className="ml-1 font-semibold text-danger">{formatNumber(noticeCriticalCount)} critical (7 days or less).</span> : null}
                   </p>
                 </div>
               </div>
@@ -1918,8 +1918,8 @@ export default function WorkforcePage() {
                     {noticeCriticalCount > 0 ? "NOTICE PERIOD ALERT — ACTION REQUIRED" : "NOTICE PERIOD ENDING SOON"}
                   </p>
                   <p className={cn("mt-0.5 text-[11px]", noticeCriticalCount > 0 ? "text-danger/90" : "text-amber-900/90")}>
-                    {formatNumber(noticeAlertCount)} employee{noticeAlertCount === 1 ? "" : "s"} {noticeAlertCount === 1 ? "has" : "have"} less than 15 days remaining in their notice period.
-                    {noticeCriticalCount > 0 ? <span className="ml-1 font-semibold text-danger">{formatNumber(noticeCriticalCount)} critical (less than 7 days).</span> : null}
+                    {formatNumber(noticeAlertCount)} employee{noticeAlertCount === 1 ? "" : "s"} {noticeAlertCount === 1 ? "has" : "have"} 15 days or less remaining in their notice period.
+                    {noticeCriticalCount > 0 ? <span className="ml-1 font-semibold text-danger">{formatNumber(noticeCriticalCount)} critical (7 days or less).</span> : null}
                   </p>
                 </div>
               </div>

@@ -76,6 +76,7 @@ from app.api.routes.imports import router as imports_router  # noqa: E402
 from app.api.routes.workforce import router as workforce_router  # noqa: E402
 from app.api.routes.contractors import router as contractors_router  # noqa: E402
 from app.api.routes.exited_employees import router as exited_employees_router  # noqa: E402
+from app.api.routes.evaluations import router as evaluations_router  # noqa: E402
 from app.api.routes.imports import preview_project_workbook_import, commit_project_workbook_import, project_workbook_import_history  # noqa: E402
 
 app.include_router(auth_router, prefix="/api/v1")
@@ -91,6 +92,7 @@ app.include_router(imports_router, prefix="/api/v1")
 app.include_router(workforce_router, prefix="/api/v1")
 app.include_router(contractors_router, prefix="/api/v1")
 app.include_router(exited_employees_router, prefix="/api/v1")
+app.include_router(evaluations_router, prefix="/api/v1")
 
 # Exact aliases requested by project workbook integration spec
 app.add_api_route("/api/v1/import/projects/preview", preview_project_workbook_import, methods=["POST"], tags=["imports"])

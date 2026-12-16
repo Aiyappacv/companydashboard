@@ -246,7 +246,7 @@ export default function OverviewPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="Portfolio cockpit · as of 02 Dec 2026"
+        eyebrow="Portfolio cockpit · as of 16 Dec 2026"
         title="Operations at a glance"
         description="A single read on delivery health, workforce mix and capacity pressure. Every figure is derived from the shared HAN DIGITAL dataset and respects the filters in the top bar."
         actions={

@@ -25,8 +25,8 @@ export const CURRENT_USER = {
 };
 
 const EMPTY_MODEL: DashboardModel = {
-  asOf: "2026-12-02T09:30:00+05:30",
-  asOfDate: "2026-12-02",
+  asOf: "2026-12-16T09:30:00+05:30",
+  asOfDate: "2026-12-16",
   filters: DEFAULT_FILTERS,
   projects: [],
   allProjects: [],
@@ -52,7 +52,7 @@ const EMPTY_MODEL: DashboardModel = {
     sendCriticalImmediately: true, quietHoursEnabled: true, quietHoursStart: "22:00", quietHoursEnd: "07:00",
   },
   assumptions: { hoursPerDay: 8, targetUtilization: 0.85, contractFteFactor: 0.85, addThreshold: 1.2, reduceThreshold: 1.2, ahtTolerance: 0.08 },
-  generatedAt: "2026-12-02T09:30:00+05:30",
+  generatedAt: "2026-12-16T09:30:00+05:30",
 };
 
 interface DashboardContextValue {
@@ -214,10 +214,17 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
 
   const buildEmailPreview = React.useCallback((alert: Alert): EmailPreview => {
     const project = projectsById.get(alert.projectId);
+    const alertRecord = alert as unknown as Record<string, unknown>;
+    const alertProjectName =
+      (typeof alertRecord.projectName === "string" && alertRecord.projectName.trim()) ||
+      (typeof alertRecord.project_name_snapshot === "string" && alertRecord.project_name_snapshot.trim()) ||
+      "";
+    const projectLabel = project
+      ? `${project.code} · ${project.name}`
+      : alertProjectName || "—";
     const rows = [
       { label: "Severity", value: alert.severity.toUpperCase() },
-      { label: "Project", value: project ? `${project.code} · ${project.name}` : "—" },
-      { label: "Client", value: project?.client ?? "—" },
+      { label: "Project", value: projectLabel },
       { label: "Owner", value: alert.owner },
       { label: "Detected", value: formatDateTime(alert.detectedAt) },
       { label: "Metric", value: alert.metric },
