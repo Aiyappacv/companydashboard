@@ -17,7 +17,7 @@ from app.api.deps import CurrentUser, require_permissions
 from app.core.time import utcnow
 from app.db.session import get_db
 from app.models import AuditLog, Employee, Project, ProjectAssignment
-from app.models.enums import AppRole, AuditAction, ProjectLifecycle
+from app.models.enums import AuditAction, ProjectLifecycle
 from app.models.evaluations import PerformanceEvaluation, PerformanceEvaluationAudit
 from app.services.employment import lifecycle_for_orm_employee
 
@@ -52,6 +52,7 @@ class EvaluationIn(BaseModel):
     improvementAreas: str | None = None
     recommendations: str | None = None
     confirmSubmitted: bool = False
+    managerEmployeeId: str | None = None  # Superuser only: submit on behalf of selected manager
 
 
 class SuperuserEditIn(BaseModel):
@@ -71,7 +72,7 @@ class SuperuserEditIn(BaseModel):
 
 
 def _is_superuser(current: CurrentUser) -> bool:
-    return current.role == AppRole.SUPERUSER
+    return (current.role or "").upper() == "SUPERUSER"
 
 
 def _resolve_current_employee(db: Session, current: CurrentUser) -> Employee | None:
@@ -79,17 +80,71 @@ def _resolve_current_employee(db: Session, current: CurrentUser) -> Employee | N
         emp = db.get(Employee, current.employee_id)
         if emp and emp.deleted_at is None:
             return emp
-    # Fallback: match by email against workforce employee records.
+    # Fallback: match by verified account email against Employee Directory official/personal email.
     email = (current.email or "").strip().lower()
     if not email:
         return None
-    emp = db.execute(
+    matches = db.execute(
         select(Employee).where(
             Employee.deleted_at.is_(None),
-            func.lower(func.coalesce(Employee.official_email, Employee.email)) == email,
+            or_(
+                func.lower(func.trim(func.coalesce(Employee.official_email, ""))) == email,
+                func.lower(func.trim(func.coalesce(Employee.email, ""))) == email,
+            ),
+        ).order_by(Employee.full_name.asc())
+    ).scalars().all()
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        # Ambiguous mapping is unsafe; require explicit Superuser linkage.
+        raise HTTPException(
+            status_code=409,
+            detail="Multiple Employee Directory records match this account email. Ask a Superuser to link the correct employee record.",
+        )
+    return None
+
+
+def _normalize_person_name(value: str | None) -> str:
+    return " ".join((value or "").strip().lower().split())
+
+
+def _is_manager_identity(db: Session, emp: Employee) -> bool:
+    if emp.manager_role is not None:
+        return True
+    # Referenced as manager by FK on any employee record.
+    referenced = db.execute(
+        select(Employee.id).where(Employee.deleted_at.is_(None), Employee.manager_id == emp.id).limit(1)
+    ).first()
+    if referenced:
+        return True
+    # Manager designation / LOB marker in workforce/support records.
+    des_name = (emp.designation.name if getattr(emp, "designation", None) else "") or ""
+    if "manager" in _normalize_person_name(des_name):
+        return True
+    if _normalize_person_name(emp.lob) == "manager":
+        return True
+    if _normalize_person_name(emp.employment_category) == "manager":
+        return True
+    # Fallback: Employee Directory Manager text column maps to this manager by normalized name.
+    my_name = _normalize_person_name(emp.full_name)
+    if not my_name:
+        return False
+    # Match direct reports where manager_name text equals this manager name (normalized).
+    # SQL-side normalization handles spaces/case; Python fallback below handles odd cases.
+    rows = db.execute(
+        select(Employee.id, Employee.manager_name).where(
+            Employee.deleted_at.is_(None),
+            Employee.manager_name.is_not(None),
+            func.lower(func.trim(Employee.manager_name)) == my_name,
         ).limit(1)
-    ).scalar_one_or_none()
-    return emp
+    ).first()
+    if rows:
+        return True
+    # Loose normalized compare for trailing-space/case variants not caught by DB collation quirks.
+    candidates = db.execute(
+        select(Employee.manager_name).where(Employee.deleted_at.is_(None), Employee.manager_name.is_not(None))
+    ).scalars().all()
+    return any(_normalize_person_name(n) == my_name for n in candidates)
 
 
 def _require_manager_employee(
@@ -103,7 +158,9 @@ def _require_manager_employee(
         # Superuser can inspect a specific workforce manager's scope.
         if manager_employee_code:
             mgr = db.execute(
-                select(Employee).where(Employee.employee_code == manager_employee_code, Employee.deleted_at.is_(None))
+                select(Employee)
+                .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+                .where(Employee.employee_code == manager_employee_code, Employee.deleted_at.is_(None))
             ).scalar_one_or_none()
             if not mgr:
                 raise HTTPException(status_code=404, detail="Manager not found in workforce records")
@@ -116,14 +173,56 @@ def _require_manager_employee(
         raise HTTPException(status_code=403, detail="Manager employee identity required for this action")
 
     # Non-superusers: always scoped to their own linked workforce employee record.
-    if manager_employee_code:
-        raise HTTPException(status_code=403, detail="You cannot view another manager's scope")
     emp = _resolve_current_employee(db, current)
     if not emp:
         raise HTTPException(status_code=403, detail="Your account is not linked to an employee record")
-    if emp.manager_role is None:
+    if manager_employee_code and manager_employee_code != emp.employee_code:
+        raise HTTPException(status_code=403, detail="You cannot view another manager's scope")
+    # Ensure designation is available for manager identity checks.
+    if getattr(emp, "designation", None) is None and emp.designation_id is not None:
+        emp = db.execute(
+            select(Employee).options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager)).where(Employee.id == emp.id)
+        ).scalar_one_or_none() or emp
+    if not _is_manager_identity(db, emp):
         raise HTTPException(status_code=403, detail="Manager access required")
     return emp
+
+
+def _manager_name_keys(emp: Employee) -> set[str]:
+    keys = {_normalize_person_name(emp.full_name)}
+    # also allow code-style names not expected, but keep normalized full_name primary
+    return {k for k in keys if k}
+
+
+def _employee_reports_to_manager(emp: Employee, manager: Employee) -> bool:
+    if emp.deleted_at is not None:
+        return False
+    if emp.manager_id == manager.id:
+        return True
+    mgr_keys = _manager_name_keys(manager)
+    if not mgr_keys:
+        return False
+    return _normalize_person_name(getattr(emp, "manager_name", None)) in mgr_keys
+
+
+def _direct_reports_for_manager(db: Session, manager: Employee) -> list[Employee]:
+    mgr_name = _normalize_person_name(manager.full_name)
+    conds = [Employee.manager_id == manager.id]
+    if mgr_name:
+        # Employee Directory source-of-truth field: employees.manager_name
+        conds.append(func.lower(func.trim(func.coalesce(Employee.manager_name, ""))) == mgr_name)
+    rows = db.execute(
+        select(Employee)
+        .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+        .where(Employee.deleted_at.is_(None), or_(*conds))
+        .order_by(Employee.full_name.asc())
+    ).scalars().unique().all()
+    # Python-side normalization fallback for odd spacing/case variants.
+    if mgr_name:
+        rows = [e for e in rows if _employee_reports_to_manager(e, manager)]
+    # de-dupe
+    by_id: dict[str, Employee] = {str(e.id): e for e in rows}
+    return list(by_id.values())
 
 
 def _emp_project_rows_for_manager(db: Session, manager_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -134,9 +233,20 @@ def _emp_project_rows_for_manager(db: Session, manager_id: uuid.UUID) -> list[di
     """
     from app.models import EmployeeProjectHistory
 
+    manager = db.execute(
+        select(Employee).options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+        .where(Employee.id == manager_id, Employee.deleted_at.is_(None))
+    ).scalar_one_or_none()
+    if not manager:
+        return []
+
+    report_ids = [e.id for e in _direct_reports_for_manager(db, manager)]
+    if not report_ids:
+        return []
+
     base_filters = [
         Employee.deleted_at.is_(None),
-        Employee.manager_id == manager_id,
+        Employee.id.in_(report_ids),
         Project.deleted_at.is_(None),
         or_(
             Project.manager_employee_id == manager_id,
@@ -221,7 +331,7 @@ def _emp_project_rows_for_all_managers(db: Session) -> list[dict[str, Any]]:
 def _manager_can_grade_pair(db: Session, *, manager: Employee, employee: Employee, project: Project) -> bool:
     if employee.deleted_at is not None or project.deleted_at is not None:
         return False
-    if employee.manager_id != manager.id:
+    if not _employee_reports_to_manager(employee, manager):
         return False
     managed = manager.id in {
         project.manager_employee_id,
@@ -378,27 +488,204 @@ def _manager_detail(emp: Employee | None) -> dict[str, Any] | None:
     }
 
 
+
+def _manager_directory_stats(db: Session, manager: Employee) -> dict[str, Any]:
+    pairs = _emp_project_rows_for_manager(db, manager.id)
+    eval_rows = db.execute(select(PerformanceEvaluation).where(PerformanceEvaluation.manager_id == manager.id)).scalars().all()
+    eval_by_pair = {(str(e.employee_id), str(e.project_id)): e for e in eval_rows}
+    by_emp: dict[str, dict[str, Any]] = {}
+    by_proj: dict[str, dict[str, Any]] = {}
+    for pair in pairs:
+        emp: Employee = pair["employee"]
+        proj: Project = pair["project"]
+        emp_key = str(emp.id)
+        proj_key = str(proj.id)
+        ev = eval_by_pair.get((emp_key, proj_key))
+        completed = _is_project_completed(proj)
+        if emp_key not in by_emp:
+            by_emp[emp_key] = {"pending": 0, "graded": 0}
+        if proj_key not in by_proj:
+            by_proj[proj_key] = {
+                "projectId": proj.legacy_id,
+                "projectUuid": proj_key,
+                "projectName": proj.name,
+                "projectStatusRaw": proj.project_status_raw,
+                "lifecycleStatus": proj.lifecycle_status.value if proj.lifecycle_status else None,
+                "completed": completed,
+                "completionDate": (proj.project_actual_closure_date or proj.end_date).isoformat() if (proj.project_actual_closure_date or proj.end_date) else None,
+                "employeeCount": 0,
+                "pendingCount": 0,
+                "gradedCount": 0,
+                "_employeeIds": set(),
+            }
+        by_proj[proj_key]["_employeeIds"].add(emp_key)
+        if completed:
+            if ev:
+                by_emp[emp_key]["graded"] += 1
+                by_proj[proj_key]["gradedCount"] += 1
+            else:
+                by_emp[emp_key]["pending"] += 1
+                by_proj[proj_key]["pendingCount"] += 1
+
+    # include direct reports with no project pair
+    direct_reports = db.execute(
+        select(Employee.id).where(Employee.deleted_at.is_(None), Employee.manager_id == manager.id)
+    ).scalars().all()
+    for emp_id in direct_reports:
+        by_emp.setdefault(str(emp_id), {"pending": 0, "graded": 0})
+
+    projects = []
+    for p in by_proj.values():
+        p["employeeCount"] = len(p.pop("_employeeIds", set()))
+        projects.append(p)
+    projects.sort(key=lambda p: (not p["completed"], (p["projectName"] or "").lower()))
+
+    employees_pending = sum(1 for v in by_emp.values() if v["pending"] > 0)
+    employees_graded = sum(1 for v in by_emp.values() if v["graded"] > 0 and v["pending"] == 0)
+    return {
+        "manager": _manager_detail(manager),
+        "totalEmployees": len(by_emp),
+        "totalProjects": len(projects),
+        "pendingEmployees": employees_pending,
+        "gradedEmployees": employees_graded,
+        "projects": projects,
+    }
+
+
+@router.get("/admin/manager-directory")
+def admin_manager_directory(
+    search: str | None = None,
+    project: str | None = None,
+    designation: str | None = None,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("evaluations.read")),
+):
+    """Superuser landing: manager cards/table from workforce/support-staff records with grading KPIs."""
+    if not _is_superuser(current):
+        raise HTTPException(status_code=403, detail="Superuser access required")
+
+    # Reuse workforce manager source (support-system/workforce records).
+    managers_payload = list_workforce_managers(db=db, current=current)["data"]
+    # Resolve to Employee rows
+    manager_ids = []
+    for m in managers_payload:
+        if m and m.get("employeeUuid"):
+            try:
+                manager_ids.append(uuid.UUID(str(m["employeeUuid"])))
+            except Exception:
+                pass
+    mgr_rows = []
+    if manager_ids:
+        mgr_rows = db.execute(
+            select(Employee).options(joinedload(Employee.designation)).where(Employee.id.in_(manager_ids), Employee.deleted_at.is_(None))
+        ).scalars().all()
+    # preserve order from payload
+    by_id = {str(e.id): e for e in mgr_rows}
+    ordered = [by_id[str(m["employeeUuid"])] for m in managers_payload if m and str(m.get("employeeUuid")) in by_id]
+
+    # Safety net: if no support-staff/manager-role markers exist yet, derive managers from actual reporting relationships.
+    if not ordered:
+        fallback_ids = db.execute(
+            select(Employee.manager_id).where(Employee.deleted_at.is_(None), Employee.manager_id.is_not(None)).distinct()
+        ).scalars().all()
+        if fallback_ids:
+            ordered = db.execute(
+                select(Employee).options(joinedload(Employee.designation)).where(Employee.id.in_(fallback_ids), Employee.deleted_at.is_(None)).order_by(Employee.full_name.asc())
+            ).scalars().all()
+
+    out = []
+    for mgr in ordered:
+        stats = _manager_directory_stats(db, mgr)
+        row = {
+            **(stats["manager"] or {}),
+            "totalEmployees": stats["totalEmployees"],
+            "totalProjects": stats["totalProjects"],
+            "pendingEmployees": stats["pendingEmployees"],
+            "gradedEmployees": stats["gradedEmployees"],
+            "projects": stats["projects"],
+        }
+        out.append(row)
+
+    # filters
+    q = (search or "").strip().lower()
+    proj_q = (project or "").strip().lower()
+    des_q = (designation or "").strip().lower()
+    def _match(r: dict[str, Any]) -> bool:
+        if q:
+            hay = f"{r.get('name','')} {r.get('employeeId','')} {r.get('email','')}".lower()
+            if q not in hay:
+                return False
+        if des_q and des_q not in str(r.get("designation") or "").lower():
+            return False
+        if proj_q:
+            if not any(proj_q in str(p.get('projectName') or '').lower() or proj_q == str(p.get('projectId') or '').lower() for p in (r.get('projects') or [])):
+                return False
+        return True
+    filtered = [r for r in out if _match(r)]
+
+    # filter options for UI
+    all_designations = sorted({str(r.get("designation") or "") for r in out if r.get("designation")})
+    all_projects = {}
+    for r in out:
+        for p in (r.get("projects") or []):
+            pid = str(p.get("projectId") or "")
+            pname = str(p.get("projectName") or "")
+            if pid:
+                all_projects[pid] = pname
+    project_options = [{"id": pid, "name": name} for pid, name in sorted(all_projects.items(), key=lambda x: (x[1] or "").lower())]
+
+    return {
+        "data": filtered,
+        "total": len(filtered),
+        "filters": {"designations": all_designations, "projects": project_options},
+    }
+
 @router.get("/workforce-managers")
 def list_workforce_managers(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(require_permissions("evaluations.read")),
 ):
-    """Manager details sourced from workforce employee records."""
-    # Managers are employees marked with a manager role, or employees referenced as manager_id.
-    mgr_role_rows = db.execute(
+    """Manager details sourced from workforce/support-system employee records.
+
+    Includes: employees with manager_role, employees referenced as manager_id,
+    employees with manager designations, and support-staff 'Manager' LOB records.
+    """
+    from app.models import Designation
+
+    referenced_ids = db.execute(
+        select(Employee.manager_id).where(Employee.deleted_at.is_(None), Employee.manager_id.is_not(None)).distinct()
+    ).scalars().all()
+
+    # Pull candidate employees from workforce records (support system source of truth).
+    conds = [
+        Employee.manager_role.is_not(None),
+        func.lower(func.trim(func.coalesce(Designation.name, ""))).like("%manager%"),
+        func.lower(func.trim(func.coalesce(Employee.lob, ""))) == "manager",
+        func.lower(func.trim(func.coalesce(Employee.employment_category, ""))) == "manager",
+    ]
+    if referenced_ids:
+        conds.append(Employee.id.in_(referenced_ids))
+
+    candidates = db.execute(
         select(Employee)
         .options(joinedload(Employee.designation))
-        .where(Employee.deleted_at.is_(None), Employee.manager_role.is_not(None))
+        .outerjoin(Designation, Employee.designation_id == Designation.id)
+        .where(Employee.deleted_at.is_(None), or_(*conds))
         .order_by(Employee.full_name.asc())
-    ).scalars().all()
-    referenced_ids = db.execute(select(Employee.manager_id).where(Employee.deleted_at.is_(None), Employee.manager_id.is_not(None)).distinct()).scalars().all()
-    ref_rows = []
-    if referenced_ids:
-        ref_rows = db.execute(select(Employee).options(joinedload(Employee.designation)).where(Employee.id.in_(referenced_ids), Employee.deleted_at.is_(None))).scalars().all()
-    by_id: dict[str, Employee] = {}
-    for e in [*mgr_role_rows, *ref_rows]:
-        by_id[str(e.id)] = e
-    rows = sorted(by_id.values(), key=lambda e: (e.full_name or "").lower())
+    ).scalars().unique().all()
+
+    by_id: dict[str, Employee] = {str(e.id): e for e in candidates}
+
+    # Safety net: include any referenced manager IDs not matched by filters above.
+    missing_ref_ids = [mid for mid in referenced_ids if str(mid) not in by_id]
+    if missing_ref_ids:
+        ref_rows = db.execute(
+            select(Employee).options(joinedload(Employee.designation)).where(Employee.id.in_(missing_ref_ids), Employee.deleted_at.is_(None))
+        ).scalars().all()
+        for e in ref_rows:
+            by_id[str(e.id)] = e
+
+    rows = sorted(by_id.values(), key=lambda e: ((e.full_name or "").lower(), (e.employee_code or "")))
     return {"data": [_manager_detail(e) for e in rows if e]}
 
 
@@ -481,6 +768,7 @@ def manager_employee_directory(
                 by_emp[key]["submittedCount"] += 1
             else:
                 by_emp[key]["pendingCount"] += 1
+        can_grade = bool((not is_super_all) and manager is not None and completed and ev is None)
         by_emp[key]["projects"].append({
             "projectId": proj.legacy_id,
             "projectUuid": str(proj.id),
@@ -491,9 +779,12 @@ def manager_employee_directory(
             "completionDate": (proj.project_actual_closure_date or proj.end_date).isoformat() if (proj.project_actual_closure_date or proj.end_date) else None,
             "gradingStatus": status,
             "evaluationId": str(ev.id) if ev else None,
+            "canGrade": can_grade,
+            "evaluation": _serialize_eval(ev) if ev else None,
         })
 
     # Include direct reports even if no manager-authorized project pair exists.
+    # Employee Directory is source of truth: include manager_id matches and manager_name matches.
     if is_super_all:
         direct_reports = db.execute(
             select(Employee)
@@ -502,12 +793,7 @@ def manager_employee_directory(
             .order_by(Employee.full_name.asc())
         ).scalars().all()
     else:
-        direct_reports = db.execute(
-            select(Employee)
-            .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
-            .where(Employee.deleted_at.is_(None), Employee.manager_id == manager.id)
-            .order_by(Employee.full_name.asc())
-        ).scalars().all()
+        direct_reports = _direct_reports_for_manager(db, manager)
     for emp in direct_reports:
         key = str(emp.id)
         if key not in by_emp:
@@ -548,6 +834,22 @@ def manager_employee_directory(
             if overall != wanted:
                 continue
         current_project = next((p["projectName"] for p in projects if not p["completed"]), projects[0]["projectName"] if projects else None)
+        # project-history slot ordering (1..5) for consolidated grading table
+        hist_rows = []
+        try:
+            from app.models import EmployeeProjectHistory
+            hist_rows = db.execute(select(EmployeeProjectHistory).where(EmployeeProjectHistory.employee_id == emp.id).order_by(EmployeeProjectHistory.slot.asc())).scalars().all()
+        except Exception:
+            hist_rows = []
+        slot_project_ids = {int(h.slot): str(h.project_id) for h in hist_rows if h.project_id}
+        # order projects by history slot first, then others
+        def _slot_index(p: dict) -> int:
+            for slot, pid in slot_project_ids.items():
+                if p["projectUuid"] == pid:
+                    return slot
+            return 999
+        projects_ordered = sorted(projects, key=lambda p: (_slot_index(p), not p["completed"], p["projectName"] or ""))
+        current_project = next((p["projectName"] for p in projects_ordered if not p["completed"]), projects_ordered[0]["projectName"] if projects_ordered else None)
         rows.append({
             "sNo": 0,
             "employeeId": emp.employee_code,
@@ -557,13 +859,21 @@ def manager_employee_directory(
             "designation": emp.designation.name if emp.designation else "",
             "role": emp.employment_category or (emp.employment_type.value if emp.employment_type else ""),
             "workMode": emp.work_mode or "",
+            "workLocation": emp.location_name or emp.normalized_location or (emp.location.name if emp.location else ""),
+            "officialEmail": emp.official_email or emp.email,
+            "startDate": emp.joined_on.isoformat() if emp.joined_on else None,
+            "endDate": emp.last_working_day.isoformat() if getattr(emp, "last_working_day", None) else (emp.employment_end_date.isoformat() if getattr(emp, "employment_end_date", None) else None),
+            "sapStatus": getattr(emp, "sap_status", None) or emp.notice_status,
+            "language": emp.language or getattr(emp, "tech_language", None),
+            "opsComments": emp.ops_comments or emp.comments,
             "manager": emp.manager.full_name if emp.manager else (emp.manager_name or ""),
             "projectStatus": "Pending Grading" if pending > 0 else ("Graded" if submitted > 0 else "No Completed Project"),
             "gradingStatus": overall,
             "completedProjectCount": item["completedCount"],
             "submittedCount": submitted,
             "pendingCount": pending,
-            "projects": projects,
+            "projects": projects_ordered,
+            "projectHistorySlots": {str(slot): pid for slot, pid in slot_project_ids.items()},
         })
 
     rows.sort(key=lambda r: (r["gradingStatus"] != "PENDING", r["employeeName"] or ""))
@@ -599,8 +909,11 @@ def manager_employee_projects(
     manager = _require_manager_employee(db, current, allow_superuser_without_employee=True)
     if manager is None:
         raise HTTPException(status_code=404, detail="Employee not found")
-    emp = db.execute(select(Employee).where(Employee.employee_code == employee_code, Employee.deleted_at.is_(None))).scalar_one_or_none()
-    if not emp or emp.manager_id != manager.id:
+    emp = db.execute(
+        select(Employee).options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+        .where(Employee.employee_code == employee_code, Employee.deleted_at.is_(None))
+    ).scalar_one_or_none()
+    if not emp or not _employee_reports_to_manager(emp, manager):
         raise HTTPException(status_code=404, detail="Employee not found")
     pairs = _emp_project_rows_for_manager(db, manager.id)
     eval_rows = db.execute(select(PerformanceEvaluation).where(PerformanceEvaluation.manager_id == manager.id, PerformanceEvaluation.employee_id == emp.id)).scalars().all()
@@ -637,7 +950,11 @@ def submit_evaluation(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(require_permissions("evaluations.write")),
 ):
-    manager = _require_manager_employee(db, current)
+    manager = _require_manager_employee(
+        db,
+        current,
+        manager_employee_code=payload.managerEmployeeId if _is_superuser(current) else None,
+    )
     if manager is None:
         raise HTTPException(status_code=403, detail="Manager employee identity required for this action")
     if not payload.confirmSubmitted:
@@ -653,11 +970,11 @@ def submit_evaluation(
     if not _is_project_completed(proj):
         raise HTTPException(status_code=400, detail="Only completed projects can be graded")
 
+    # Prevent duplicate submissions for the same employee+project (any manager/period context).
     existing = db.execute(
         select(PerformanceEvaluation).where(
             PerformanceEvaluation.employee_id == emp.id,
             PerformanceEvaluation.project_id == proj.id,
-            PerformanceEvaluation.manager_id == manager.id,
         )
     ).scalar_one_or_none()
     if existing:

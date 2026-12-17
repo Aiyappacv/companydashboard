@@ -1,27 +1,15 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
 import {
-  AlertCircle,
-  BadgeCheck,
-  CalendarDays,
-  CheckCircle2,
-  ChevronRight,
   ClipboardCheck,
   Download,
   Eye,
-  FileText,
   Lock,
   PencilLine,
-  ShieldCheck,
-  Star,
-  UserRound,
-  Users,
 } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader } from "@/components/dashboard/page-header";
-import { NoResults } from "@/components/dashboard/states";
 import { useAuth } from "@/components/providers/auth-provider";
 import { apiFetch, apiFetchBlob } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
@@ -257,6 +245,7 @@ export default function EmploymentLifecyclePage() {
     setLoading(true);
     setError(null);
     try {
+      const effectiveManagerId = isSuperuser ? selectedManagerId : (managerInfo?.employeeId || selectedManagerId);
       const params = new URLSearchParams();
       params.set("page", String(page));
       params.set("pageSize", String(pageSize));
@@ -264,7 +253,8 @@ export default function EmploymentLifecyclePage() {
       if (projectFilter !== "all") params.set("projectId", projectFilter);
       if (designationFilter !== "all") params.set("designation", designationFilter);
       if (statusFilter !== "all") params.set("gradingStatus", statusFilter);
-      if (selectedManagerId !== "all") params.set("managerEmployeeId", selectedManagerId);
+      // For managers, always pin scope to the authenticated manager (even if UI selector is shown).
+      if (effectiveManagerId !== "all") params.set("managerEmployeeId", effectiveManagerId);
       const [mgrRes, res] = await Promise.all([
         apiFetch<{ data: ManagerDetail[] }>(`/evaluations/workforce-managers`).catch(() => ({ data: [] as ManagerDetail[] })),
         apiFetch<ManagerDirectoryResponse>(`/evaluations/manager/employees?${params.toString()}`),
@@ -275,13 +265,18 @@ export default function EmploymentLifecyclePage() {
       setTotal(res.total || 0);
       setFilters(res.filters || { projects: [], designations: [] });
       setManagerInfo(res.manager || null);
-    } catch (e: any) {
-      setError(e?.message || "Failed to load employment lifecycle data.");
+      if (!isSuperuser && res.manager?.employeeId && selectedManagerId === "all") {
+        setSelectedManagerId(res.manager.employeeId);
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to load employment lifecycle data.");
       setRows([]);
     } finally {
       setLoading(false);
     }
-  }, [canRead, page, pageSize, search, projectFilter, designationFilter, statusFilter, selectedManagerId]);
+  }, [canRead, isSuperuser, managerInfo?.employeeId, page, pageSize, search, projectFilter, designationFilter, statusFilter, selectedManagerId]);
+
+  React.useEffect(() => { void Promise.resolve().then(() => { void load(); }); }, [load]);
 
   const loadAdmin = React.useCallback(async () => {
     if (!isSuperuser) return;
@@ -294,19 +289,19 @@ export default function EmploymentLifecyclePage() {
       if (adminProject !== "all") params.set("projectId", adminProject);
       if (adminStatus !== "all") params.set("status", adminStatus);
       if (adminSearch.trim()) params.set("search", adminSearch.trim());
-      const res = await apiFetch<{ data: Evaluation[]; total: number; filters: any }>(`/evaluations/admin/all?${params.toString()}`);
+      const res = await apiFetch<{ data: Evaluation[]; total: number; filters: { managers: { id: string; name: string }[]; projects: { id: string; name: string }[] } }>(`/evaluations/admin/all?${params.toString()}`);
       setAdminRows(res.data || []);
       setAdminTotal(res.total || 0);
       setAdminFilters(res.filters || { managers: [], projects: [] });
-    } catch (e: any) {
-      toast.error(e?.message || "Failed to load admin evaluations.");
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Failed to load admin evaluations.");
     } finally {
       setAdminLoading(false);
     }
   }, [isSuperuser, adminPage, adminManager, adminProject, adminStatus, adminSearch]);
 
-  React.useEffect(() => { void load(); }, [load]);
-  React.useEffect(() => { if (isSuperuser && tab === "admin") void loadAdmin(); }, [isSuperuser, tab, loadAdmin]);
+
+  React.useEffect(() => { if (isSuperuser && tab === "admin") void Promise.resolve().then(() => loadAdmin()); }, [isSuperuser, tab, loadAdmin]);
 
   function openGrade(emp: EmployeeRow, proj: ProjectRow) {
     setGradeEmployee(emp);
@@ -352,8 +347,8 @@ export default function EmploymentLifecyclePage() {
       setDrawerOpen(false);
       await load();
       if (isSuperuser) await loadAdmin();
-    } catch (e: any) {
-      toast.error(e?.message || "Failed to submit evaluation.");
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Failed to submit evaluation.");
     } finally {
       setSubmitting(false);
     }
@@ -416,8 +411,8 @@ export default function EmploymentLifecyclePage() {
       setViewEval(res.data);
       await load();
       await loadAdmin();
-    } catch (e: any) {
-      toast.error(e?.message || "Failed to update evaluation.");
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Failed to update evaluation.");
     } finally {
       setEditSaving(false);
     }
@@ -436,8 +431,8 @@ export default function EmploymentLifecyclePage() {
       a.download = filename || "employment-lifecycle-evaluations.csv";
       a.click();
       URL.revokeObjectURL(url);
-    } catch (e: any) {
-      toast.error(e?.message || "Export failed.");
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Export failed.");
     }
   }
 
@@ -495,7 +490,7 @@ export default function EmploymentLifecyclePage() {
                 {selectedEmployee?.projects.map((p) => (
                   <div key={p.projectUuid} className="rounded-xl border bg-card p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
                           <p className="font-medium">{p.projectName}</p>
                           {p.completed ? <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-800">Completed</Badge> : <Badge variant="outline">Not Completed</Badge>}
@@ -503,6 +498,12 @@ export default function EmploymentLifecyclePage() {
                         <p className="mt-1 text-xs text-muted-foreground">
                           Project ID: {p.projectId} · Completion: {fmtDate(p.completionDate)} · Status: {p.projectStatusRaw || p.lifecycleStatus || "—"}
                         </p>
+                        {p.evaluation ? (
+                          <div className="mt-2 rounded-md border border-emerald-100 bg-emerald-50/40 p-2 text-xs">
+                            <p><span className="text-muted-foreground">Grade:</span> <span className="font-medium text-emerald-900">{Math.round(Number(p.evaluation.overallGrade))}/5</span> <span className="text-muted-foreground">· Manager:</span> {p.evaluation.managerName || selectedEmployee?.manager || "—"} <span className="text-muted-foreground">· Date:</span> {fmtDateTime(p.evaluation.submittedAt)}</p>
+                            {p.evaluation.overallFeedback ? <p className="mt-1 text-muted-foreground"><span className="font-medium text-foreground/80">Comments:</span> {p.evaluation.overallFeedback}</p> : null}
+                          </div>
+                        ) : null}
                       </div>
                       <div className="flex items-center gap-2">
                         {statusBadge(String(p.gradingStatus))}
@@ -666,7 +667,7 @@ export default function EmploymentLifecyclePage() {
                   <TableHeader><TableRow><TableHead>Category</TableHead><TableHead>Rating</TableHead><TableHead>Comment</TableHead></TableRow></TableHeader>
                   <TableBody>
                     {CATEGORIES.map((c) => {
-                      const val = (viewEval as any)[c.key] as number;
+                      const val = Number((viewEval as unknown as Record<string, unknown>)[c.key] ?? 0);
                       return (
                         <TableRow key={c.key}>
                           <TableCell><div className="font-medium">{c.label}</div><div className="text-xs text-muted-foreground">{c.description}</div></TableCell>
@@ -800,11 +801,11 @@ export default function EmploymentLifecyclePage() {
             <div className="grid gap-3 md:grid-cols-5">
               <div className="md:col-span-1">
                 <Label>Manager (Workforce)</Label>
-                <Select value={selectedManagerId} onValueChange={(v) => { setPage(1); setSelectedManagerId(v ?? "all"); }}>
+                <Select value={selectedManagerId} onValueChange={(v) => { setPage(1); setSelectedManagerId(v ?? "all"); }} disabled={!isSuperuser}>
                   <SelectTrigger><SelectValue placeholder="Select manager" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">{isSuperuser ? "All managers (Superadmin view)" : "My manager scope"}</SelectItem>
-                    {workforceManagers.map((m) => (
+                    {(isSuperuser ? workforceManagers : workforceManagers.filter((m) => m.employeeId && m.employeeId === managerInfo?.employeeId)).map((m) => (
                       <SelectItem key={m.employeeUuid || m.employeeId || m.name} value={m.employeeId || "all"}>
                         {m.name}{m.employeeId ? ` (${m.employeeId})` : ""}{m.managerRole ? ` · ${m.managerRole}` : ""}
                       </SelectItem>
