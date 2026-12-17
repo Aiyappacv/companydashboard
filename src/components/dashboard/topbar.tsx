@@ -222,10 +222,18 @@ function NotificationMenu() {
             </p>
           ) : (
             recent.map((alert) => {
-              const noticeAlert = alert as typeof alert & { sourceType?: string; employeeId?: string };
+              const noticeAlert = alert as typeof alert & { sourceType?: string; employeeId?: string; noticeCategory?: string; daysRemaining?: number; endDate?: string };
               const href = noticeAlert.sourceType === "notice_expiry"
                 ? `/workforce?notice=1&employeeId=${encodeURIComponent(noticeAlert.employeeId || "")}`
                 : "/alerts";
+              const noticeLabel = noticeAlert.noticeCategory === "critical" ? "Critical 0-7d"
+                : noticeAlert.noticeCategory === "warning" ? "Warning 8-14d"
+                : noticeAlert.noticeCategory === "normal" ? "Sufficient 15+d"
+                : null;
+              const noticeClass = noticeAlert.noticeCategory === "critical" ? "bg-danger/10 text-danger ring-danger/25"
+                : noticeAlert.noticeCategory === "warning" ? "bg-warning/15 text-foreground ring-warning/35"
+                : noticeAlert.noticeCategory === "normal" ? "bg-success/12 text-success ring-success/25"
+                : "bg-muted/60 text-muted-foreground ring-border";
               return (
               <Link
                 key={alert.id}
@@ -233,7 +241,10 @@ function NotificationMenu() {
                 className="block border-b border-border/40 px-3.5 py-2.5 last:border-b-0 hover:bg-muted/50"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <SeverityBadge severity={alert.severity} />
+                  <div className="flex items-center gap-1.5">
+                    <SeverityBadge severity={alert.severity} />
+                    {noticeLabel && <span className={cn("inline-flex rounded-full px-1.5 py-0.5 text-[9px] font-semibold ring-1 ring-inset", noticeClass)}>{noticeLabel}</span>}
+                  </div>
                   <span className="text-[9.5px] text-muted-foreground">
                     {formatDateTime(alert.detectedAt)}
                   </span>
@@ -242,7 +253,7 @@ function NotificationMenu() {
                   {alert.title}
                 </p>
                 <p className="mt-0.5 truncate text-[10px] text-muted-foreground">
-                  {alert.owner} · {alert.metric}
+                  {alert.owner} · {alert.metric}{noticeAlert.endDate ? ` · End ${noticeAlert.endDate}` : ""}
                 </p>
               </Link>
               );

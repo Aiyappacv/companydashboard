@@ -39,7 +39,6 @@ from app.models.enums import (
     AlertCategory,
     AlertSeverity,
     AlertStatus,
-    AppRole,
     AuditAction,
     EmployeeLifecycle,
     EmploymentType,
@@ -131,39 +130,9 @@ def seed_if_empty(db: Session, superuser_email: str, superuser_password: str) ->
 
     db.flush()
 
-    # permissions
-    perm_keys = [
-        ("employees.read","Read employees","employees",False),("employees.write","Write employees","employees",False),("employees.delete","Delete employees","employees",True),
-        ("employees.import","Import employees","employees",True),("employees.export","Export employees","employees",False),
-        ("projects.read","Read projects","projects",False),("projects.write","Write projects","projects",False),("projects.delete","Delete projects","projects",True),
-        ("projects.import","Import projects","projects",True),("projects.export","Export projects","projects",False),
-        ("assignments.read","Read assignments","assignments",False),("assignments.write","Write assignments","assignments",False),("assignments.delete","Delete assignments","assignments",True),
-        ("movements.read","Read movements","movements",False),("movements.write","Write movements","movements",False),
-        ("alerts.read","Read alerts","alerts",False),("alerts.write","Write alerts","alerts",False),
-        ("capacity.read","Read capacity","capacity",False),("capacity.write","Write capacity","capacity",False),
-        ("productivity.read","Read productivity","productivity",False),
-        ("reports.read","Read reports","reports",False),("reports.export","Export reports","reports",False),
-        ("settings.read","Read settings","settings",False),("settings.write","Write settings","settings",False),
-        ("users.read","Read users","users",True),("users.write","Write users","users",True),
-        ("audit.read","Read audit","audit",True),("audit.export","Export audit","audit",True),
-        ("imports.read","Read imports","imports",False),("imports.write","Write imports","imports",False),
-        ("exports.run","Run exports","exports",False),
-        ("evaluations.read","Read employment lifecycle evaluations","evaluations",False),
-        ("evaluations.write","Submit employment lifecycle evaluations","evaluations",False),
-        ("evaluations.admin","Administer all employment lifecycle evaluations","evaluations",True),
-    ]
-    for key, desc, cat, sensitive in perm_keys:
-        db.add(Permission(key=key, description=desc, category=cat, is_sensitive=sensitive))
-
-    admin_defaults = [k for k,_,_,_ in perm_keys if not k.startswith("users.") and not k.startswith("audit.")]
-    viewer_defaults = [k for k,_,_,_ in perm_keys if k.endswith(".read") or k == "reports.export" or k == "exports.run" or k.endswith(".export")]
-    # superuser bypasses; add all for cleanliness
-    for k,_,_,_ in perm_keys:
-        db.add(RolePermission(role=AppRole.SUPERUSER, permission_key=k))
-    for k in admin_defaults:
-        db.add(RolePermission(role=AppRole.ADMIN, permission_key=k))
-    for k in set(viewer_defaults):
-        db.add(RolePermission(role=AppRole.VIEWER, permission_key=k))
+    # permissions/roles (RBAC)
+    from app.services.rbac_service import PERMISSION_CATALOG, ensure_rbac_schema
+    ensure_rbac_schema(db)
 
     db.flush()
 
@@ -401,7 +370,7 @@ def seed_if_empty(db: Session, superuser_email: str, superuser_password: str) ->
         email=su_email,
         password_hash=hash_password(superuser_password),
         full_name="Ananya Rao",
-        role=AppRole.SUPERUSER,
+        role="SUPERUSER",
         employee_id=su_emp.id if su_emp else None,
         is_active=True,
         must_change_password=False,

@@ -13,7 +13,7 @@ from app.api.deps import CurrentUser, require_permissions
 from app.core.time import utcnow
 from app.db.session import get_db
 from app.models import AuditLog, ExitedEmployee, ExitedEmployeeImportBatch
-from app.models.enums import AppRole, AuditAction
+from app.models.enums import AuditAction
 from app.services.exited_employee_export import build_exited_employee_export_workbook
 from app.services.exited_employee_import import (
     DEFAULT_EXIT_SHEET,
@@ -34,7 +34,7 @@ def require_exit_admin(
     current: CurrentUser = Depends(require_permissions("employees.write", "imports.write")),
 ) -> CurrentUser:
     """Existing RBAC plus the administrator-only rule for exited records."""
-    if current.role not in {AppRole.SUPERUSER, AppRole.ADMIN}:
+    if (current.role or '').upper() not in {'SUPERUSER', 'ADMIN'}:
         raise HTTPException(status_code=403, detail="Administrator access required")
     return current
 

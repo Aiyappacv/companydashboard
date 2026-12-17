@@ -240,12 +240,13 @@ export default function EmploymentLifecyclePage() {
   // Superadmin "all managers" view is for visibility; grading requires a specific manager scope/identity.
   const canGradeInScope = canWrite && !(isSuperuser && selectedManagerId === "all");
 
+  const managerEmployeeId = managerInfo?.employeeId;
   const load = React.useCallback(async () => {
     if (!canRead) { setLoading(false); return; }
     setLoading(true);
     setError(null);
     try {
-      const effectiveManagerId = isSuperuser ? selectedManagerId : (managerInfo?.employeeId || selectedManagerId);
+      const effectiveManagerId = isSuperuser ? selectedManagerId : (managerEmployeeId || selectedManagerId);
       const params = new URLSearchParams();
       params.set("page", String(page));
       params.set("pageSize", String(pageSize));
@@ -274,7 +275,7 @@ export default function EmploymentLifecyclePage() {
     } finally {
       setLoading(false);
     }
-  }, [canRead, isSuperuser, managerInfo?.employeeId, page, pageSize, search, projectFilter, designationFilter, statusFilter, selectedManagerId]);
+  }, [canRead, isSuperuser, managerEmployeeId, page, pageSize, search, projectFilter, designationFilter, statusFilter, selectedManagerId]);
 
   React.useEffect(() => { void Promise.resolve().then(() => { void load(); }); }, [load]);
 

@@ -1,14 +1,16 @@
 "use client";
 
 import * as React from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { RefreshCw, X } from "lucide-react";
 import { useDashboard } from "@/components/providers/dashboard-provider";
+import { useAuth } from "@/components/providers/auth-provider";
 import { Sidebar, MobileSidebar } from "@/components/dashboard/sidebar";
 import { Topbar } from "@/components/dashboard/topbar";
 import { Button } from "@/components/ui/button";
 import { DATE_RANGE_OPTIONS, formatDateTime } from "@/lib/utils/date";
 import { cn } from "@/lib/utils";
+import { moduleViewKey } from "@/lib/rbac/modules";
 
 function ContextBar() {
   const { filters, setFilters, resetFilters, activeFilterCount, model } = useDashboard();
@@ -146,8 +148,33 @@ function DashboardFooter() {
   );
 }
 
+function AccessDenied() {
+  return (
+    <div className="mx-auto mt-10 max-w-xl rounded-2xl border border-border/70 bg-card p-6 shadow-[0_1px_0_var(--shadow-light),0_18px_40px_-28px_var(--shadow-dark)]">
+      <p className="text-[11px] font-semibold tracking-[0.14em] text-muted-foreground uppercase">Access restricted</p>
+      <h1 className="mt-2 font-heading text-xl font-semibold text-foreground">You don&apos;t have permission to view this page</h1>
+      <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+        Your account does not have the required permission for this module. If you need access, contact a Superuser or administrator.
+      </p>
+    </div>
+  );
+}
+
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const [navOpen, setNavOpen] = React.useState(false);
+  const router = useRouter();
+  const pathname = usePathname();
+  const { user, loading, hasPermission } = useAuth();
+  const required = moduleViewKey(pathname);
+  const allowed = !required || hasPermission(required);
+
+  // If a logged-in user lands on a forbidden URL, keep them in-app with a clean denied state.
+  // (No redirect loop; sidebar already hides unauthorized links.)
+  React.useEffect(() => {
+    if (!loading && user && required && !allowed) {
+      // no-op: render denied panel
+    }
+  }, [loading, user, required, allowed, router]);
 
   return (
     <div className="min-h-svh">
@@ -157,7 +184,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         <Topbar onOpenNav={() => setNavOpen(true)} />
         <ContextBar />
         <main id="main-content" className="flex-1 px-3 py-4 sm:px-5 sm:py-5 print:p-0">
-          <div className="mx-auto w-full max-w-[98rem]">{children}</div>
+          <div className="mx-auto w-full max-w-[98rem]">{!loading && user && !allowed ? <AccessDenied /> : children}</div>
         </main>
         <DashboardFooter />
       </div>

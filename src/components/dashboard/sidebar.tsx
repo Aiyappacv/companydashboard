@@ -8,6 +8,7 @@ import {
   ClipboardCheck,
   Contact,
   FolderKanban,
+  GraduationCap,
   LayoutDashboard,
   LifeBuoy,
   ScrollText,
@@ -18,6 +19,7 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { RBAC_MODULES } from "@/lib/rbac/modules";
 import { cn } from "@/lib/utils";
 import { useDashboard } from "@/components/providers/dashboard-provider";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -39,89 +41,32 @@ interface NavSection {
   entries: NavEntry[];
 }
 
-const SECTIONS: NavSection[] = [
-  {
-    label: "Command",
-    entries: [
-      {
-        href: "/",
-        label: "Overview",
-        icon: LayoutDashboard,
-        description: "Portfolio health and KPI cockpit",
-      },
-      {
-        href: "/projects",
-        label: "Projects",
-        icon: FolderKanban,
-        description: "Delivery detail and ETA tracking",
-      },
-      {
-        href: "/alerts",
-        label: "Alerts & Issues",
-        icon: TriangleAlert,
-        badge: "alerts",
-        description: "Signals, ownership and resolution",
-      },
-    ],
-  },
-  {
-    label: "People & capacity",
-    entries: [
-      {
-        href: "/workforce",
-        label: "Workforce",
-        icon: Users,
-        description: "FTE, contract and designation mix",
-      },
-      {
-        href: "/employees",
-        label: "Employee Directory",
-        icon: Contact,
-        description: "People profiles and movements",
-      },
-      {
-        href: "/exited-employees",
-        label: "Exited Employees",
-        icon: UserMinus,
-        description: "Exited employee records and import history",
-      },
-      {
-        href: "/employment-lifecycle",
-        label: "Employment Lifecycle",
-        icon: ClipboardCheck,
-        description: "Manager project grading and performance reviews",
-      },
-    ],
-  },
-  {
-    label: "Workspace",
-    entries: [
-      {
-        href: "/settings",
-        label: "Settings",
-        icon: Settings,
-        description: "Notifications and data controls",
-      },
-    ],
-  },
-  {
-    label: "Admin",
-    entries: [
-      {
-        href: "/users",
-        label: "Users & Roles",
-        icon: UserCog,
-        description: "User management and permissions",
-      },
-      {
-        href: "/audit",
-        label: "Audit Log",
-        icon: ScrollText,
-        description: "System activity and change history",
-      },
-    ],
-  },
-];
+const ICONS: Record<string, LucideIcon> = {
+  "/": LayoutDashboard,
+  "/projects": FolderKanban,
+  "/alerts": TriangleAlert,
+  "/workforce": Users,
+  "/employees": Contact,
+  "/exited-employees": UserMinus,
+  "/employment-lifecycle": ClipboardCheck,
+  "/grading": GraduationCap,
+  "/settings": Settings,
+  "/users": UserCog,
+  "/audit": ScrollText,
+};
+
+const SECTION_ORDER = ["Command", "People & capacity", "Workspace", "Admin"] as const;
+
+const SECTIONS: NavSection[] = SECTION_ORDER.map((label) => ({
+  label,
+  entries: RBAC_MODULES.filter((m) => m.section === label).map((m) => ({
+    href: m.route,
+    label: m.label,
+    icon: ICONS[m.route] || LayoutDashboard,
+    badge: (m.route === "/alerts" ? "alerts" : undefined) as NavEntry["badge"],
+    description: m.description,
+  })),
+})).filter((s) => s.entries.length > 0);
 
 function NavRow({
   entry,
@@ -208,22 +153,16 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     (plan) => plan.recommendation === "add" || plan.recommendation === "investigate",
   ).length;
   const [expandedKeys, setExpandedKeys] = React.useState<Record<string, boolean>>({});
-  const isManagerUser = user?.role === "SUPERUSER" || !!user?.employeeId; // backend enforces manager-role/ownership
   const visibleSections = SECTIONS
-    .map((section) => {
-      if (section.label === "People & capacity") {
-        return {
-          ...section,
-          entries: section.entries.filter((e) => e.href !== "/employment-lifecycle" || (isManagerUser && hasPermission("evaluations.read"))),
-        };
-      }
-      if (section.label !== "Admin") return section;
-      return {
-        ...section,
-        entries: section.entries.filter((e) => (e.href === "/users" ? hasPermission("users.read") : e.href === "/audit" ? hasPermission("audit.read") : true)),
-      };
-    })
-    .filter((section) => section.entries.length > 0 && (section.label !== "Admin" || hasPermission("users.read") || hasPermission("audit.read")));
+    .map((section) => ({
+      ...section,
+      entries: section.entries.filter((e) => {
+        const mod = RBAC_MODULES.find((m) => m.route === e.href);
+        const viewKey = mod?.viewKey;
+        return viewKey ? hasPermission(viewKey) : true;
+      }),
+    }))
+    .filter((section) => section.entries.length > 0);
 
   return (
     <div className="flex h-full min-h-0 flex-col">

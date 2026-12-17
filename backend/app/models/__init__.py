@@ -2,6 +2,7 @@ from app.models.audit import AuditLog
 from app.models.auth import (
     AppUser,
     Permission,
+    Role,
     RolePermission,
     UserPermissionOverride,
     UserPreference,
@@ -103,6 +104,7 @@ __all__ = [
     "ReportDefinition",
     "ReportDefinitionFormat",
     "ReportRun",
+    "Role",
     "RolePermission",
     "Skill",
     "UserPermissionOverride",

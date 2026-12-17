@@ -51,7 +51,7 @@ export type AuthSession = {
     id: string;
     email: string;
     fullName: string;
-    role: "SUPERUSER" | "ADMIN" | "VIEWER";
+    role: string;
     employeeId: string | null;
     permissions: string[];
   };

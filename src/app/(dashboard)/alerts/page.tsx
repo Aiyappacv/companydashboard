@@ -89,6 +89,7 @@ import type {
 } from "@/types";
 
 type AlertSortColumn = "severity" | "title" | "project" | "detected" | "status";
+type NoticeCategory = "critical" | "warning" | "normal";
 
 const SEVERITY_ORDER: Record<Severity, number> = {
   critical: 0,
@@ -96,6 +97,30 @@ const SEVERITY_ORDER: Record<Severity, number> = {
   medium: 2,
   low: 3,
 };
+
+const NOTICE_CATEGORY_LABELS: Record<NoticeCategory, string> = {
+  critical: "Critical (0-7 days)",
+  warning: "Warning (8-14 days)",
+  normal: "Sufficient Notice (15+ days)",
+};
+
+const NOTICE_CATEGORY_OPTIONS: { value: NoticeCategory | "all"; label: string }[] = [
+  { value: "all", label: "All notice categories" },
+  { value: "critical", label: "Critical (0-7 days)" },
+  { value: "warning", label: "Warning (8-14 days)" },
+  { value: "normal", label: "Sufficient Notice (15+ days)" },
+];
+
+function noticeCategoryOf(alert: Alert): NoticeCategory | null {
+  const a = alert as Alert & { sourceType?: string; noticeCategory?: string; daysRemaining?: number | null };
+  if (a.sourceType !== "notice_expiry") return null;
+  if (a.noticeCategory === "critical" || a.noticeCategory === "warning" || a.noticeCategory === "normal") return a.noticeCategory;
+  const d = typeof a.daysRemaining === "number" ? a.daysRemaining : null;
+  if (d == null || d < 0) return null;
+  if (d <= 7) return "critical";
+  if (d <= 14) return "warning";
+  return "normal";
+}
 
 const STATUS_ORDER: Record<AlertStatus, number> = {
   open: 0,
@@ -216,6 +241,8 @@ function AlertDetailSheet({
 
   const employeeId = (alert as unknown as { employeeId?: string })?.employeeId;
   const isEmployeeAlert = Boolean(employeeId || (alert as unknown as { sourceType?: string })?.sourceType === "notice_expiry");
+  const noticeCat = alert ? noticeCategoryOf(alert) : null;
+  const noticeLabel = noticeCat ? (noticeCat === "critical" ? "Critical – Notice Ending Soon (0-7 days)" : noticeCat === "warning" ? "Notice Period Approaching (8-14 days)" : "Not Critical – Sufficient Notice Period (15+ days)") : null;
   const [employeeDetail, setEmployeeDetail] = React.useState<Record<string, unknown> | null>(null);
   const [employeeLoading, setEmployeeLoading] = React.useState(false);
 
@@ -436,6 +463,21 @@ function AlertDetailSheet({
                 );
               })() : null}
 
+              {noticeLabel && (
+                <section className="rounded-xl border border-border/60 bg-muted/10 p-3">
+                  <p className="text-[9px] font-semibold tracking-[0.12em] text-muted-foreground uppercase">Notice period category</p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className={cn(
+                      "inline-flex items-center rounded-full px-2.5 py-1 text-[10.5px] font-semibold ring-1",
+                      noticeCat === "critical" ? "bg-danger/10 text-danger ring-danger/25" :
+                      noticeCat === "warning" ? "bg-warning/15 text-foreground ring-warning/35" :
+                      "bg-success/12 text-success ring-success/25"
+                    )}>{noticeLabel}</span>
+                    <span className="text-[11px] text-muted-foreground">Days remaining: <span className="font-semibold text-foreground">{String((alert as unknown as { daysRemaining?: number }).daysRemaining ?? "—")}</span></span>
+                    <span className="text-[11px] text-muted-foreground">End date: <span className="font-semibold text-foreground">{String((alert as unknown as { endDate?: string }).endDate ?? "—")}</span></span>
+                  </div>
+                </section>
+              )}
               <section>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="font-heading text-[12px] font-semibold">Workflow</h3>
@@ -1127,6 +1169,7 @@ function AlertsView() {
   const [severityFilter, setSeverityFilter] = React.useState<Severity | "all">("all");
   const [statusFilter, setStatusFilter] = React.useState<AlertStatus | "all">("all");
   const [categoryFilter, setCategoryFilter] = React.useState<AlertCategory | "all">("all");
+  const [noticeCategoryFilter, setNoticeCategoryFilter] = React.useState<NoticeCategory | "all">("all");
   const [projectFilter, setProjectFilter] = React.useState<string | "all">(
     () => searchParams.get("project") ?? "all",
   );
@@ -1160,6 +1203,17 @@ function AlertsView() {
     [alerts],
   );
 
+  const noticeCounts = React.useMemo(() => {
+    const counts = { critical: 0, warning: 0, normal: 0, total: 0 };
+    for (const alert of alerts) {
+      const cat = noticeCategoryOf(alert);
+      if (!cat) continue;
+      counts[cat] += 1;
+      counts.total += 1;
+    }
+    return counts;
+  }, [alerts]);
+
   const filtered = React.useMemo(() => {
     const needle = query.trim().toLowerCase();
     return alerts.filter((alert) => {
@@ -1167,11 +1221,25 @@ function AlertsView() {
       if (statusFilter !== "all" && alert.status !== statusFilter) return false;
       if (categoryFilter !== "all" && alert.category !== categoryFilter) return false;
       if (projectFilter !== "all" && alert.projectId !== projectFilter) return false;
+      const noticeCat = noticeCategoryOf(alert);
+      if (noticeCategoryFilter !== "all") {
+        if (noticeCat !== noticeCategoryFilter) return false;
+      }
       if (!needle) return true;
       const project = projectsById.get(alert.projectId);
+      const emp = (alert as unknown as { employee?: Record<string, unknown>; employeeDisplayId?: string; employeeName?: string; projectName?: string; endDate?: string; daysRemaining?: number }).employee;
+      const noticeLabel = noticeCat ? NOTICE_CATEGORY_LABELS[noticeCat] : "";
       return `${alert.title} ${alert.description} ${alert.owner} ${alert.metric} ${alert.threshold} ${
         ALERT_CATEGORY_LABELS[alert.category]
-      } ${project?.code ?? ""} ${project?.name ?? ""} ${project?.client ?? ""}`
+      } ${project?.code ?? ""} ${project?.name ?? ""} ${project?.client ?? ""} ${noticeLabel} ${
+        String((alert as unknown as { noticeCategoryLabel?: string }).noticeCategoryLabel || "")
+      } ${String((alert as unknown as { employeeDisplayId?: string }).employeeDisplayId || "")} ${
+        String((alert as unknown as { employeeName?: string }).employeeName || "")
+      } ${String((alert as unknown as { projectName?: string }).projectName || "")} ${
+        String((alert as unknown as { endDate?: string }).endDate || "")
+      } ${String((alert as unknown as { daysRemaining?: number }).daysRemaining ?? "")} ${
+        emp ? Object.values(emp).map((v) => String(v ?? "")).join(" ") : ""
+      }`
         .toLowerCase()
         .includes(needle);
     });
@@ -1181,6 +1249,7 @@ function AlertsView() {
     severityFilter,
     statusFilter,
     categoryFilter,
+    noticeCategoryFilter,
     projectFilter,
     projectsById,
   ]);
@@ -1241,6 +1310,7 @@ function AlertsView() {
     setSeverityFilter("all");
     setStatusFilter("all");
     setCategoryFilter("all");
+    setNoticeCategoryFilter("all");
     setProjectFilter("all");
     table.resetPage();
   };
@@ -1256,14 +1326,18 @@ function AlertsView() {
     if (exportingAll) return;
     setExportingAll(true);
     try {
-      const headers = ["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS"];
+      const headers = ["S.NO","NOTICE CATEGORY","DAYS REMAINING","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS"];
       const rows = sorted.map((alert, idx) => {
         const project = projectsById.get(alert.projectId);
         const emp = (alert as unknown as { employee?: Record<string, unknown> }).employee;
         const isEmp = Boolean(emp || (alert as unknown as { sourceType?: string }).sourceType === "notice_expiry");
+        const ncat = noticeCategoryOf(alert);
+        const noticeLabel = ncat ? (ncat === "critical" ? "Critical (0-7 days)" : ncat === "warning" ? "Warning (8-14 days)" : "Sufficient Notice (15+ days)") : "—";
         const v = (val: unknown) => { const s = String(val ?? "").trim(); return s && s !== "-" && s !== "null" && s !== "undefined" ? s : "—"; };
         return {
           "S.NO": idx + 1,
+          "NOTICE CATEGORY": noticeLabel,
+          "DAYS REMAINING": v((alert as unknown as { daysRemaining?: number }).daysRemaining),
           "EMP ID": v(emp?.empId ?? (alert as unknown as { employeeDisplayId?: string }).employeeDisplayId),
           "NAME": v(emp?.name ?? (alert as unknown as { employeeName?: string }).employeeName ?? (!isEmp ? alert.title : null)),
           "MANAGER": v(emp?.managerName ?? alert.owner),
@@ -1310,9 +1384,14 @@ function AlertsView() {
   const exportRows = sorted.map((alert) => {
     const project = projectsById.get(alert.projectId);
     const latest = alert.history[alert.history.length - 1];
+    const ncat = noticeCategoryOf(alert);
     return {
       alert_id: alert.id,
       severity: alert.severity,
+      notice_category: ncat ?? "",
+      notice_category_label: ncat ? NOTICE_CATEGORY_LABELS[ncat] : "",
+      days_remaining: (alert as unknown as { daysRemaining?: number }).daysRemaining ?? "",
+      end_date: (alert as unknown as { endDate?: string }).endDate ?? "",
       status: alert.status,
       category: ALERT_CATEGORY_LABELS[alert.category],
       title: alert.title,
@@ -1383,10 +1462,10 @@ function AlertsView() {
             aria-label="Signal counts by severity and status"
             className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 xl:grid-cols-7"
           >
-            <PostureTile label="Critical" value={severityCounts.critical} tone="danger" />
-            <PostureTile label="High" value={severityCounts.high} tone="danger" />
-            <PostureTile label="Medium" value={severityCounts.medium} tone="warning" />
-            <PostureTile label="Low" value={severityCounts.low} tone="neutral" />
+            <PostureTile label="Critical (0-7d)" value={noticeCounts.critical} tone="danger" />
+            <PostureTile label="Warning (8-14d)" value={noticeCounts.warning} tone="warning" />
+            <PostureTile label="Sufficient (15+d)" value={noticeCounts.normal} tone="success" />
+            <PostureTile label="Notice Alerts" value={noticeCounts.total} tone="neutral" />
             <PostureTile label="Open" value={alertCounts.open} tone="danger" />
             <PostureTile
               label="Acknowledged"
@@ -1483,6 +1562,28 @@ function AlertsView() {
               </SelectContent>
             </Select>
             <Select
+              value={noticeCategoryFilter}
+              onValueChange={(value) => {
+                setNoticeCategoryFilter((value as NoticeCategory | null) ?? "all");
+                table.resetPage();
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label="Filter by notice category"
+                className="max-w-[13rem] bg-card/60"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end">
+                {NOTICE_CATEGORY_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select
               value={projectFilter}
               onValueChange={(value) => {
                 setProjectFilter(value ?? "all");
@@ -1527,7 +1628,7 @@ function AlertsView() {
             <Table className="min-w-[2600px] text-xs">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  {["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS"].map((h, i) => {
+                  {["S.NO","NOTICE CATEGORY","DAYS REMAINING","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS"].map((h, i) => {
                     const sortCol = h === "NAME" ? "title" : h === "CURRENT PROJECT" ? "project" : h === "END DATE" ? "detected" : h === "S.NO" ? "severity" : null;
                     return (
                       <TableHead key={h} className={cn("sticky top-0 z-10 bg-background whitespace-nowrap px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase", i === 0 && "pl-4 w-[90px]")}>
@@ -1547,9 +1648,13 @@ function AlertsView() {
                   const project = projectsById.get(alert.projectId);
                   const emp = (alert as unknown as { employee?: Record<string, unknown> }).employee;
                   const isEmp = Boolean(emp || (alert as unknown as { sourceType?: string }).sourceType === "notice_expiry");
+                  const ncat = noticeCategoryOf(alert);
+                  const noticeLabel = ncat ? (ncat === "critical" ? "Critical (0-7 days)" : ncat === "warning" ? "Warning (8-14 days)" : "Sufficient Notice (15+ days)") : "—";
                   const v = (val: unknown) => { const s = String(val ?? "").trim(); return s && s !== "-" && s !== "null" && s !== "undefined" ? s : "—"; };
                   const row = {
                     "S.NO": (safePage - 1) * table.pageSize + idx + 1,
+                    "NOTICE CATEGORY": noticeLabel,
+                    "DAYS REMAINING": v((alert as unknown as { daysRemaining?: number }).daysRemaining),
                     "EMP ID": v(emp?.empId ?? (alert as unknown as { employeeDisplayId?: string }).employeeDisplayId),
                     "NAME": v(emp?.name ?? (alert as unknown as { employeeName?: string }).employeeName ?? (!isEmp ? alert.title : null)),
                     "MANAGER": v(emp?.managerName ?? alert.owner),
@@ -1573,7 +1678,7 @@ function AlertsView() {
                     "LANGUAGE": v(emp?.language),
                     "OPS COMMENTS": v(emp?.opsComments),
                   } as Record<string, unknown>;
-                  const headers = ["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS"];
+                  const headers = ["S.NO","NOTICE CATEGORY","DAYS REMAINING","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS"];
                   return (
                     <TableRow key={alert.id} className="group cursor-pointer" onClick={() => openDetail(alert.id)}>
                       {headers.map((h, i) => (
@@ -1581,11 +1686,18 @@ function AlertsView() {
                           {i === 0 ? (
                             <div className="flex items-center gap-2 min-w-[72px]">
                               <span className="text-[10px] text-muted-foreground tabular-nums">{String(row[h])}</span>
-                              <span title={`${SEVERITY_LABELS[alert.severity]} · ${alert.status}`} className="inline-flex items-center gap-1">
-                                <span className={cn("size-2 rounded-full", alert.severity === "critical" ? "bg-danger" : alert.severity === "high" ? "bg-danger/70" : alert.severity === "medium" ? "bg-warning" : "bg-muted-foreground/50")} />
-                                <span className="sr-only">{alert.severity} {alert.status}</span>
+                              <span title={`${ncat ? NOTICE_CATEGORY_LABELS[ncat] : SEVERITY_LABELS[alert.severity]} · ${alert.status}`} className="inline-flex items-center gap-1">
+                                <span className={cn("size-2 rounded-full", ncat === "critical" ? "bg-danger" : ncat === "warning" ? "bg-warning" : ncat === "normal" ? "bg-success" : alert.severity === "critical" ? "bg-danger" : alert.severity === "high" ? "bg-danger/70" : alert.severity === "medium" ? "bg-warning" : "bg-muted-foreground/50")} />
+                                <span className="sr-only">{ncat ?? alert.severity} {alert.status}</span>
                               </span>
                             </div>
+                          ) : h === "NOTICE CATEGORY" ? (
+                            <span className={cn("inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset",
+                              ncat === "critical" ? "bg-danger/10 text-danger ring-danger/25" :
+                              ncat === "warning" ? "bg-warning/15 text-foreground ring-warning/35" :
+                              ncat === "normal" ? "bg-success/12 text-success ring-success/25" :
+                              "bg-muted/60 text-muted-foreground ring-border"
+                            )}>{String(row[h] ?? "—")}</span>
                           ) : (
                             <div className="max-w-[240px] truncate">{String(row[h] ?? "—")}</div>
                           )}

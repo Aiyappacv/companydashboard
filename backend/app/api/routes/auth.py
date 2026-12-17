@@ -95,7 +95,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
 
     token_id = str(__import__("uuid").uuid4())
     refresh = create_refresh_token(str(user.id), token_id)
-    access = create_access_token(str(user.id), user.role.value)
+    access = create_access_token(str(user.id), (user.role or 'VIEWER').upper())
     session = UserSession(
         id=__import__("uuid").uuid4(),
         user_id=user.id,
@@ -115,8 +115,6 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
         refresh,
         **_refresh_cookie_settings(request),
     )
-    perms = list(get_current_user.__wrapped__(request, f"Bearer {access}", db).permissions) if False else []
-    # compute perms directly
     from app.api.deps import effective_permissions
     perms = sorted(effective_permissions(db, user))
     emp_code = None
@@ -130,7 +128,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
             "id": str(user.id),
             "email": user.email,
             "fullName": user.full_name,
-            "role": user.role.value,
+            "role": (user.role or "VIEWER").upper(),
             "employeeId": emp_code,
             "permissions": perms,
         },
@@ -161,7 +159,7 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
     session.revoked_at = utcnow()
     token_id = str(__import__("uuid").uuid4())
     new_refresh = create_refresh_token(str(user.id), token_id)
-    new_access = create_access_token(str(user.id), user.role.value)
+    new_access = create_access_token(str(user.id), (user.role or 'VIEWER').upper())
     db.add(UserSession(
         id=__import__("uuid").uuid4(),
         user_id=user.id,
@@ -178,7 +176,7 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
     if user.employee_id:
         emp = db.get(Employee, user.employee_id)
         emp_code = emp.employee_code if emp else None
-    return {"accessToken": new_access, "tokenType": "bearer", "user": {"id": str(user.id), "email": user.email, "fullName": user.full_name, "role": user.role.value, "employeeId": emp_code, "permissions": sorted(effective_permissions(db, user))}}
+    return {"accessToken": new_access, "tokenType": "bearer", "user": {"id": str(user.id), "email": user.email, "fullName": user.full_name, "role": (user.role or "VIEWER").upper(), "employeeId": emp_code, "permissions": sorted(effective_permissions(db, user))}}
 
 
 @router.post("/logout")

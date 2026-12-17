@@ -13,7 +13,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import CurrentUser, require_permissions
-from app.models.enums import AppRole
+
 from app.core.time import utcnow
 from app.db.session import get_db
 from app.models import (
@@ -581,7 +581,7 @@ def bulk_delete_employees(payload: BulkDeleteIn, request: Request, db: Session =
 @router.post("/remove-all")
 def remove_all_employee_data(payload: RemoveAllIn, request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("employees.delete"))):
     # Extra server-side guard: destructive admin-only operation.
-    if current.role not in {AppRole.SUPERUSER, AppRole.ADMIN}:
+    if (current.role or '').upper() not in {'SUPERUSER', 'ADMIN'}:
         raise HTTPException(status_code=403, detail="Only administrators can remove all employee directory data")
     if not payload.confirm or payload.confirmText.strip().upper() != "REMOVE DATA":
         raise HTTPException(status_code=400, detail='Type "REMOVE DATA" to confirm')

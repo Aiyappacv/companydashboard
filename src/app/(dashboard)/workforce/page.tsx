@@ -81,7 +81,10 @@ export default function WorkforcePage() {
     language: string | null;
     opsComments: string | null;
     daysRemaining?: number | null;
+    noticeCategory?: 'critical' | 'warning' | 'normal' | null;
     criticalNotice?: boolean;
+    warningNotice?: boolean;
+    normalNotice?: boolean;
     noticeAlert?: boolean;
   };
   const [noticeOpen, setNoticeOpen] = React.useState(false);
@@ -90,7 +93,10 @@ export default function WorkforcePage() {
   const [noticeTotal, setNoticeTotal] = React.useState(0);
   const [noticeWorkforceTotal, setNoticeWorkforceTotal] = React.useState(0);
   const [noticeCriticalCount, setNoticeCriticalCount] = React.useState(0);
+  const [noticeWarningCount, setNoticeWarningCount] = React.useState(0);
+  const [noticeNormalCount, setNoticeNormalCount] = React.useState(0);
   const [noticeAlertCount, setNoticeAlertCount] = React.useState(0);
+  const [noticeCategoryFilter, setNoticeCategoryFilter] = React.useState<'all' | 'critical' | 'warning' | 'normal'>('all');
   const [noticeSearch, setNoticeSearch] = React.useState("");
   const [noticeManager, setNoticeManager] = React.useState("all");
   const [noticeProject, setNoticeProject] = React.useState("all");
@@ -786,6 +792,7 @@ export default function WorkforcePage() {
     setNoticeProject("all");
     setNoticeDesignation("all");
     setNoticeWorkMode("all");
+    setNoticeCategoryFilter("all");
     setNoticePage(1);
     void refresh({ silent: true });
   }, [refresh]);
@@ -800,6 +807,7 @@ export default function WorkforcePage() {
     setNoticeProject("all");
     setNoticeDesignation("all");
     setNoticeWorkMode("all");
+    setNoticeCategoryFilter("all");
     setNoticePage(1);
     setNoticeOpen(true);
     void refresh({ silent: true });
@@ -826,11 +834,13 @@ export default function WorkforcePage() {
           if (model.filters.dateRange && model.filters.dateRange !== "all") params.set("dateRange", String(model.filters.dateRange));
           params.set("page", String(noticePage));
           params.set("pageSize", String(noticePageSize));
-          const res = await apiFetch<{ data: { rows: NoticeRow[]; total: number; workforceTotal: number; page: number; criticalCount?: number; noticeAlertCount?: number } }>(`/workforce/notice-breakdown?${params.toString()}`);
+          const res = await apiFetch<{ data: { rows: NoticeRow[]; total: number; workforceTotal: number; page: number; criticalCount?: number; warningCount?: number; normalCount?: number; noticeAlertCount?: number } }>(`/workforce/notice-breakdown?${params.toString()}`);
           setNoticeRows(res.data.rows || []);
           setNoticeTotal(res.data.total || 0);
           setNoticeWorkforceTotal(res.data.workforceTotal || 0);
           setNoticeCriticalCount(res.data.criticalCount || 0);
+          setNoticeWarningCount(res.data.warningCount || 0);
+          setNoticeNormalCount(res.data.normalCount || 0);
           setNoticeAlertCount(res.data.noticeAlertCount || 0);
         } catch (err) {
           toast.error("Failed to load notice breakdown", { description: err instanceof Error ? err.message : String(err) });
@@ -841,7 +851,7 @@ export default function WorkforcePage() {
       })();
     }, noticeSearch ? 250 : 0);
     return () => window.clearTimeout(t);
-  }, [noticeOpen, noticePage, noticeSearch, noticeManager, noticeProject, noticeDesignation, noticeWorkMode, model.asOf, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType]);
+  }, [noticeOpen, noticePage, noticeSearch, noticeManager, noticeProject, noticeDesignation, noticeWorkMode, noticeCategoryFilter, model.asOf, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType]);
 
   const openStatusPanel = React.useCallback(() => {
     setStatusPanelOpen(true);
@@ -1735,24 +1745,6 @@ export default function WorkforcePage() {
             </p>
           </DialogHeader>
 
-          {noticeAlertCount > 0 ? (
-            <div className={cn("rounded-xl border px-4 py-3", noticeCriticalCount > 0 ? "border-danger/30 bg-danger/5" : "border-amber-300/60 bg-amber-50")}>
-              <div className="flex items-start gap-3">
-                <div className={cn("mt-0.5 grid size-8 place-items-center rounded-full", noticeCriticalCount > 0 ? "bg-danger/10 text-danger" : "bg-amber-100 text-amber-700")}>
-                  <AlertTriangle className="size-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className={cn("text-[12px] font-semibold tracking-[0.01em]", noticeCriticalCount > 0 ? "text-danger" : "text-amber-900")}>
-                    {noticeCriticalCount > 0 ? "NOTICE PERIOD ALERT — ACTION REQUIRED" : "NOTICE PERIOD ENDING SOON"}
-                  </p>
-                  <p className={cn("mt-0.5 text-[11px]", noticeCriticalCount > 0 ? "text-danger/90" : "text-amber-900/90")}>
-                    {formatNumber(noticeAlertCount)} employee{noticeAlertCount === 1 ? "" : "s"} {noticeAlertCount === 1 ? "has" : "have"} 15 days or less remaining in their notice period.
-                    {noticeCriticalCount > 0 ? <span className="ml-1 font-semibold text-danger">{formatNumber(noticeCriticalCount)} critical (7 days or less).</span> : null}
-                  </p>
-                </div>
-              </div>
-            </div>
-          ) : null}
 
           <div className="flex flex-wrap items-center gap-2 pb-2">
             <SearchInput
@@ -1907,24 +1899,23 @@ export default function WorkforcePage() {
             </p>
           </DialogHeader>
 
-          {noticeAlertCount > 0 ? (
-            <div className={cn("rounded-xl border px-4 py-3", noticeCriticalCount > 0 ? "border-danger/30 bg-danger/5" : "border-amber-300/60 bg-amber-50")}>
-              <div className="flex items-start gap-3">
-                <div className={cn("mt-0.5 grid size-8 place-items-center rounded-full", noticeCriticalCount > 0 ? "bg-danger/10 text-danger" : "bg-amber-100 text-amber-700")}>
-                  <AlertTriangle className="size-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className={cn("text-[12px] font-semibold tracking-[0.01em]", noticeCriticalCount > 0 ? "text-danger" : "text-amber-900")}>
-                    {noticeCriticalCount > 0 ? "NOTICE PERIOD ALERT — ACTION REQUIRED" : "NOTICE PERIOD ENDING SOON"}
-                  </p>
-                  <p className={cn("mt-0.5 text-[11px]", noticeCriticalCount > 0 ? "text-danger/90" : "text-amber-900/90")}>
-                    {formatNumber(noticeAlertCount)} employee{noticeAlertCount === 1 ? "" : "s"} {noticeAlertCount === 1 ? "has" : "have"} 15 days or less remaining in their notice period.
-                    {noticeCriticalCount > 0 ? <span className="ml-1 font-semibold text-danger">{formatNumber(noticeCriticalCount)} critical (7 days or less).</span> : null}
-                  </p>
-                </div>
-              </div>
-            </div>
-          ) : null}
+          <div className="grid gap-2 sm:grid-cols-3">
+            <button type="button" onClick={() => { setNoticeCategoryFilter('critical'); setNoticePage(1); }} className={cn("rounded-xl border px-3 py-2.5 text-left transition", noticeCategoryFilter==='critical' ? "ring-2 ring-danger/30" : "", "border-danger/25 bg-danger/5")}>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-danger">Critical (0-7 days)</p>
+              <p className="mt-1 text-lg font-semibold text-danger">{formatNumber(noticeCriticalCount)}</p>
+              <p className="text-[10px] text-danger/80">Notice ending soon</p>
+            </button>
+            <button type="button" onClick={() => { setNoticeCategoryFilter('warning'); setNoticePage(1); }} className={cn("rounded-xl border px-3 py-2.5 text-left transition", noticeCategoryFilter==='warning' ? "ring-2 ring-amber-400/40" : "", "border-amber-300/70 bg-amber-50")}>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-amber-800">Warning (8-14 days)</p>
+              <p className="mt-1 text-lg font-semibold text-amber-900">{formatNumber(noticeWarningCount)}</p>
+              <p className="text-[10px] text-amber-800/80">Notice period approaching</p>
+            </button>
+            <button type="button" onClick={() => { setNoticeCategoryFilter('normal'); setNoticePage(1); }} className={cn("rounded-xl border px-3 py-2.5 text-left transition", noticeCategoryFilter==='normal' ? "ring-2 ring-emerald-400/40" : "", "border-emerald-300/70 bg-emerald-50")}>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-emerald-800">Sufficient (15+ days)</p>
+              <p className="mt-1 text-lg font-semibold text-emerald-900">{formatNumber(noticeNormalCount)}</p>
+              <p className="text-[10px] text-emerald-800/80">Not critical / sufficient notice period</p>
+            </button>
+          </div>
 
           <div className="flex flex-wrap items-center gap-2 pb-2">
             <SearchInput
@@ -1970,9 +1961,18 @@ export default function WorkforcePage() {
                 {Array.from(new Set(model.employees.map((e) => (e as unknown as { workMode?: string }).workMode).filter((v): v is string => Boolean(v)))).sort().map((m) => <SelectItem key={m} value={m}>{m}</SelectItem>)}
               </SelectContent>
             </Select>
-            <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => { setNoticeSearch(""); setNoticeManager("all"); setNoticeProject("all"); setNoticeDesignation("all"); setNoticeWorkMode("all"); setNoticePage(1); }}>Clear</Button>
+            <Select value={noticeCategoryFilter} onValueChange={(v) => { setNoticeCategoryFilter((v as 'all'|'critical'|'warning'|'normal') || 'all'); setNoticePage(1); }}>
+              <SelectTrigger className="h-8 w-48 text-xs"><SelectValue placeholder="Notice category" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All notice categories</SelectItem>
+                <SelectItem value="critical">Critical (0-7 days)</SelectItem>
+                <SelectItem value="warning">Warning (8-14 days)</SelectItem>
+                <SelectItem value="normal">Sufficient (15+ days)</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => { setNoticeSearch(""); setNoticeManager("all"); setNoticeProject("all"); setNoticeDesignation("all"); setNoticeWorkMode("all"); setNoticeCategoryFilter("all"); setNoticePage(1); }}>Clear</Button>
             <span className="ml-auto text-[10.5px] text-muted-foreground">
-              {noticeSearch.trim() || noticeManager !== "all" || noticeProject !== "all" || noticeDesignation !== "all" || noticeWorkMode !== "all"
+              {noticeSearch.trim() || noticeManager !== "all" || noticeProject !== "all" || noticeDesignation !== "all" || noticeWorkMode !== "all" || noticeCategoryFilter !== "all"
                 ? `${formatNumber(noticeTotal)} matching record(s)`
                 : `${formatNumber(noticeTotal)} total record(s)`}
             </span>
@@ -1991,6 +1991,7 @@ export default function WorkforcePage() {
                     if (noticeDesignation !== "all") params.set("designation", noticeDesignation);
                     if (noticeProject !== "all") params.set("projectName", noticeProject);
                     if (noticeWorkMode !== "all") params.set("workMode", noticeWorkMode);
+                    if (noticeCategoryFilter !== "all") params.set("noticeCategory", noticeCategoryFilter);
                     if (model.filters.employmentType && model.filters.employmentType !== "all") params.set("employmentType", String(model.filters.employmentType));
                     if (model.filters.projectId && model.filters.projectId !== "all" && noticeProject === "all") params.set("projectId", String(model.filters.projectId));
                     if (model.filters.managerId && model.filters.managerId !== "all" && noticeManager === "all") params.set("managerId", String(model.filters.managerId));
@@ -2003,12 +2004,15 @@ export default function WorkforcePage() {
                     page += 1;
                   }
                   if (!all.length) { toast.error("Nothing to export"); return; }
-                  const headers = ["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS","ACTIONS"];
+                  const headers = ["S.NO","NOTICE CATEGORY","DAYS REMAINING","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS","ACTIONS"];
                   downloadXlsxWorkbook([{
                     name: "Notice Employees",
                     headers,
                     rows: all.map((r) => ({
-                      "S.NO": r.sno, "EMP ID": r.empId, "NAME": r.name, "MANAGER": r.managerName, "CURRENT PROJECT": r.currentProject,
+                      "S.NO": r.sno,
+                      "NOTICE CATEGORY": r.noticeCategory === "critical" ? "Critical (0-7 days)" : r.noticeCategory === "warning" ? "Warning (8-14 days)" : r.noticeCategory === "normal" ? "Sufficient (15+ days)" : "",
+                      "DAYS REMAINING": r.daysRemaining ?? "",
+                      "EMP ID": r.empId, "NAME": r.name, "MANAGER": r.managerName, "CURRENT PROJECT": r.currentProject,
                       "ROLE": r.role, "OFFICIAL EMAIL ID": r.officialEmail, "DESIGNATION": r.designation, "WORK MODE": r.workMode,
                       "WORK LOCATION": r.workLocation, "START DATE": r.startDate, "END DATE": r.endDate, "SAP STATUS": r.sapStatus,
                       "1ST LWD": r.firstLwd, "2ND LWD": r.secondLwd, "3RD LWD": r.thirdLwd, "PROJECT 1": r.project1, "PROJECT 2": r.project2,
@@ -2030,7 +2034,7 @@ export default function WorkforcePage() {
           <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
             <table className="w-full min-w-[2800px] text-xs table-fixed border-separate border-spacing-0">
               <colgroup>
-                <col style={{ width: 65 }} /><col style={{ width: 100 }} /><col style={{ width: 180 }} /><col style={{ width: 170 }} /><col style={{ width: 170 }} />
+                <col style={{ width: 65 }} /><col style={{ width: 170 }} /><col style={{ width: 90 }} /><col style={{ width: 100 }} /><col style={{ width: 180 }} /><col style={{ width: 170 }} /><col style={{ width: 170 }} />
                 <col style={{ width: 120 }} /><col style={{ width: 230 }} /><col style={{ width: 150 }} /><col style={{ width: 110 }} /><col style={{ width: 140 }} />
                 <col style={{ width: 120 }} /><col style={{ width: 120 }} /><col style={{ width: 120 }} /><col style={{ width: 120 }} /><col style={{ width: 120 }} />
                 <col style={{ width: 120 }} /><col style={{ width: 150 }} /><col style={{ width: 150 }} /><col style={{ width: 150 }} /><col style={{ width: 150 }} />
@@ -2038,7 +2042,7 @@ export default function WorkforcePage() {
               </colgroup>
               <thead>
                 <tr className="bg-muted/20 text-left">
-                  {["S.NO","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS","ACTIONS"].map((h) => (
+                  {["S.NO","NOTICE CATEGORY","DAYS LEFT","EMP ID","NAME","MANAGER","CURRENT PROJECT","ROLE","OFFICIAL EMAIL ID","DESIGNATION","WORK MODE","WORK LOCATION","START DATE","END DATE","SAP STATUS","1ST LWD","2ND LWD","3RD LWD","PROJECT 1","PROJECT 2","PROJECT 3","PROJECT 4","PROJECT 5","LANGUAGE","OPS COMMENTS","ACTIONS"].map((h) => (
                     <th key={h} className="sticky top-0 z-10 bg-muted/20 px-3 py-2 text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
@@ -2051,9 +2055,18 @@ export default function WorkforcePage() {
                 ) : noticeRows.map((r) => {
                   const cell = (v: unknown) => { const s = String(v ?? "").trim(); return s && s !== "-" ? s : "—"; };
                   const isHighlighted = !!noticeHighlightEmployeeId && (r.id === noticeHighlightEmployeeId || r.empId === noticeHighlightEmployeeId);
+                  const catLabel = r.noticeCategory === "critical" ? "Critical (0-7 days)" : r.noticeCategory === "warning" ? "Warning (8-14 days)" : r.noticeCategory === "normal" ? "Sufficient (15+ days)" : "—";
                   return (
                   <tr key={r.id} className={cn("border-t border-border/40 hover:bg-muted/20", isHighlighted && "bg-danger/5 ring-1 ring-inset ring-danger/20")}>
                     <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{r.sno}</td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      <span className={cn("inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset",
+                        r.noticeCategory === "critical" ? "bg-danger/10 text-danger ring-danger/25" :
+                        r.noticeCategory === "warning" ? "bg-warning/15 text-foreground ring-warning/35" :
+                        r.noticeCategory === "normal" ? "bg-success/12 text-success ring-success/25" :
+                        "bg-muted/60 text-muted-foreground ring-border")}>{catLabel}</span>
+                    </td>
+                    <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{r.daysRemaining ?? "—"}</td>
                     <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.empId)}><div className="truncate">{cell(r.empId)}</div></td>
                     <td className="px-3 py-2 font-medium text-foreground whitespace-nowrap" title={cell(r.name)}><div className="truncate">{cell(r.name)}</div></td>
                     <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.managerName)}><div className="truncate">{cell(r.managerName)}</div></td>
@@ -2065,17 +2078,7 @@ export default function WorkforcePage() {
                     <td className="px-3 py-2 text-muted-foreground whitespace-nowrap" title={cell(r.workLocation)}><div className="truncate">{cell(r.workLocation)}</div></td>
                     <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{cell(r.startDate)}</td>
                     <td className="px-3 py-2 whitespace-nowrap">
-                      <div className={cn("text-muted-foreground", r.criticalNotice ? "text-danger font-medium" : r.noticeAlert ? "text-amber-700 font-medium" : "")}>{cell(r.endDate)}</div>
-                      {(r.noticeAlert || r.criticalNotice) ? (
-                        <div className={cn(
-                          "mt-1 inline-flex rounded-full border px-1.5 py-0.5 text-[9px] font-semibold",
-                          r.criticalNotice
-                            ? "border-danger/40 bg-danger text-white"
-                            : "border-amber-300 bg-amber-100 text-amber-900"
-                        )}>
-                          {r.daysRemaining === 0 ? "Due today" : `${r.daysRemaining} day${r.daysRemaining === 1 ? "" : "s"} left`}
-                        </div>
-                      ) : null}
+                      <div className={cn("text-muted-foreground", r.criticalNotice ? "text-danger font-medium" : r.warningNotice ? "text-amber-700 font-medium" : r.normalNotice ? "text-emerald-700 font-medium" : "")}>{cell(r.endDate)}</div>
                     </td>
                     <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{cell(r.sapStatus)}</td>
                     <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">{cell(r.firstLwd)}</td>

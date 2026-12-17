@@ -34,6 +34,17 @@ async def lifespan(_app: FastAPI):
     # there are applied with Alembic during release instead.
     if not settings.is_serverless:
         Base.metadata.create_all(bind=engine)
+    # Ensure RBAC catalog/roles exist (idempotent). Safe for both local and deployed envs.
+    db = SessionLocal()
+    try:
+        from app.services.rbac_service import ensure_rbac_schema
+        ensure_rbac_schema(db)
+        db.commit()
+    except Exception:
+        db.rollback()
+        # Do not block app startup on RBAC bootstrap issues; auth/routes will retry.
+    finally:
+        db.close()
     if settings.seed_demo_data:
         db = SessionLocal()
         try:
@@ -77,6 +88,7 @@ from app.api.routes.workforce import router as workforce_router  # noqa: E402
 from app.api.routes.contractors import router as contractors_router  # noqa: E402
 from app.api.routes.exited_employees import router as exited_employees_router  # noqa: E402
 from app.api.routes.evaluations import router as evaluations_router  # noqa: E402
+from app.api.routes.rbac import router as rbac_router  # noqa: E402
 from app.api.routes.imports import preview_project_workbook_import, commit_project_workbook_import, project_workbook_import_history  # noqa: E402
 
 app.include_router(auth_router, prefix="/api/v1")
@@ -93,6 +105,7 @@ app.include_router(workforce_router, prefix="/api/v1")
 app.include_router(contractors_router, prefix="/api/v1")
 app.include_router(exited_employees_router, prefix="/api/v1")
 app.include_router(evaluations_router, prefix="/api/v1")
+app.include_router(rbac_router, prefix="/api/v1")
 
 # Exact aliases requested by project workbook integration spec
 app.add_api_route("/api/v1/import/projects/preview", preview_project_workbook_import, methods=["POST"], tags=["imports"])

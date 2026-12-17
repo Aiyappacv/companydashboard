@@ -8,7 +8,7 @@ export type AuthUser = {
   id: string;
   email: string;
   fullName: string;
-  role: "SUPERUSER" | "ADMIN" | "VIEWER";
+  role: string; // role key (system or custom)
   employeeId: string | null;
   permissions: string[];
 };
@@ -85,7 +85,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [router]);
 
   const hasPermission = React.useCallback(
-    (key: string) => !!user && (user.role === "SUPERUSER" || user.permissions.includes(key)),
+    (key: string) => !!user && ((user.role || "").toUpperCase() === "SUPERUSER" || user.permissions.includes(key)),
     [user]
   );
 

@@ -29,7 +29,9 @@ from app.services.calculations import (
     compute_summary,
     designation_stats,
     is_critical_notice_expiry,
+    notice_period_category_for_employee,
     is_notice_expiry_alert,
+    notice_period_category,
     notice_days_remaining,
     filter_data,
     productivity_series,
@@ -578,12 +580,14 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
         all_alerts.append(serialize_alert(a, p_legacy, owner))
     alerts = [a for a in all_alerts if a["projectId"] in project_ids]
 
-    # Computed notice-period expiry alerts (deterministic, no DB rows).
-    # Threshold: 0-15 calendar days remaining. Critical (<=7 days) shown with stronger emphasis.
+    # Computed notice-period alerts (deterministic, no DB rows).
+    # Categories (mutually exclusive): 0-7 critical, 8-14 warning, 15+ normal (green / not critical).
+    # Missing/invalid/past end dates and non-notice/exited employees are excluded.
     notice_alert_rows: list[dict] = []
     seen_notice_alerts: set[str] = set()
     for e in employees:
-        if not is_notice_expiry_alert(e):
+        category = notice_period_category_for_employee(e)
+        if category not in {"critical", "warning", "normal"}:
             continue
         emp_code = str(e.get("employeeCode") or e.get("id") or "")
         if not emp_code or emp_code in seen_notice_alerts:
@@ -602,24 +606,30 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
                 or str(e.get("projectName") or "").strip()
                 or "Unassigned project"
             )
-        critical = bool(is_critical_notice_expiry(e))
         days_label = "Due today" if days == 0 else f"{days} day{'s' if days != 1 else ''} left"
-        severity = "critical" if critical else "medium"  # <=7 red, 8-15 yellow
+        if category == "critical":
+            severity = "critical"; title = "Notice Period Critical (0-7 days)"; threshold = "0-7 days remaining"; category_label = "Critical – Notice Ending Soon"
+        elif category == "warning":
+            severity = "medium"; title = "Notice Period Approaching (8-14 days)"; threshold = "8-14 days remaining"; category_label = "Notice Period Approaching"
+        else:
+            severity = "low"; title = "Notice Period – Sufficient Notice (15+ days)"; threshold = "15+ days remaining"; category_label = "Not Critical – Sufficient Notice Period"
         notice_alert_rows.append({
             "id": f"notice-expiry-{emp_code}",
             "projectId": proj_id,
             "severity": severity,
             "category": "operational",
-            "title": "Notice Period Critical (<= 7 days)" if critical else "Notice Period Ending Soon (<= 15 days)",
+            "title": title,
             "description": f"{e.get('name') or emp_code} (EMP ID: {e.get('sourceEmployeeId') or emp_code}, {proj_name}) has {days_label}. End Date: {end_date}. Manager: {e.get('managerName') or '—'}.",
             "detectedAt": as_of_time,
             "owner": e.get("managerName") or "Operations",
             "metric": days_label,
-            "threshold": "<= 7 days remaining" if critical else "<= 15 days remaining",
-            "recommendedAction": "Review handover and exit/extension plan before the notice end date.",
+            "threshold": threshold,
+            "recommendedAction": "Review handover and exit/extension plan before the notice end date." if category != "normal" else "Monitor; notice period is sufficient. Plan handover in due course.",
             "status": "open",
             "history": [],
             "sourceType": "notice_expiry",
+            "noticeCategory": category,
+            "noticeCategoryLabel": category_label,
             "employeeId": emp_code,
             "employeeName": e.get("name"),
             "employeeDisplayId": e.get("sourceEmployeeId") or emp_code,
@@ -627,7 +637,7 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
             "projectName": proj_name,
             "endDate": end_date,
             "daysRemaining": days,
-            "critical": critical,
+            "critical": category == "critical",
             "employee": {
                 "empId": e.get("sourceEmployeeId") or emp_code,
                 "name": e.get("name"),

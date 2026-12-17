@@ -15,7 +15,6 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
 from app.models.enums import (
-    AppRole,
     PermissionEffect,
     ThemeChoice,
     pg_enum,
@@ -33,9 +32,9 @@ class AppUser(Base, TimestampMixin):
     email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
-    role: Mapped[AppRole] = mapped_column(
-        pg_enum(AppRole, "app_role"), nullable=False, default=AppRole.VIEWER
-    )
+    # Stored as role key (e.g. SUPERUSER, ADMIN, MANAGER, VIEWER, or custom key).
+    # Kept as string (not PG enum) so Superuser can create custom roles without schema enum changes.
+    role: Mapped[str] = mapped_column(String(64), nullable=False, default="VIEWER")
     employee_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("employees.id", ondelete="SET NULL", use_alter=True, name="fk_app_users_employee_id"),
@@ -52,6 +51,11 @@ class AppUser(Base, TimestampMixin):
 
     employee: Mapped["Employee | None"] = relationship("Employee", foreign_keys=[employee_id], post_update=True)
     sessions: Mapped[list["UserSession"]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    permission_overrides: Mapped[list["UserPermissionOverride"]] = relationship(
+        "UserPermissionOverride",
+        foreign_keys="UserPermissionOverride.user_id",
+        cascade="all, delete-orphan",
+    )
 
 
 class UserSession(Base):
@@ -80,10 +84,25 @@ class Permission(Base):
     is_sensitive: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
 
+class Role(Base):
+    __tablename__ = "roles"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False, unique=True)
+    description: Mapped[str | None] = mapped_column(Text)
+    is_system: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(nullable=False)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 class RolePermission(Base):
     __tablename__ = "role_permissions"
 
-    role: Mapped[AppRole] = mapped_column(pg_enum(AppRole, "app_role"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(64), ForeignKey("roles.key", ondelete="CASCADE"), primary_key=True)
     permission_key: Mapped[str] = mapped_column(
         String(80), ForeignKey("permissions.key", ondelete="CASCADE"), primary_key=True
     )

@@ -17,7 +17,15 @@ from app.db.session import get_db
 from app.models import AuditLog, Designation, Employee, EmployeeMovement, EmployeeProjectHistory, Project, ProjectAssignment
 from sqlalchemy.orm import aliased, joinedload
 from app.models.enums import AuditAction, EmploymentType, MovementType
-from app.services.calculations import employee_status_counts, is_critical_notice_expiry, is_inactive_employee, is_notice_employee, is_notice_expiry_alert, notice_days_remaining
+from app.services.calculations import (
+    employee_status_counts,
+    is_critical_notice_expiry,
+    is_inactive_employee,
+    is_notice_employee,
+    is_notice_expiry_alert,
+    notice_days_remaining,
+    notice_period_category_for_employee,
+)
 from app.services.employment import lifecycle_for_orm_employee
 from app.services.date_utils import DATA_AS_OF_ISO
 import re
@@ -1325,6 +1333,7 @@ def workforce_notice_breakdown(
     designation: str | None = Query(None),
     workMode: str | None = Query(None),
     employmentType: str | None = Query(None),
+    noticeCategory: str | None = Query(None),
     dateRange: str | None = Query(None),
     page: int = Query(1, ge=1),
     pageSize: int = Query(25, ge=1, le=200),
@@ -1378,6 +1387,17 @@ def workforce_notice_breakdown(
         wanted = " ".join(workMode.strip().casefold().split())
         notice_rows = [e for e in notice_rows if " ".join(str(e.get("workMode") or "").casefold().split()) == wanted]
 
+    # Counts are computed on the current scoped/filtered set (before category tab filter)
+    # so KPI tiles remain stable while the user narrows by category.
+    critical_count = sum(1 for e in notice_rows if notice_period_category_for_employee(e) == "critical")
+    warning_count = sum(1 for e in notice_rows if notice_period_category_for_employee(e) == "warning")
+    normal_count = sum(1 for e in notice_rows if notice_period_category_for_employee(e) == "normal")
+
+    # Notice category filter (critical=0-7, warning=8-14, normal=15+)
+    if noticeCategory and noticeCategory.strip().lower() in {"critical", "warning", "normal"}:
+        wanted_cat = noticeCategory.strip().lower()
+        notice_rows = [e for e in notice_rows if notice_period_category_for_employee(e) == wanted_cat]
+
     total = len(notice_rows)
 
     def _project_name(e: dict) -> str:
@@ -1424,10 +1444,11 @@ def workforce_notice_breakdown(
 
     reverse = sortDirection == "desc"
     def _urgency_key(e: dict):
+        cat = notice_period_category_for_employee(e)
         days = notice_days_remaining(e)
-        alert = is_notice_expiry_alert(e)
-        # Alert rows first, fewest days remaining first.
-        return (0 if alert else 1, days if (alert and days is not None) else 9999)
+        # Critical first, then warning, then normal (sufficient notice), then unknown.
+        rank = {"critical": 0, "warning": 1, "normal": 2}.get(cat or "", 3)
+        return (rank, days if days is not None else 9999)
 
     notice_rows.sort(
         key=lambda e: (_urgency_key(e)[0], _urgency_key(e)[1], sort_key(e).casefold(), str(e.get("name") or "").casefold()),
@@ -1451,8 +1472,10 @@ def workforce_notice_breakdown(
     for idx, e in enumerate(page_rows, start=start + 1):
         proj = projects_by_id.get(e.get("currentProjectId")) if e.get("currentProjectId") else None
         days_remaining = notice_days_remaining(e)
-        critical = is_critical_notice_expiry(e)
-        notice_alert = is_notice_expiry_alert(e)
+        notice_category = notice_period_category_for_employee(e)
+        critical = notice_category == "critical"
+        warning = notice_category == "warning"
+        normal = notice_category == "normal"
         data_rows.append({
             "sno": idx,
             "id": e.get("id"),
@@ -1479,13 +1502,16 @@ def workforce_notice_breakdown(
             "language": e.get("language") or e.get("techLanguage") or None,
             "opsComments": e.get("opsComments") or None,
             "daysRemaining": days_remaining,
-            "criticalNotice": critical,      # <= 7 days
-            "noticeAlert": notice_alert,      # <= 15 days
+            "noticeCategory": notice_category,
+            "criticalNotice": critical,      # 0-7 days
+            "warningNotice": warning,        # 8-14 days
+            "normalNotice": normal,          # 15+ days
+            "noticeAlert": notice_category in {"critical", "warning", "normal"},
         })
 
-    # Sort most urgent first (fewest days remaining) for rows in this response? keep pagination stable by not changing order except we can sort before pagination.
-    critical_count = sum(1 for e in notice_rows if is_critical_notice_expiry(e))
-    notice_alert_count = sum(1 for e in notice_rows if is_notice_expiry_alert(e))
+    critical_count = sum(1 for e in notice_rows if notice_period_category_for_employee(e) == "critical")
+    warning_count = sum(1 for e in notice_rows if notice_period_category_for_employee(e) == "warning")
+    normal_count = sum(1 for e in notice_rows if notice_period_category_for_employee(e) == "normal")
 
     return {"data": {
         "rows": data_rows,
@@ -1495,5 +1521,7 @@ def workforce_notice_breakdown(
         "workforceTotal": len(scoped),
         "noticePercent": (total / len(scoped)) if scoped else 0,
         "criticalCount": critical_count,
-        "noticeAlertCount": notice_alert_count,
+        "warningCount": warning_count,
+        "normalCount": normal_count,
+        "noticeAlertCount": critical_count + warning_count + normal_count,
     }}

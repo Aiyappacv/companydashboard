@@ -76,7 +76,7 @@ def list_contractors(
     extensionStatus: str | None = Query(None),
     rehire: str | None = Query(None),
     db: Session = Depends(get_db),
-    _user=Depends(require_permissions("employees.read")),
+    _user=Depends(require_permissions("contractors.read")),
 ):
     today = date.today()
     # base: employees that are Contract type
@@ -192,7 +192,7 @@ def list_contractors(
 @router.get("/summary")
 def contractors_summary(
     db: Session = Depends(get_db),
-    _user=Depends(require_permissions("employees.read")),
+    _user=Depends(require_permissions("contractors.read")),
 ):
     today = date.today()
     q = (
@@ -265,7 +265,7 @@ def contractors_summary(
 def contractor_details(
     employee_code: str,
     db: Session = Depends(get_db),
-    _user=Depends(require_permissions("employees.read")),
+    _user=Depends(require_permissions("contractors.read")),
 ):
     emp = (
         db.execute(

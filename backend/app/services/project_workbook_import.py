@@ -29,7 +29,7 @@ from app.models import (
     ProjectQualityCharterItem,
     ProjectSourceRow,
 )
-from app.models.enums import AppRole, AuditAction, ImportEntityType, ImportRowStatus, ImportStatus, ProjectLifecycle
+from app.models.enums import AuditAction, ImportEntityType, ImportRowStatus, ImportStatus, ProjectLifecycle
 
 WORKBOOK_NAME = "Project Dashboard_V1.1.xlsx"
 SHEETS = [
@@ -714,7 +714,7 @@ def _upsert_canonical_project(
 def _resolve_actor(db: Session, actor_user_id):
     if actor_user_id:
         return actor_user_id
-    u = db.execute(select(AppUser).where(AppUser.role == AppRole.SUPERUSER)).scalars().first() or db.execute(select(AppUser)).scalars().first()
+    u = db.execute(select(AppUser).where(AppUser.role == "SUPERUSER")).scalars().first() or db.execute(select(AppUser)).scalars().first()
     return u.id if u else None
 
 

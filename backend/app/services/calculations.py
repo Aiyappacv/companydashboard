@@ -389,31 +389,45 @@ def notice_days_remaining(employee: dict, as_of: str | None = None) -> int | Non
     return (end - ref).days
 
 
-def is_notice_expiry_alert(employee: dict, as_of: str | None = None) -> bool:
-    """Upcoming notice alert: serving notice and END DATE is 15 days away or less.
+def notice_period_category(days_remaining: int | None) -> str | None:
+    """Classify notice period by calendar days remaining.
 
-    Includes 0-15 days remaining. Excludes past (<0), >15 days,
-    and missing/invalid dates. Excludes exited/non-notice employees.
+    Mutually exclusive categories:
+    - critical: 0-7
+    - warning:  8-14
+    - normal:   15+ (sufficient notice / not critical)
+    Returns None for missing/invalid/past dates.
     """
+    if days_remaining is None or days_remaining < 0:
+        return None
+    if days_remaining <= 7:
+        return "critical"
+    if days_remaining <= 14:
+        return "warning"
+    return "normal"
+
+
+def notice_period_category_for_employee(employee: dict, as_of: str | None = None) -> str | None:
+    """Notice category for an actively serving-notice employee with valid end date."""
     if not is_notice_employee(employee):
-        return False
+        return None
     days = notice_days_remaining(employee, as_of)
-    if days is None:
-        return False
-    return 0 <= days <= 15
+    return notice_period_category(days)
+
+
+def is_notice_expiry_alert(employee: dict, as_of: str | None = None) -> bool:
+    """Back-compat: employees in critical/warning/normal notice categories.
+
+    Previously this meant <=15 days; now includes 15+ (green/not critical) so all
+    three categories appear consistently. Excludes missing/invalid/past dates and
+    non-notice/exited employees.
+    """
+    return notice_period_category_for_employee(employee, as_of) in {"critical", "warning", "normal"}
 
 
 def is_critical_notice_expiry(employee: dict, as_of: str | None = None) -> bool:
-    """Critical notice alert: serving notice and END DATE is 7 days away or less.
-
-    Includes 0-7 days remaining. Excludes past (<0), >7 days, and missing/invalid dates.
-    """
-    if not is_notice_employee(employee):
-        return False
-    days = notice_days_remaining(employee, as_of)
-    if days is None:
-        return False
-    return 0 <= days <= 7
+    """Critical notice alert: serving notice and END DATE is 0-7 days away."""
+    return notice_period_category_for_employee(employee, as_of) == "critical"
 
 
 def employee_status_counts(employees: list[dict]) -> tuple[int, int]:
@@ -465,6 +479,24 @@ def compute_summary(
 
     active_employees, inactive_employees = employee_status_counts(employees)
     notice_count = notice_employee_count(employees)
+    notice_critical = 0
+    notice_warning = 0
+    notice_normal = 0
+    seen_notice: set[str] = set()
+    for e in employees:
+        cat = notice_period_category_for_employee(e)
+        if cat is None:
+            continue
+        key = str(e.get("sourceEmployeeId") or e.get("employeeId") or e.get("id") or "").strip().upper() or str(e.get("id") or "")
+        if key in seen_notice:
+            continue
+        seen_notice.add(key)
+        if cat == "critical":
+            notice_critical += 1
+        elif cat == "warning":
+            notice_warning += 1
+        elif cat == "normal":
+            notice_normal += 1
 
     return {
         "totalActiveProjects": len(active),
@@ -478,6 +510,10 @@ def compute_summary(
         "inactiveEmployees": inactive_employees,
         "noticeHeadcount": notice_count,
         "noticePercent": (notice_count / len(employees)) if employees else 0,
+        "noticeCriticalCount": notice_critical,
+        "noticeWarningCount": notice_warning,
+        "noticeNormalCount": notice_normal,
+        "noticeAlertCount": notice_critical + notice_warning + notice_normal,
         "overallUtilization": overall_utilization,
         "onTrack": by_rag["on_track"],
         "atRisk": by_rag["at_risk"],
