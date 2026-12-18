@@ -21,6 +21,8 @@ from app.models.operations import (
     NotificationSettingCategory,
 )
 from app.models.project_workbook import (
+    ProjectHeadcountCustomColumn,
+    ProjectHeadcountCustomValue,
     ProjectHeadcountRow,
     LanguageCode,
     OperationalReferenceRow,
@@ -53,6 +55,8 @@ from app.models.workforce import (
 
 __all__ = [
     "ProjectHeadcountRow",
+    "ProjectHeadcountCustomColumn",
+    "ProjectHeadcountCustomValue",
     "Alert",
     "AlertEvent",
     "AppUser",

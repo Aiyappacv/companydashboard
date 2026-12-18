@@ -13,7 +13,7 @@ import type {
 } from "@/types";
 import { DEFAULT_FILTERS, type DashboardModel } from "@/lib/services";
 import { apiFetch } from "@/lib/api/client";
-import { DASHBOARD_DATA_MUTATED, DASHBOARD_DATA_REFRESHED, isDashboardDataVersionKey } from "@/lib/data-events";
+import { DASHBOARD_DATA_MUTATED, DASHBOARD_DATA_REFRESHED, isDashboardDataVersionKey, notifyDashboardDataChanged } from "@/lib/data-events";
 import { formatDateTime } from "@/lib/utils/date";
 import { useAuth } from "@/components/providers/auth-provider";
 
@@ -160,6 +160,45 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener("storage", onStorage);
     };
   }, [authLoading, user, refresh]);
+
+  // Cross-user/cross-instance realtime sync (DB-backed version, no in-memory bus).
+  // Polling is Vercel-safe; SSE endpoint also exists server-side.
+  React.useEffect(() => {
+    if (authLoading || !user) return;
+    let cancelled = false;
+    let lastVersion: number | null = null;
+    const check = async () => {
+      try {
+        const res = await apiFetch<{ data: { version: number } }>("/sync/version");
+        const v = Number(res?.data?.version ?? 0);
+        if (cancelled || !Number.isFinite(v)) return;
+        if (lastVersion === null) {
+          lastVersion = v;
+          return;
+        }
+        if (v !== lastVersion) {
+          lastVersion = v;
+          notifyDashboardDataChanged();
+        }
+      } catch {
+        // silent: auth/network transient; next poll/focus retries
+      }
+    };
+    void check();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") void check();
+    }, 5000);
+    const onFocus = () => { void check(); };
+    const onVis = () => { if (document.visibilityState === "visible") void check(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [authLoading, user]);
 
   const setFilters = React.useCallback((patch: Partial<DashboardFilters>) => {
     setFiltersState((current) => ({ ...current, ...patch }));

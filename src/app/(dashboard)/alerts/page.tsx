@@ -99,27 +99,30 @@ const SEVERITY_ORDER: Record<Severity, number> = {
 };
 
 const NOTICE_CATEGORY_LABELS: Record<NoticeCategory, string> = {
-  critical: "Critical (0-7 days)",
-  warning: "Warning (8-14 days)",
-  normal: "Sufficient Notice (15+ days)",
+  critical: "Critical (≤ 7 days)",
+  warning: "Warning (8–14 days)",
+  normal: "Sufficient (15+ days)",
 };
 
 const NOTICE_CATEGORY_OPTIONS: { value: NoticeCategory | "all"; label: string }[] = [
   { value: "all", label: "All notice categories" },
-  { value: "critical", label: "Critical (0-7 days)" },
-  { value: "warning", label: "Warning (8-14 days)" },
-  { value: "normal", label: "Sufficient Notice (15+ days)" },
+  { value: "critical", label: "Critical (≤ 7 days)" },
+  { value: "warning", label: "Warning (8–14 days)" },
+  { value: "normal", label: "Sufficient (15+ days)" },
 ];
 
 function noticeCategoryOf(alert: Alert): NoticeCategory | null {
   const a = alert as Alert & { sourceType?: string; noticeCategory?: string; daysRemaining?: number | null };
   if (a.sourceType !== "notice_expiry") return null;
-  if (a.noticeCategory === "critical" || a.noticeCategory === "warning" || a.noticeCategory === "normal") return a.noticeCategory;
+  // Prefer actual remaining-days classification when available so UI labels/ranges stay truthful.
   const d = typeof a.daysRemaining === "number" ? a.daysRemaining : null;
-  if (d == null || d < 0) return null;
-  if (d <= 7) return "critical";
-  if (d <= 14) return "warning";
-  return "normal";
+  if (d != null && d >= 0) {
+    if (d <= 7) return "critical";
+    if (d <= 14) return "warning";
+    return "normal";
+  }
+  if (a.noticeCategory === "critical" || a.noticeCategory === "warning" || a.noticeCategory === "normal") return a.noticeCategory;
+  return null;
 }
 
 const STATUS_ORDER: Record<AlertStatus, number> = {
@@ -188,20 +191,34 @@ function PostureTile({
   value,
   tone,
   hint,
+  showLabel = true,
+  rangeLabel,
 }: {
   label: string;
   value: number;
   tone: "danger" | "warning" | "success" | "neutral" | "info";
   hint?: string;
+  showLabel?: boolean;
+  rangeLabel?: string;
 }) {
   return (
-    <div className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-border/60 bg-card/55 px-2.5 py-1.5">
+    <div
+      className={cn(
+        "flex min-w-0 items-center gap-2 rounded-xl border border-border/60 bg-card/55 px-2.5 py-1.5",
+        showLabel ? "justify-between" : "justify-center",
+      )}
+      aria-label={label}
+      title={hint ?? label}
+    >
       <span className="inline-flex min-w-0 items-center gap-1.5 text-[9px] font-semibold tracking-[0.08em] text-muted-foreground uppercase">
         <Dot tone={tone} />
-        <span className="truncate">{label}</span>
+        {showLabel ? <span className="truncate">{label}</span> : null}
       </span>
-      <span className="metric-numeral shrink-0 text-sm font-semibold tabular-nums" title={hint}>
-        {value}
+      <span className="inline-flex shrink-0 items-baseline gap-1.5">
+        <span className="metric-numeral text-sm font-semibold tabular-nums">{value}</span>
+        {rangeLabel ? (
+          <span className="text-[10px] font-medium text-muted-foreground">{rangeLabel}</span>
+        ) : null}
       </span>
     </div>
   );
@@ -242,7 +259,7 @@ function AlertDetailSheet({
   const employeeId = (alert as unknown as { employeeId?: string })?.employeeId;
   const isEmployeeAlert = Boolean(employeeId || (alert as unknown as { sourceType?: string })?.sourceType === "notice_expiry");
   const noticeCat = alert ? noticeCategoryOf(alert) : null;
-  const noticeLabel = noticeCat ? (noticeCat === "critical" ? "Critical – Notice Ending Soon (0-7 days)" : noticeCat === "warning" ? "Notice Period Approaching (8-14 days)" : "Not Critical – Sufficient Notice Period (15+ days)") : null;
+  const noticeLabel = noticeCat ? (noticeCat === "critical" ? "Critical – Notice Ending Soon (≤ 7 days)" : noticeCat === "warning" ? "Notice Period Approaching (8–14 days)" : "Not Critical – Sufficient Notice Period (15+ days)") : null;
   const [employeeDetail, setEmployeeDetail] = React.useState<Record<string, unknown> | null>(null);
   const [employeeLoading, setEmployeeLoading] = React.useState(false);
 
@@ -458,7 +475,7 @@ function AlertDetailSheet({
                         </table>
                       </div>
                     )}
-                    <p className="text-[10px] text-muted-foreground">Source: Employee Directory (linked by EMP ID). Missing values shown as <span className="font-medium">—</span>.</p>
+                    <p className="text-[10px] text-muted-foreground">Source: Workforce Dump (linked by EMP ID). Missing values shown as <span className="font-medium">—</span>.</p>
                   </section>
                 );
               })() : null}
@@ -1152,7 +1169,6 @@ function AlertsView() {
     model,
     alerts,
     openAlerts,
-    alertCounts,
     projectsById,
     activeFilterCount,
     resetFilters,
@@ -1191,17 +1207,6 @@ function AlertsView() {
       .sort((a, b) => a.code.localeCompare(b.code));
   }, [alerts, projectsById]);
 
-  const severityCounts = React.useMemo(
-    () =>
-      alerts.reduce(
-        (accumulator, alert) => {
-          accumulator[alert.severity] += 1;
-          return accumulator;
-        },
-        { critical: 0, high: 0, medium: 0, low: 0 } as Record<Severity, number>,
-      ),
-    [alerts],
-  );
 
   const noticeCounts = React.useMemo(() => {
     const counts = { critical: 0, warning: 0, normal: 0, total: 0 };
@@ -1332,7 +1337,7 @@ function AlertsView() {
         const emp = (alert as unknown as { employee?: Record<string, unknown> }).employee;
         const isEmp = Boolean(emp || (alert as unknown as { sourceType?: string }).sourceType === "notice_expiry");
         const ncat = noticeCategoryOf(alert);
-        const noticeLabel = ncat ? (ncat === "critical" ? "Critical (0-7 days)" : ncat === "warning" ? "Warning (8-14 days)" : "Sufficient Notice (15+ days)") : "—";
+        const noticeLabel = ncat ? (ncat === "critical" ? "Critical (≤ 7 days)" : ncat === "warning" ? "Warning (8–14 days)" : "Sufficient (15+ days)") : "—";
         const v = (val: unknown) => { const s = String(val ?? "").trim(); return s && s !== "-" && s !== "null" && s !== "undefined" ? s : "—"; };
         return {
           "S.NO": idx + 1,
@@ -1414,8 +1419,8 @@ function AlertsView() {
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow="Signal centre · Alerts & issues"
-        title="Alerts & Issues"
+        eyebrow="Signal centre · Contract alerts"
+        title="Contract Alerts"
         description="A deterministic demo snapshot of every delivery, capacity, productivity and operational signal. Critical signals surface first; open a row to inspect the metric, recommended action, ownership and full history."
         actions={
           <>
@@ -1460,19 +1465,11 @@ function AlertsView() {
 
           <div
             aria-label="Signal counts by severity and status"
-            className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 xl:grid-cols-7"
+            className="grid grid-cols-3 gap-1.5"
           >
-            <PostureTile label="Critical (0-7d)" value={noticeCounts.critical} tone="danger" />
-            <PostureTile label="Warning (8-14d)" value={noticeCounts.warning} tone="warning" />
-            <PostureTile label="Sufficient (15+d)" value={noticeCounts.normal} tone="success" />
-            <PostureTile label="Notice Alerts" value={noticeCounts.total} tone="neutral" />
-            <PostureTile label="Open" value={alertCounts.open} tone="danger" />
-            <PostureTile
-              label="Acknowledged"
-              value={alertCounts.acknowledged}
-              tone="warning"
-            />
-            <PostureTile label="Resolved" value={alertCounts.resolved} tone="success" />
+            <PostureTile label="Critical (≤ 7 days)" value={noticeCounts.critical} tone="danger" showLabel={false} rangeLabel="≤ 7 days" />
+            <PostureTile label="Warning (8–14 days)" value={noticeCounts.warning} tone="warning" showLabel={false} rangeLabel="8–14 days" />
+            <PostureTile label="Sufficient (15+ days)" value={noticeCounts.normal} tone="success" showLabel={false} rangeLabel="15+ days" />
           </div>
         </div>
       </PageHeader>
@@ -1649,7 +1646,7 @@ function AlertsView() {
                   const emp = (alert as unknown as { employee?: Record<string, unknown> }).employee;
                   const isEmp = Boolean(emp || (alert as unknown as { sourceType?: string }).sourceType === "notice_expiry");
                   const ncat = noticeCategoryOf(alert);
-                  const noticeLabel = ncat ? (ncat === "critical" ? "Critical (0-7 days)" : ncat === "warning" ? "Warning (8-14 days)" : "Sufficient Notice (15+ days)") : "—";
+                  const noticeLabel = ncat ? (ncat === "critical" ? "Critical (≤ 7 days)" : ncat === "warning" ? "Warning (8–14 days)" : "Sufficient (15+ days)") : "—";
                   const v = (val: unknown) => { const s = String(val ?? "").trim(); return s && s !== "-" && s !== "null" && s !== "undefined" ? s : "—"; };
                   const row = {
                     "S.NO": (safePage - 1) * table.pageSize + idx + 1,

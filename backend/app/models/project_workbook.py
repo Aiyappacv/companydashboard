@@ -5,7 +5,7 @@ from datetime import date, datetime
 
 from sqlalchemy import BigInteger, Boolean, Date, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
 from app.models.auth import new_uuid
@@ -199,6 +199,43 @@ class ProjectMatchReview(Base, TimestampMixin):
     resolved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("app_users.id", ondelete="SET NULL"))
     resolved_at: Mapped[datetime | None] = mapped_column()
 
+
+
+class ProjectHeadcountCustomColumn(Base, TimestampMixin):
+    """User-defined custom column for Project Headcount Overview."""
+
+    __tablename__ = "project_headcount_custom_columns"
+    __table_args__ = (
+        UniqueConstraint("key", name="uq_project_headcount_custom_columns_key"),
+        Index("ix_project_headcount_custom_columns_position", "position"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    key: Mapped[str] = mapped_column(String(80), nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    data_type: Mapped[str] = mapped_column(String(20), nullable=False, default="text")  # text|number|date|dropdown
+    options_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    values: Mapped[list["ProjectHeadcountCustomValue"]] = relationship(back_populates="column", cascade="all, delete-orphan")
+
+
+class ProjectHeadcountCustomValue(Base, TimestampMixin):
+    """Value for one custom headcount column for one project (normalized key)."""
+
+    __tablename__ = "project_headcount_custom_values"
+    __table_args__ = (
+        UniqueConstraint("column_id", "project_name_normalized", name="uq_project_headcount_custom_values_col_project"),
+        Index("ix_project_headcount_custom_values_col", "column_id"),
+        Index("ix_project_headcount_custom_values_project", "project_name_normalized"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    column_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("project_headcount_custom_columns.id", ondelete="CASCADE"), nullable=False)
+    project_name_normalized: Mapped[str] = mapped_column(String(255), nullable=False)
+    value: Mapped[str | None] = mapped_column(Text)
+
+    column: Mapped[ProjectHeadcountCustomColumn] = relationship(back_populates="values", lazy="joined")
 
 class ProjectHeadcountRow(Base, TimestampMixin):
     """Project-level headcount row sourced from Mark_HC_Split workbook.

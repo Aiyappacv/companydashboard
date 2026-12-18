@@ -407,7 +407,7 @@ export default function ExitedEmployeesPage() {
       <PageHeader
         eyebrow="People & capacity"
         title="Exited Employees"
-        description="A dedicated, auditable record of employees who have exited the organization. Imports are validated before commit and never modify the active Employee Directory."
+        description="A dedicated, auditable record of employees who have exited the organization. Imports are validated before commit and never modify the active Workforce Dump."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => { void load(); void loadHistory(); }}>
@@ -514,7 +514,7 @@ export default function ExitedEmployeesPage() {
           <div className="p-8 text-center text-sm text-muted-foreground">Loading exited employees…</div>
         ) : rows.length === 0 ? (
           <div className="p-6">
-            <EmptyState icon={SearchX} title={hasFilters ? "No exited employees match this view" : "No exited employees imported yet"} description={hasFilters ? "Try clearing a filter or broadening the date range." : "Import the exited employee workbook to populate this module. Active Employee Directory records are not affected."} />
+            <EmptyState icon={SearchX} title={hasFilters ? "No exited employees match this view" : "No exited employees imported yet"} description={hasFilters ? "Try clearing a filter or broadening the date range." : "Import the exited employee workbook to populate this module. Active Workforce Dump records are not affected."} />
           </div>
         ) : (
           <>
@@ -654,7 +654,7 @@ export default function ExitedEmployeesPage() {
         <DialogContent className="max-w-5xl max-h-[calc(100dvh-2rem)] overflow-hidden flex flex-col gap-0 p-0">
           <DialogHeader className="border-b border-border/60 px-5 py-4">
             <DialogTitle>Import Exited Employees</DialogTitle>
-            <DialogDescription>Upload the exit workbook, review the detected rows, then confirm. Active Employee Directory records are never modified.</DialogDescription>
+            <DialogDescription>Upload the exit workbook, review the detected rows, then confirm. Active Workforce Dump records are never modified.</DialogDescription>
           </DialogHeader>
           <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4 text-xs">
             <div className="space-y-2">

@@ -57,23 +57,37 @@ export type AuthSession = {
   };
 };
 
+// Single-flight refresh: concurrent 401s (or bootstrap + 401) must share one
+// /auth/refresh request. Otherwise token rotation revokes the old refresh token
+// for the first request and the others fail with 401 "Session revoked", which
+// looks like random production logouts / broken refresh.
+let refreshInFlight: Promise<AuthSession | null> | null = null;
+
 async function requestRefresh(): Promise<AuthSession | null> {
-  try {
-    const res = await fetch(`${API_BASE}/auth/refresh`, {
-      method: "POST",
-      credentials: "include",
-    });
-    if (!res.ok) {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+      });
+      if (!res.ok) {
+        // Only clear local access token; cookie/session state is owned by server.
+        // Clearing here prevents infinite Authorization retries with a dead token.
+        setAccessToken(null);
+        return null;
+      }
+      const data = (await res.json()) as AuthSession;
+      setAccessToken(data.accessToken ?? null);
+      return data;
+    } catch {
       setAccessToken(null);
       return null;
+    } finally {
+      refreshInFlight = null;
     }
-    const data = (await res.json()) as AuthSession;
-    setAccessToken(data.accessToken ?? null);
-    return data;
-  } catch {
-    setAccessToken(null);
-    return null;
-  }
+  })();
+  return refreshInFlight;
 }
 
 /**
@@ -162,12 +176,32 @@ export async function apiFetchBlob(path: string, init: RequestInit = {}): Promis
 async function toApiError(res: Response) {
   let body: unknown = null;
   try { body = await res.json(); } catch {}
-  const message =
-    typeof body === "object" && body !== null && "error" in body && typeof (body as { error?: { message?: string } }).error?.message === "string"
-      ? (body as { error: { message: string } }).error.message
-      : typeof body === "object" && body !== null && "detail" in body && typeof (body as { detail?: string }).detail === "string"
-        ? (body as { detail: string }).detail
-        : `Request failed (${res.status})`;
+
+  let message = `Request failed (${res.status})`;
+  if (typeof body === "object" && body !== null) {
+    const b = body as { error?: { message?: string }; detail?: unknown; message?: string };
+    if (typeof b.error?.message === "string" && b.error.message.trim()) {
+      message = b.error.message;
+    } else if (typeof b.detail === "string" && b.detail.trim()) {
+      message = b.detail;
+    } else if (Array.isArray(b.detail)) {
+      // FastAPI/Pydantic validation errors: show the actual failing field/reason.
+      const parts = b.detail.map((d) => {
+        if (typeof d === "string") return d;
+        if (d && typeof d === "object") {
+          const o = d as { loc?: unknown[]; msg?: string; message?: string; type?: string };
+          const loc = Array.isArray(o.loc) ? o.loc.filter((x) => x !== "body").map(String).join(".") : "";
+          const msg = o.msg || o.message || o.type || "Invalid value";
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return String(d);
+      }).filter(Boolean);
+      if (parts.length) message = parts.slice(0, 3).join(" | ");
+    } else if (typeof b.message === "string" && b.message.trim()) {
+      message = b.message;
+    }
+  }
+
   const err = new Error(message) as Error & { status?: number; body?: unknown };
   err.status = res.status;
   err.body = body;

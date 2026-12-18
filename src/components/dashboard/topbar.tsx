@@ -90,7 +90,7 @@ function SearchField() {
       className="relative hidden w-full max-w-[19rem] md:block"
       onSubmit={(event) => {
         event.preventDefault();
-        if (filters.search.trim()) router.push("/projects");
+        if (filters.search.trim()) router.push("/workforce");
       }}
     >
       <Search
@@ -102,8 +102,8 @@ function SearchField() {
         type="search"
         value={filters.search}
         onChange={(event) => setFilters({ search: event.target.value })}
-        placeholder="Search projects, clients, people…"
-        aria-label="Search projects, clients and people"
+        placeholder="Search people, clients, projects…"
+        aria-label="Search people, clients and projects"
         className="h-8 w-full rounded-lg border-border/70 bg-card/60 pr-14 pl-8 text-xs shadow-none placeholder:text-muted-foreground/80 focus-visible:bg-card [&::-webkit-search-cancel-button]:hidden"
       />
       {filters.search ? (
@@ -351,8 +351,8 @@ export function Topbar({ onOpenNav }: { onOpenNav: () => void }) {
           <Menu aria-hidden className="size-4.5" />
         </Button>
 
-        <Link href="/" className="flex items-center gap-2 lg:hidden" aria-label="HAN DIGITAL home">
-          <BrandMark className="h-8 w-[148px] rounded-md px-1.5 py-0.5" />
+        <Link href="/workforce" className="flex items-center gap-2 lg:hidden" aria-label="HAN DIGITAL home">
+          <BrandMark className="h-9 w-[180px] rounded-md px-1.5 py-0.5" />
         </Link>
 
         <div className="hidden items-center gap-2 md:flex">

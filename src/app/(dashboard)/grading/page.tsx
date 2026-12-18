@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/dashboard/page-header";
 import { NoResults } from "@/components/dashboard/states";
 import { useAuth } from "@/components/providers/auth-provider";
 import { apiFetch } from "@/lib/api/client";
+import { DASHBOARD_DATA_MUTATED, DASHBOARD_DATA_REFRESHED, notifyDashboardDataChanged } from "@/lib/data-events";
 import { cn } from "@/lib/utils";
 
 import { Badge } from "@/components/ui/badge";
@@ -118,27 +119,41 @@ export default function GradingPage() {
   const [editFeedback, setEditFeedback] = React.useState("");
   const [editSaving, setEditSaving] = React.useState(false);
 
-  const loadManagerDirectory = React.useCallback(async () => {
+  const loadManagerDirectory = React.useCallback(async (opts?: { silent?: boolean }) => {
     if (!isSuperuser) return;
-    setMgrLoading(true); setError(null);
+    if (!opts?.silent) setMgrLoading(true);
+    setError(null);
     try {
       const params = new URLSearchParams();
       if (mgrSearch.trim()) params.set("search", mgrSearch.trim());
       if (mgrProjectFilter !== "all") params.set("project", mgrProjectFilter);
       if (mgrDesignationFilter !== "all") params.set("designation", mgrDesignationFilter);
       const res = await apiFetch<ManagerDirectoryApi>(`/evaluations/admin/manager-directory?${params.toString()}`);
-      setManagerDirectory(res.data || []);
+      const next = res.data || [];
+      setManagerDirectory(next);
       setMgrFilters(res.filters || { projects: [], designations: [] });
+      // Keep selected manager card/detail stats in sync with refreshed directory data.
+      setSelectedManager((prev) => {
+        if (!prev) return prev;
+        const key = prev.employeeUuid || prev.employeeId;
+        const fresh = next.find((m) => (m.employeeUuid || m.employeeId) === key);
+        if (!fresh) return prev;
+        const same = prev.totalEmployees === fresh.totalEmployees && prev.pendingEmployees === fresh.pendingEmployees && prev.gradedEmployees === fresh.gradedEmployees && prev.totalProjects === fresh.totalProjects && prev.name === fresh.name && prev.email === fresh.email && prev.designation === fresh.designation;
+        return same ? prev : fresh;
+      });
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-      setManagerDirectory([]);
-    } finally { setMgrLoading(false); }
+      if (!opts?.silent) {
+        setError(e instanceof Error ? e.message : String(e));
+        setManagerDirectory([]);
+      }
+    } finally { if (!opts?.silent) setMgrLoading(false); }
   }, [isSuperuser, mgrSearch, mgrProjectFilter, mgrDesignationFilter]);
 
-  const load = React.useCallback(async (opts?: { forExport?: boolean }) => {
+  const load = React.useCallback(async (opts?: { forExport?: boolean; silent?: boolean }) => {
     const forExport = !!opts?.forExport;
-    if (!forExport) setLoading(true);
-    setError(null);
+    const silent = !!opts?.silent;
+    if (!forExport && !silent) setLoading(true);
+    if (!forExport && !silent) setError(null);
     try {
       const params = new URLSearchParams();
       params.set("page", String(forExport ? 1 : page));
@@ -148,45 +163,78 @@ export default function GradingPage() {
       if (effectiveProject !== "all") params.set("projectId", effectiveProject);
       if (statusFilter !== "all") params.set("gradingStatus", statusFilter === "GRADED" ? "SUBMITTED" : statusFilter);
       if (designationFilter !== "all") params.set("designation", designationFilter);
-      const effectiveManagerId = isSuperuser ? (selectedManager?.employeeId || (selectedManagerId !== "all" ? selectedManagerId : "all")) : selectedManagerId;
+      const effectiveManagerId = isSuperuser ? (selectedManagerId !== "all" ? selectedManagerId : "all") : selectedManagerId;
       if (isSuperuser && effectiveManagerId !== "all") params.set("managerEmployeeId", effectiveManagerId);
       const res = await apiFetch<ManagerDirectoryResponse>(`/evaluations/manager/employees?${params.toString()}`);
       if (forExport) { setAllRows(res.data || []); return res.data || []; }
       setRows(res.data || []); setTotal(res.total || 0); setFilters(res.filters || { projects: [], designations: [] }); setManagerInfo(res.manager || null);
 
       // Full-scope summary (DB-backed, manager-scoped) for dashboard cards.
-      try {
-        const summaryParams = new URLSearchParams();
-        summaryParams.set("page", "1");
-        summaryParams.set("pageSize", "500");
-        if (isSuperuser && effectiveManagerId !== "all") summaryParams.set("managerEmployeeId", effectiveManagerId);
-        const allScoped: EmployeeRow[] = [];
-        let p = 1;
-        let totalScoped = 0;
-        while (true) {
-          summaryParams.set("page", String(p));
-          const sres = await apiFetch<ManagerDirectoryResponse>(`/evaluations/manager/employees?${summaryParams.toString()}`);
-          allScoped.push(...(sres.data || []));
-          totalScoped = sres.total || allScoped.length;
-          if (allScoped.length >= totalScoped || (sres.data || []).length === 0) break;
-          p += 1;
-          if (p > 50) break;
+      // Skip on silent/background refresh to avoid flicker and extra load.
+      if (!silent) {
+        try {
+          const summaryParams = new URLSearchParams();
+          summaryParams.set("page", "1");
+          summaryParams.set("pageSize", "500");
+          if (isSuperuser && effectiveManagerId !== "all") summaryParams.set("managerEmployeeId", effectiveManagerId);
+          const allScoped: EmployeeRow[] = [];
+          let p = 1;
+          let totalScoped = 0;
+          while (true) {
+            summaryParams.set("page", String(p));
+            const sres = await apiFetch<ManagerDirectoryResponse>(`/evaluations/manager/employees?${summaryParams.toString()}`);
+            allScoped.push(...(sres.data || []));
+            totalScoped = sres.total || allScoped.length;
+            if (allScoped.length >= totalScoped || (sres.data || []).length === 0) break;
+            p += 1;
+            if (p > 50) break;
+          }
+          setScopeRows(allScoped);
+        } catch {
+          /* non-blocking */
         }
-        setScopeRows(allScoped);
-      } catch {
-        /* non-blocking */
       }
       return res.data || [];
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (!forExport) { setError(msg); setRows([]); setTotal(0); setScopeRows([]); }
+      if (!forExport && !silent) { setError(msg); setRows([]); setTotal(0); setScopeRows([]); }
       return [];
-    } finally { if (!forExport) setLoading(false); }
-  }, [page, pageSize, search, projectFilter, selectedManagerProject, statusFilter, designationFilter, isSuperuser, selectedManagerId, selectedManager]);
+    } finally { if (!forExport && !silent) setLoading(false); }
+  }, [page, pageSize, search, projectFilter, selectedManagerProject, statusFilter, designationFilter, isSuperuser, selectedManagerId]);
 
-  React.useEffect(() => { if (isSuperuser) void Promise.resolve().then(() => loadManagerDirectory()); }, [isSuperuser, loadManagerDirectory]);
+  React.useEffect(() => {
+    if (isSuperuser && view === "managers") void Promise.resolve().then(() => loadManagerDirectory());
+  }, [isSuperuser, view, loadManagerDirectory]);
   React.useEffect(() => { if (!isSuperuser || view === "employees") void Promise.resolve().then(() => load()); }, [isSuperuser, view, load]);
 
+  // Realtime refresh: when employee/assignment/grading data changes anywhere in
+  // the app (or another tab), reload manager cards and the open manager detail.
+  React.useEffect(() => {
+    const refreshNow = () => {
+      if (isSuperuser) void loadManagerDirectory({ silent: true });
+      if (!isSuperuser || view === "employees") void load({ silent: true });
+    };
+    const onFocus = () => refreshNow();
+    const onVisibility = () => { if (document.visibilityState === "visible") refreshNow(); };
+    const onMutated = () => refreshNow();
+    const onRefreshed = () => refreshNow();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener(DASHBOARD_DATA_MUTATED, onMutated as EventListener);
+    window.addEventListener(DASHBOARD_DATA_REFRESHED, onRefreshed as EventListener);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") refreshNow();
+    }, 10000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener(DASHBOARD_DATA_MUTATED, onMutated as EventListener);
+      window.removeEventListener(DASHBOARD_DATA_REFRESHED, onRefreshed as EventListener);
+      window.clearInterval(id);
+    };
+  }, [isSuperuser, view, load, loadManagerDirectory]);
+
+  // selected manager is kept in sync inside loadManagerDirectory() refreshes.
   const summary = React.useMemo(() => {
     const src = scopeRows.length ? scopeRows : rows;
     const employees = scopeRows.length ? src.length : (total || src.length);
@@ -265,8 +313,9 @@ export default function GradingPage() {
       if (ok > 0) {
         toast.success(`${ok} project grade${ok === 1 ? "" : "s"} submitted and locked`);
         setAllRows([]);
+        notifyDashboardDataChanged();
         await load();
-        if (isSuperuser) void loadManagerDirectory();
+        if (isSuperuser) void loadManagerDirectory({ silent: true });
       }
       if (errors.length) {
         toast.error("Some grades could not be submitted", { description: errors.slice(0, 2).join(" | ") });
@@ -286,7 +335,12 @@ export default function GradingPage() {
     setEditSaving(true);
     try {
       await apiFetch(`/evaluations/admin/${editEval.id}`, { method: "PATCH", body: JSON.stringify({ technicalSkills: editGrade, productivity: editGrade, qualityOfWork: editGrade, communication: editGrade, teamwork: editGrade, ownership: editGrade, problemSolving: editGrade, categoryComments: {}, overallFeedback: editFeedback.trim() || null, strengths: null, improvementAreas: null, recommendations: null, reason: editReason.trim() }) });
-      toast.success("Grade corrected by Superuser"); setEditOpen(false); setAllRows([]); await load();
+      toast.success("Grade corrected by Superuser");
+      setEditOpen(false);
+      setAllRows([]);
+      notifyDashboardDataChanged();
+      await load();
+      if (isSuperuser) void loadManagerDirectory({ silent: true });
     } catch (e: unknown) { toast.error("Could not update grade", { description: e instanceof Error ? e.message : String(e) }); }
     finally { setEditSaving(false); }
   };
@@ -370,7 +424,7 @@ export default function GradingPage() {
     setPage(1);
   };
 
-  const pageTitle = "Employee Performance Grading";
+  const pageTitle = "Grading Scale";
   const pageDesc = isSuperuser
     ? "Manager-wise performance grading. Superuser can review all managers, drill into projects/employees, and correct locked grades with audit reason."
     : "Grade your assigned employees project-wise (1–5). You can only view and grade employees/projects in your scope. Submitted grades are locked." ;
@@ -386,7 +440,7 @@ export default function GradingPage() {
       {/* Breadcrumb / role-aware nav */}
       <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-muted-foreground">
         <button type="button" className={cn("hover:text-foreground", (!isSuperuser || view === "managers") && "text-foreground font-medium")} onClick={() => { if (isSuperuser) backToManagers(); }}>
-          Grading
+          Grading Scale
         </button>
         {isSuperuser && (
           <>
@@ -590,20 +644,28 @@ export default function GradingPage() {
                 <Table className="min-w-[1700px] text-[12px]">
                   <TableHeader className="sticky top-0 z-20">
                     <TableRow className="bg-muted/40 hover:bg-muted/40">
-                      {["S.No","EMP ID","Name","Manager","Current Project","Role","Official Email ID","Designation","Work Mode","Work Location","Start Date","End Date","SAP Status","Language","Ops Comments"].map((h, idx) => {
+                      {["S.No","EMP ID","Name","Manager","Current Project","Role","Official Email ID","Designation","Work Mode","Work Location","Start Date","End Date","SAP Status","Language","Ops Comments","Grade","Performance Rating","Grading Status","Last Graded"].map((h, idx) => {
                         const sticky = idx === 0 ? "sticky left-0 z-30 bg-muted/40" : idx === 1 ? "sticky left-[56px] z-30 bg-muted/40" : idx === 2 ? "sticky left-[156px] z-30 bg-muted/40" : "";
-                        const w = idx === 0 ? "w-[56px] min-w-[56px]" : idx === 1 ? "w-[100px] min-w-[100px]" : idx === 2 ? "w-[180px] min-w-[180px]" : "min-w-[140px]";
+                        const w = idx === 0 ? "w-[56px] min-w-[56px]" : idx === 1 ? "w-[100px] min-w-[100px]" : idx === 2 ? "w-[180px] min-w-[180px]" : (h === "Grade" || h === "Performance Rating" || h === "Grading Status" || h === "Last Graded") ? "min-w-[140px]" : "min-w-[140px]";
                         return <TableHead key={h} className={cn("whitespace-nowrap border-r border-border/40 px-3 py-2 text-[11px] font-semibold text-foreground/80 last:border-r-0", w, sticky)}>{h}</TableHead>;
                       })}
-                      <TableHead className="sticky right-0 z-30 min-w-[140px] whitespace-nowrap border-l border-border/40 bg-muted/40 px-3 py-2 text-right text-[11px] font-semibold text-foreground/80">Action</TableHead>
+                      <TableHead className="sticky right-0 z-30 min-w-[150px] whitespace-nowrap border-l border-border/40 bg-muted/40 px-3 py-2 text-right text-[11px] font-semibold text-foreground/80">Grade Employee</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {loading ? (
-                      <TableRow><TableCell colSpan={16} className="py-10 text-center text-sm text-muted-foreground">Loading grading data…</TableCell></TableRow>
+                      <TableRow><TableCell colSpan={20} className="py-10 text-center text-sm text-muted-foreground">Loading grading data…</TableCell></TableRow>
                     ) : rows.length === 0 ? (
-                      <TableRow><TableCell colSpan={16} className="py-4"><NoResults query={search} onReset={() => { setSearch(""); setProjectFilter("all"); setSelectedManagerProject("all"); setDesignationFilter("all"); setStatusFilter("all"); setPage(1); }} /></TableCell></TableRow>
+                      <TableRow><TableCell colSpan={20} className="py-4"><NoResults query={search} onReset={() => { setSearch(""); setProjectFilter("all"); setSelectedManagerProject("all"); setDesignationFilter("all"); setStatusFilter("all"); setPage(1); }} /></TableCell></TableRow>
                     ) : rows.map((r, rowIdx) => {
+                      const gradedProjects = (r.projects || []).filter((p) => p.evaluation && (p.evaluation.overallGrade || 0) > 0);
+                      const latestEval = [...gradedProjects]
+                        .map((p) => p.evaluation!)
+                        .sort((a, b) => String(b.submittedAt || b.lastEditedAt || "").localeCompare(String(a.submittedAt || a.lastEditedAt || "")))[0];
+                      const latestGrade = latestEval ? Math.round(Number(latestEval.overallGrade || 0)) : null;
+                      const gradeDisplay = latestGrade ? `${latestGrade}/5` : "Not Graded";
+                      const ratingDisplay = latestGrade ? (GRADE_LABELS[latestGrade] || "Graded") : "—";
+                      const lastGradedDisplay = latestEval?.lastEditedAt ? fmtDate(latestEval.lastEditedAt) : (latestEval?.submittedAt ? fmtDate(latestEval.submittedAt) : "—");
                       const values: (string | number)[] = [
                         (page - 1) * pageSize + rowIdx + 1,
                         r.employeeId || "—",
@@ -620,6 +682,10 @@ export default function GradingPage() {
                         r.sapStatus || "—",
                         r.language || "—",
                         r.opsComments || "—",
+                        gradeDisplay,
+                        ratingDisplay,
+                        r.gradingStatus === "SUBMITTED" ? "Graded" : r.gradingStatus === "SUPERUSER_EDITED" ? "Corrected" : r.gradingStatus === "PENDING" ? "Pending" : "Not Graded",
+                        lastGradedDisplay,
                       ];
                       return (
                         <TableRow key={r.employeeUuid} className="hover:bg-muted/20">
@@ -636,7 +702,7 @@ export default function GradingPage() {
                           <TableCell className="sticky right-0 z-10 border-l border-border/40 bg-background px-3 py-2 text-right">
                             <div className="flex items-center justify-end gap-1.5">
                               {statusBadge(r.gradingStatus)}
-                              <Button size="sm" variant={r.pendingCount > 0 ? "default" : "outline"} className="h-7 px-2 text-[11px]" onClick={() => openGrade(r)}>{r.pendingCount > 0 ? "Grade Employee" : "View Grades"}</Button>
+                              <Button size="sm" variant={r.pendingCount > 0 ? "default" : "outline"} className="h-7 px-2 text-[11px]" onClick={() => openGrade(r)}>{r.pendingCount > 0 ? "Grade Employee" : (r.completedProjectCount > 0 ? "View Grades" : "Grade Employee")}</Button>
                             </div>
                           </TableCell>
                         </TableRow>
@@ -676,6 +742,12 @@ export default function GradingPage() {
                 <div className="rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2.5 text-[12px] text-amber-950">
                   <p className="font-medium">Grading rules</p>
                   <p className="mt-1 leading-relaxed text-amber-900/90">Grade only assigned projects for this employee. Submitted grades are locked for managers and cannot be edited or resubmitted. Superuser can correct grades with a mandatory audit reason.</p>
+                  {isSuperuser && !selectedManager && (
+                    <p className="mt-2 font-medium text-amber-900">Select a specific manager first to submit grades on that manager’s behalf. “All Managers” view is read-only for grading.</p>
+                  )}
+                  {selectedEmployee && (selectedEmployee.projects || []).length > 0 && gradeableProjects.length === 0 && !(isSuperuser && !selectedManager) && (
+                    <p className="mt-2 text-amber-900/90">No projects are currently eligible for you to grade for this employee. Only completed, ungraded projects in your authorized manager scope can be graded.</p>
+                  )}
                 </div>
 
                 <div className="overflow-hidden rounded-xl border border-border/70 bg-background">
@@ -725,13 +797,28 @@ export default function GradingPage() {
                                     <div className="text-[11px] leading-relaxed text-muted-foreground">{GRADE_LABELS[Math.round(Number(p.evaluation?.overallGrade || 0))] || "Graded"}</div>
                                   </div>
                                 ) : canGrade ? (
-                                  <div className="max-w-[240px]">
-                                    <Select value={String(draft?.grade ?? 3)} onValueChange={(v) => setProjectGradeValue(p.projectUuid, { grade: Number(v || 3) })}>
-                                      <SelectTrigger className="h-9 w-full bg-background"><SelectValue /></SelectTrigger>
-                                      <SelectContent>
-                                        {[1,2,3,4,5].map((n) => <SelectItem key={n} value={String(n)}>{n} – {GRADE_LABELS[n]}</SelectItem>)}
-                                      </SelectContent>
-                                    </Select>
+                                  <div className="space-y-1.5">
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {[1,2,3,4,5].map((n) => {
+                                        const selected = (draft?.grade ?? 3) === n;
+                                        return (
+                                          <button
+                                            key={n}
+                                            type="button"
+                                            onClick={() => setProjectGradeValue(p.projectUuid, { grade: n })}
+                                            className={cn(
+                                              "inline-flex h-8 min-w-8 items-center justify-center rounded-md border px-2 text-[12px] font-semibold transition-colors",
+                                              selected ? "border-emerald-500 bg-emerald-600 text-white shadow-sm" : "border-border bg-background text-foreground hover:bg-muted"
+                                            )}
+                                            aria-pressed={selected}
+                                            title={`${n} - ${GRADE_LABELS[n]}`}
+                                          >
+                                            {n}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                    <div className="text-[11px] text-muted-foreground">{GRADE_LABELS[draft?.grade ?? 3] || "Select grade"}</div>
                                   </div>
                                 ) : (
                                   <span className="block text-[11px] leading-relaxed text-muted-foreground">{p.completed ? "Not eligible for your scope" : "Not eligible (project not completed)"}</span>
@@ -792,9 +879,9 @@ export default function GradingPage() {
           <DialogFooter className="m-0 shrink-0 border-t border-border/60 bg-background px-5 py-4 sm:justify-between">
             <div className="text-[11px] text-muted-foreground">{gradeableProjects.length > 0 ? `${gradeableProjects.length} project(s) ready for submission` : "No pending eligible project grades."}</div>
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <Button variant="outline" onClick={() => setGradeOpen(false)}>Close</Button>
+              <Button variant="outline" onClick={() => setGradeOpen(false)}>Cancel</Button>
               <Button onClick={() => setConfirmOpen(true)} disabled={submitting || gradeableProjects.length === 0}>
-                {submitting ? "Submitting..." : `Submit Grades (${gradeableProjects.length})`}
+                {submitting ? "Saving..." : (gradeableProjects.length === 1 ? "Save Grade" : `Save Grades (${gradeableProjects.length})`)}
               </Button>
             </div>
           </DialogFooter>
@@ -814,7 +901,7 @@ export default function GradingPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirmOpen(false)}>Cancel</Button>
-            <Button onClick={() => void submitGrades()} disabled={submitting || gradeableProjects.length === 0}>{submitting ? "Submitting..." : "Confirm & Submit"}</Button>
+            <Button onClick={() => void submitGrades()} disabled={submitting || gradeableProjects.length === 0}>{submitting ? "Saving..." : "Confirm & Save Grade"}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

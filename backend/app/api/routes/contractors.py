@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.api.deps import CurrentUser, require_permissions
 from app.core.time import utcnow
 from app.db.session import get_db
+from app.services.sync import touch_sync_state
 from app.models import (
     AuditLog,
     ContractorClosure,
@@ -449,6 +450,7 @@ def reconcile_contractors(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"createdProfiles": created_profiles, "createdNotifications": created_notifications}}
 
@@ -532,6 +534,7 @@ def extend_contract(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"contractEndDate": prof.contract_end_date.isoformat(), "extensionStatus": prof.extension_status}}
 
@@ -574,6 +577,7 @@ def do_not_extend(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"extensionStatus": prof.extension_status}}
 
@@ -675,5 +679,6 @@ def close_contract(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"ok": True, "employeeStatus": "EXITED"}}

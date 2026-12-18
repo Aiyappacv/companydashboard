@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import CurrentUser, require_permissions
 from app.core.time import utcnow
 from app.db.session import get_db
+from app.services.sync import touch_sync_state
 from app.models import AuditLog, ReportDefinition, ReportDefinitionFormat, ReportRun
 from app.models.enums import AuditAction, ReportFormat, ReportRunStatus
 from app.services.dashboard_service import build_dashboard_model
@@ -62,6 +63,7 @@ def export_report(report_id: str, request: Request, format: str = Query("csv"), 
 
     db.add(ReportRun(report_id=report_id, requested_by_user_id=current.id, format=ReportFormat.CSV if format.lower()=="csv" else ReportFormat.XLSX, filters={}, row_count=len(rows), file_name=f"{report_id}.{format.lower()}", status=ReportRunStatus.GENERATED, created_at=utcnow(), completed_at=utcnow()))
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.EXPORT, entity_type="report", entity_id=report_id, new_values={"format": format, "rowCount": len(rows)}, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
 
     if format.lower() == "xlsx":

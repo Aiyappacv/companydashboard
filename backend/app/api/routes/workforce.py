@@ -28,6 +28,7 @@ from app.services.calculations import (
 )
 from app.services.employment import lifecycle_for_orm_employee
 from app.services.date_utils import DATA_AS_OF_ISO
+from app.services.sync import touch_sync_state
 import re
 
 router = APIRouter(tags=["workforce-mutations"])
@@ -68,6 +69,7 @@ def create_assignment(payload: AssignmentIn, request: Request, db: Session = Dep
     a = ProjectAssignment(id=uuid.uuid4(), legacy_id=f"asg-{uuid.uuid4().hex[:8]}", project_id=proj.id, employee_id=emp.id, role_designation_id=des.id, allocation_percent=Decimal(str(payload.allocationPercent)), start_date=date.fromisoformat(payload.startDate), end_date=date.fromisoformat(payload.endDate) if payload.endDate else None, employment_type=employment_type, is_primary=True)
     db.add(a)
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.CREATE, entity_type="assignment", entity_id=a.legacy_id, new_values=payload.model_dump(), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"id": a.legacy_id}}
 
@@ -85,6 +87,7 @@ def create_movement(payload: MovementIn, request: Request, db: Session = Depends
     m = EmployeeMovement(id=uuid.uuid4(), legacy_id=f"mov-{uuid.uuid4().hex[:8]}", employee_id=emp.id, movement_type=MovementType(payload.movementType), previous_project_id=prev_proj.id if prev_proj else None, new_project_id=new_proj.id if new_proj else None, previous_designation_id=prev_des.id, new_designation_id=new_des.id, effective_date=date.fromisoformat(payload.effectiveDate), allocation_before=Decimal(str(payload.allocationBefore)), allocation_after=Decimal(str(payload.allocationAfter)), reason=payload.reason, approved_by_employee_id=approver.id if approver else None, created_by_user_id=current.id, created_at=utcnow())
     db.add(m)
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.CREATE, entity_type="movement", entity_id=m.legacy_id, new_values=payload.model_dump(), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"id": m.legacy_id}}
 
@@ -792,6 +795,70 @@ from app.services.project_headcount_import import (
     read_mark_hc_split_workbook,
     serialize_project_headcount_row,
 )
+from app.models.project_workbook import ProjectHeadcountCustomColumn, ProjectHeadcountCustomValue
+
+PHC_CUSTOM_TYPES = {"text", "number", "date", "dropdown"}
+PHC_SYSTEM_LABELS = {"s.no", "sno", "s no", "project name", "head count", "start date", "end date", "stage", "action needed"}
+
+
+def _phc_norm_label(label: str) -> str:
+    return " ".join((label or "").strip().lower().split())
+
+
+def _phc_make_key(label: str) -> str:
+    key = re.sub(r"[^a-z0-9]+", "_", (label or "").strip().lower()).strip("_")
+    if not key:
+        key = "column"
+    return key[:60]
+
+
+def _phc_validate_value(data_type: str, value: Any, options: list[str] | None = None) -> str | None:
+    if value is None:
+        return None
+    raw = value.strip() if isinstance(value, str) else str(value).strip()
+    if raw == "":
+        return None
+    if data_type == "number":
+        try:
+            float(raw.replace(",", ""))
+        except Exception:
+            raise HTTPException(status_code=422, detail=f"Value '{raw}' is not a valid number")
+        return raw
+    if data_type == "date":
+        try:
+            date.fromisoformat(raw[:10])
+        except Exception:
+            raise HTTPException(status_code=422, detail=f"Value '{raw}' is not a valid date (YYYY-MM-DD)")
+        return raw[:10]
+    if data_type == "dropdown":
+        opts = [str(o).strip() for o in (options or []) if str(o).strip()]
+        if opts and raw not in opts:
+            raise HTTPException(status_code=422, detail=f"Value '{raw}' is not in allowed dropdown options")
+        return raw
+    return raw
+
+
+def _phc_list_columns(db: Session) -> list[ProjectHeadcountCustomColumn]:
+    return db.execute(select(ProjectHeadcountCustomColumn).order_by(ProjectHeadcountCustomColumn.position.asc(), ProjectHeadcountCustomColumn.created_at.asc(), ProjectHeadcountCustomColumn.label.asc())).scalars().all()
+
+
+def _phc_serialize_column(col: ProjectHeadcountCustomColumn) -> dict[str, Any]:
+    return {"id": str(col.id), "key": col.key, "label": col.label, "dataType": col.data_type, "options": list(col.options_json or []), "position": col.position}
+
+
+def _phc_values_for_columns(db: Session, columns: list[ProjectHeadcountCustomColumn]) -> dict[str, dict[str, str | None]]:
+    if not columns:
+        return {}
+    col_ids = [c.id for c in columns]
+    rows = db.execute(select(ProjectHeadcountCustomValue).where(ProjectHeadcountCustomValue.column_id.in_(col_ids))).scalars().all()
+    by_col_id = {str(c.id): c.key for c in columns}
+    out: dict[str, dict[str, str | None]] = {}
+    for r in rows:
+        key = by_col_id.get(str(r.column_id))
+        if not key:
+            continue
+        out.setdefault(r.project_name_normalized, {})[key] = r.value
+    return out
 
 
 def _norm_project_name(value: str | None) -> str:
@@ -957,6 +1024,9 @@ def get_project_headcount_overview(db: Session = Depends(get_db), _user=Depends(
             seen.add(k)
             ordered_keys.append(k)
 
+    custom_columns = _phc_list_columns(db)
+    custom_values = _phc_values_for_columns(db, custom_columns)
+
     items: list[dict[str, Any]] = []
     total_headcount = 0
     projects_requiring_action = 0
@@ -987,6 +1057,8 @@ def get_project_headcount_overview(db: Session = Depends(get_db), _user=Depends(
             "headcountSource": "employee_directory",
             "duplicateAllocationCount": int(emp["duplicate_allocation_count"]) if emp else 0,
             "hasMetadata": meta is not None,
+            "projectNameNormalized": key,
+            "customFields": custom_values.get(key, {}),
         })
 
     return {
@@ -999,6 +1071,7 @@ def get_project_headcount_overview(db: Session = Depends(get_db), _user=Depends(
             "sourceSheet": CANONICAL_SOURCE_SHEET,
             "headcountSource": "employee_directory",
             "headcountSourceField": "employees.lob (Current Project / Dashboard_Template.Current Project)",
+            "customColumns": [_phc_serialize_column(c) for c in custom_columns],
             "countingRules": {
                 "includes": "All non-deleted employees with a non-empty Current Project, regardless of employment lifecycle (ACTIVE/ON_LEAVE/EXITED)",
                 "excludes": "Deleted employees and employees with blank Current Project",
@@ -1182,10 +1255,12 @@ def export_project_headcount(db: Session = Depends(get_db), _user=Depends(requir
     # Export uses the same Employee Directory-derived headcount as the API/UI.
     overview = get_project_headcount_overview(db=db, _user=_user)
     items = overview["data"]["items"]
+    custom_columns = overview["data"].get("customColumns") or []
     wb = Workbook()
     ws = wb.active
     ws.title = "Project Headcount"
-    headers = ["Project Name", "Head Count (Employee Directory)", "Start Date", "End Date", "Stage", "Action Needed"]
+    base_headers = ["Project Name", "Head Count (Employee Directory)", "Start Date", "End Date", "Stage", "Action Needed"]
+    headers = base_headers + [str(c.get("label") or c.get("key") or "Custom") for c in custom_columns]
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
@@ -1193,33 +1268,72 @@ def export_project_headcount(db: Session = Depends(get_db), _user=Depends(requir
     for r in items:
         head_count = int(r.get("headCount") or 0)
         total_headcount += head_count
-        ws.append([
+        row_vals = [
             r.get("projectName"),
             r.get("headCount"),
             r.get("startDate"),
             r.get("endDate"),
             r.get("stage") or "",
             r.get("actionNeeded") or "",
-        ])
+        ]
+        custom = r.get("customFields") or {}
+        for c in custom_columns:
+            key = str(c.get("key") or "")
+            dtype = str(c.get("dataType") or "text")
+            raw = custom.get(key)
+            if raw in (None, ""):
+                row_vals.append("")
+            elif dtype == "number":
+                try:
+                    row_vals.append(float(str(raw).replace(",", "")))
+                except Exception:
+                    row_vals.append(str(raw))
+            elif dtype == "date":
+                try:
+                    row_vals.append(date.fromisoformat(str(raw)[:10]))
+                except Exception:
+                    row_vals.append(str(raw))
+            else:
+                row_vals.append(str(raw))
+        ws.append(row_vals)
     total_row_index = len(items) + 2
-    ws.append(["Total", total_headcount, "", "", "", ""])
+    total_row = ["Total", total_headcount, "", "", "", ""] + ([""] * len(custom_columns))
+    ws.append(total_row)
     for cell in ws[total_row_index]:
         cell.font = Font(bold=True)
     ws.cell(row=total_row_index, column=2).number_format = "#,##0"
     # widths
-    widths = {1: 28, 2: 12, 3: 12, 4: 12, 5: 24, 6: 52}
+    widths = {1: 28, 2: 16, 3: 12, 4: 12, 5: 24, 6: 52}
+    for i, _c in enumerate(custom_columns, start=7):
+        widths[i] = 20
     for col, width in widths.items():
         ws.column_dimensions[get_column_letter(col)].width = width
     ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:F{max(len(items) + 1, 1)}"
+    last_col = get_column_letter(len(headers))
+    ws.auto_filter.ref = f"A1:{last_col}{max(len(items) + 1, 1)}"
     if len(items) >= 1:
-        tab = Table(displayName="ProjectHeadcount", ref=f"A1:F{len(items) + 1}")
+        tab = Table(displayName="ProjectHeadcount", ref=f"A1:{last_col}{len(items) + 1}")
         tab.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=True)
         ws.add_table(tab)
-    # date format (best-effort for ISO strings)
+    # date format (best-effort) for Start/End and custom date columns
     for row in ws.iter_rows(min_row=2, min_col=3, max_col=4, max_row=len(items) + 1):
         for cell in row:
-            cell.number_format = "yyyy-mm-dd"
+            if cell.value not in (None, ""):
+                cell.number_format = "yyyy-mm-dd"
+    for idx, c in enumerate(custom_columns, start=7):
+        if str(c.get("dataType")) != "date":
+            continue
+        for row in ws.iter_rows(min_row=2, min_col=idx, max_col=idx, max_row=len(items) + 1):
+            for cell in row:
+                if cell.value not in (None, ""):
+                    cell.number_format = "yyyy-mm-dd"
+    for idx, c in enumerate(custom_columns, start=7):
+        if str(c.get("dataType")) != "number":
+            continue
+        for row in ws.iter_rows(min_row=2, min_col=idx, max_col=idx, max_row=len(items) + 1):
+            for cell in row:
+                if isinstance(cell.value, (int, float)):
+                    cell.number_format = "0.##"
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -1281,6 +1395,195 @@ class ProjectHeadcountUpdateIn(BaseModel):
     actionNeeded: str | None = None
 
 
+class ProjectHeadcountColumnCreateIn(BaseModel):
+    label: str
+    dataType: Literal["text", "number", "date", "dropdown"] = "text"
+    options: list[str] = []
+
+
+class ProjectHeadcountCustomValueItem(BaseModel):
+    projectName: str = ""
+    projectNameNormalized: str | None = None
+    project_name: str | None = None
+    values: dict[str, Any] = {}
+
+    model_config = {"extra": "ignore"}
+
+
+class ProjectHeadcountCustomValuesIn(BaseModel):
+    items: list[ProjectHeadcountCustomValueItem] = []
+
+    model_config = {"extra": "ignore"}
+
+
+@router.post("/workforce/project-headcount/columns")
+def create_project_headcount_column(
+    payload: ProjectHeadcountColumnCreateIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("projects.write")),
+):
+    label = " ".join((payload.label or "").strip().split())
+    if not label:
+        raise HTTPException(status_code=422, detail="Column name is required")
+    if len(label) > 120:
+        raise HTTPException(status_code=422, detail="Column name is too long")
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _/\-().#&%+]*$", label):
+        raise HTTPException(status_code=422, detail="Column name contains invalid characters")
+    norm_label = _phc_norm_label(label)
+    if norm_label in PHC_SYSTEM_LABELS:
+        raise HTTPException(status_code=409, detail="This column name is reserved by a system column")
+    existing = _phc_list_columns(db)
+    for c in existing:
+        if _phc_norm_label(c.label) == norm_label:
+            raise HTTPException(status_code=409, detail="A column with this name already exists")
+
+    data_type = payload.dataType if payload.dataType in PHC_CUSTOM_TYPES else "text"
+    options: list[str] = []
+    if data_type == "dropdown":
+        seen: set[str] = set()
+        for opt in payload.options or []:
+            o = " ".join(str(opt).strip().split())
+            if not o:
+                continue
+            k = o.casefold()
+            if k in seen:
+                continue
+            seen.add(k)
+            options.append(o)
+        if not options:
+            raise HTTPException(status_code=422, detail="At least one dropdown option is required")
+
+    base_key = _phc_make_key(label)
+    existing_keys = {c.key for c in existing}
+    key = base_key
+    n = 2
+    while key in existing_keys:
+        suffix = f"_{n}"
+        key = f"{base_key[: max(1, 60 - len(suffix))]}{suffix}"
+        n += 1
+
+    next_pos = (max((c.position for c in existing), default=-1) + 1)
+    col = ProjectHeadcountCustomColumn(
+        id=uuid.uuid4(),
+        key=key,
+        label=label,
+        data_type=data_type,
+        options_json=options,
+        position=next_pos,
+    )
+    db.add(col)
+    db.add(AuditLog(
+        actor_user_id=current.id,
+        actor_email=current.email,
+        action=AuditAction.CREATE,
+        entity_type="project_headcount_custom_column",
+        entity_id=str(col.id),
+        new_values={"label": label, "key": key, "dataType": data_type, "options": options},
+        created_at=utcnow(),
+        ip_address=request.client.host if request and request.client else None,
+        user_agent=request.headers.get("user-agent") if request else None,
+    ))
+    touch_sync_state(db)
+    db.commit()
+    db.refresh(col)
+    return {"data": _phc_serialize_column(col)}
+
+
+@router.delete("/workforce/project-headcount/columns/{column_id}")
+def delete_project_headcount_column(
+    column_id: uuid.UUID,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("projects.write")),
+):
+    col = db.get(ProjectHeadcountCustomColumn, column_id)
+    if not col:
+        raise HTTPException(status_code=404, detail="Custom column not found")
+    payload = _phc_serialize_column(col)
+    db.delete(col)
+    db.add(AuditLog(
+        actor_user_id=current.id,
+        actor_email=current.email,
+        action=AuditAction.DELETE,
+        entity_type="project_headcount_custom_column",
+        entity_id=str(column_id),
+        old_values=payload,
+        created_at=utcnow(),
+        ip_address=request.client.host if request and request.client else None,
+        user_agent=request.headers.get("user-agent") if request else None,
+    ))
+    touch_sync_state(db)
+    db.commit()
+    return {"data": {"deleted": True, "id": str(column_id)}}
+
+
+@router.patch("/workforce/project-headcount/custom-values")
+def save_project_headcount_custom_values(
+    payload: ProjectHeadcountCustomValuesIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("projects.write")),
+):
+    columns = _phc_list_columns(db)
+    cols_by_key = {c.key: c for c in columns}
+    if not cols_by_key:
+        return {"data": {"updated": 0, "ignored": 0}}
+
+    updated = 0
+    ignored = 0
+    for item in payload.items or []:
+        raw_name = item.projectName or item.project_name or ""
+        norm = (item.projectNameNormalized or "").strip().lower() or _norm_project_name(raw_name)
+        if not norm:
+            continue
+        for key, raw_val in (item.values or {}).items():
+            col = cols_by_key.get(key)
+            if not col:
+                ignored += 1
+                continue
+            value = _phc_validate_value(col.data_type, raw_val, list(col.options_json or []))
+            existing = db.execute(
+                select(ProjectHeadcountCustomValue).where(
+                    ProjectHeadcountCustomValue.column_id == col.id,
+                    ProjectHeadcountCustomValue.project_name_normalized == norm,
+                )
+            ).scalar_one_or_none()
+            if value is None:
+                if existing is not None:
+                    db.delete(existing)
+                    updated += 1
+                continue
+            if existing is None:
+                db.add(ProjectHeadcountCustomValue(
+                    id=uuid.uuid4(),
+                    column_id=col.id,
+                    project_name_normalized=norm,
+                    value=value,
+                ))
+                updated += 1
+            elif existing.value != value:
+                existing.value = value
+                existing.updated_at = utcnow()
+                updated += 1
+
+    if updated:
+        db.add(AuditLog(
+            actor_user_id=current.id,
+            actor_email=current.email,
+            action=AuditAction.UPDATE,
+            entity_type="project_headcount_custom_values",
+            entity_id="bulk",
+            new_values={"updated": updated, "ignored": ignored},
+            created_at=utcnow(),
+            ip_address=request.client.host if request and request.client else None,
+            user_agent=request.headers.get("user-agent") if request else None,
+        ))
+    touch_sync_state(db)
+    db.commit()
+    return {"data": {"updated": updated, "ignored": ignored}}
+
+
 @router.patch("/workforce/project-headcount/{row_id}")
 def update_project_headcount_row(
     row_id: uuid.UUID,
@@ -1317,9 +1620,11 @@ def update_project_headcount_row(
         row.action_needed_is_manual = True
     row.updated_at = utcnow()
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="project_headcount_row", entity_id=str(row.id), new_values=payload.model_dump(exclude_unset=True), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     db.refresh(row)
     return {"data": serialize_project_headcount_row(row, 0)}
+
 
 
 

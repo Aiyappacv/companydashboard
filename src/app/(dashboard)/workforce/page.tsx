@@ -8,7 +8,6 @@ import {
   ArrowUpRight,
   BadgeCheck,
   BellRing,
-  AlertTriangle,
   BriefcaseBusiness,
   Contact,
   Languages,
@@ -19,7 +18,10 @@ import {
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useDashboard } from "@/components/providers/dashboard-provider";
+import { useAuth } from "@/components/providers/auth-provider";
 import { apiFetch, apiFetchBlob } from "@/lib/api/client";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { DASHBOARD_DATA_REFRESHED, notifyDashboardDataChanged } from "@/lib/data-events";
 import { KpiCard } from "@/components/dashboard/kpi-card";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
@@ -41,8 +43,12 @@ import { cn } from "@/lib/utils";
 import type { EmploymentType } from "@/types";
 
 
+type ProjectHeadcountColumn = { id: string; key: string; label: string; dataType: "text" | "number" | "date" | "dropdown"; options: string[]; position: number };
+
 export default function WorkforcePage() {
   const { model, projectsById, resetFilters, refresh, loading: dashboardLoading, error: dashboardError } = useDashboard();
+  const { hasPermission } = useAuth();
+  const canEditProjectHeadcount = hasPermission("projects.write");
   const [selectedEmployee, setSelectedEmployee] = React.useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
   const [selectedEmploymentGroup, setSelectedEmploymentGroup] = React.useState<EmploymentType | null>(null);
@@ -95,7 +101,6 @@ export default function WorkforcePage() {
   const [noticeCriticalCount, setNoticeCriticalCount] = React.useState(0);
   const [noticeWarningCount, setNoticeWarningCount] = React.useState(0);
   const [noticeNormalCount, setNoticeNormalCount] = React.useState(0);
-  const [noticeAlertCount, setNoticeAlertCount] = React.useState(0);
   const [noticeCategoryFilter, setNoticeCategoryFilter] = React.useState<'all' | 'critical' | 'warning' | 'normal'>('all');
   const [noticeSearch, setNoticeSearch] = React.useState("");
   const [noticeManager, setNoticeManager] = React.useState("all");
@@ -249,9 +254,10 @@ export default function WorkforcePage() {
     }
   }, [employmentGroupEmployees, employmentGroupTitle, employmentGroupFileSlug]);
 
-  type ProjectHeadcountRow = { id: string; sno: number; projectName: string; headCount: number | null; startDate: string | null; endDate: string | null; stage: string | null; actionNeeded: string | null; sourceSheet?: string | null; hasMetadata?: boolean; headcountSource?: string; duplicateAllocationCount?: number };
+  type ProjectHeadcountRow = { id: string; sno: number; projectName: string; headCount: number | null; startDate: string | null; endDate: string | null; stage: string | null; actionNeeded: string | null; sourceSheet?: string | null; hasMetadata?: boolean; headcountSource?: string; duplicateAllocationCount?: number; projectNameNormalized?: string; customFields?: Record<string, string | null> };
   type ProjectEmployeeBreakdownRow = { id: string; employeeId: string; employeeName: string; designation: string | null; workMode: string | null };
   const [phRows, setPhRows] = React.useState<ProjectHeadcountRow[]>([]);
+  const [phColumns, setPhColumns] = React.useState<ProjectHeadcountColumn[]>([]);
   const [phImporting, setPhImporting] = React.useState(false);
   const [phSearch, setPhSearch] = React.useState("");
   const [phStage, setPhStage] = React.useState("all");
@@ -262,6 +268,15 @@ export default function WorkforcePage() {
   const [phExporting, setPhExporting] = React.useState(false);
   const [phExportingEmployees, setPhExportingEmployees] = React.useState(false);
   const [phDraft, setPhDraft] = React.useState<Record<string, Partial<ProjectHeadcountRow>>>({});
+  const [phCustomDraft, setPhCustomDraft] = React.useState<Record<string, Record<string, string>>>({});
+  const [phAddColOpen, setPhAddColOpen] = React.useState(false);
+  const [phAddColName, setPhAddColName] = React.useState("");
+  const [phAddColType, setPhAddColType] = React.useState<ProjectHeadcountColumn["dataType"]>("text");
+  const [phAddColOptions, setPhAddColOptions] = React.useState("");
+  const [phAddColSaving, setPhAddColSaving] = React.useState(false);
+  const [phDeleteColOpen, setPhDeleteColOpen] = React.useState(false);
+  const [phDeleteColId, setPhDeleteColId] = React.useState("");
+  const [phDeleteColSaving, setPhDeleteColSaving] = React.useState(false);
 
   // Project employee breakdown modal (opened from the per-project expand arrow).
   const [pbOpen, setPbOpen] = React.useState(false);
@@ -341,10 +356,12 @@ export default function WorkforcePage() {
 
   const loadProjectHeadcount = React.useCallback(async () => {
     try {
-      const res = await apiFetch<{ data: { items: ProjectHeadcountRow[]; headcountSource?: string } }>("/workforce/project-headcount");
+      const res = await apiFetch<{ data: { items: ProjectHeadcountRow[]; customColumns?: ProjectHeadcountColumn[]; headcountSource?: string } }>("/workforce/project-headcount");
       setPhRows(res.data.items || []);
+      setPhColumns((res.data.customColumns || []) as ProjectHeadcountColumn[]);
     } catch {
       setPhRows([]);
+      setPhColumns([]);
     }
   }, []);
 
@@ -352,12 +369,13 @@ export default function WorkforcePage() {
     let cancelled = false;
     (async () => {
       try {
-        const res = await apiFetch<{ data: { items: ProjectHeadcountRow[]; headcountSource?: string } }>("/workforce/project-headcount");
+        const res = await apiFetch<{ data: { items: ProjectHeadcountRow[]; customColumns?: ProjectHeadcountColumn[]; headcountSource?: string } }>("/workforce/project-headcount");
         if (!cancelled) {
           setPhRows(res.data.items || []);
+          setPhColumns((res.data.customColumns || []) as ProjectHeadcountColumn[]);
         }
       } catch {
-        if (!cancelled) setPhRows([]);
+        if (!cancelled) { setPhRows([]); setPhColumns([]); }
       }
     })();
     return () => { cancelled = true; };
@@ -425,20 +443,28 @@ export default function WorkforcePage() {
     setPhDraft((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }));
   }
 
+  function updatePhCustomDraft(rowId: string, key: string, value: string) {
+    setPhCustomDraft((prev) => ({
+      ...prev,
+      [rowId]: { ...(prev[rowId] || {}), [key]: value },
+    }));
+  }
+
   async function saveProjectHeadcountEdits() {
     const entries = Object.entries(phDraft);
-    if (entries.length === 0) { setPhEditing(false); return; }
+    const customEntries = Object.entries(phCustomDraft).filter(([, v]) => Object.keys(v || {}).length > 0);
+    if (entries.length === 0 && customEntries.length === 0) { setPhEditing(false); return; }
     setPhSaving(true);
     try {
       for (const [id, patch] of entries) {
         const row = phRows.find((r) => r.id === id);
-        // Head count is derived from Employee Directory; only metadata is editable.
+        // Head count is derived from Workforce Dump; only metadata is editable.
         if (row && row.hasMetadata === false) {
           continue; // employee-only project (no metadata row to persist)
         }
         const payload: Record<string, unknown> = {};
         // Project name is directory-derived and not editable in this table.
-        // headCount intentionally ignored (derived from Employee Directory)
+        // headCount intentionally ignored (derived from Workforce Dump)
         if (patch.startDate !== undefined) payload.startDate = patch.startDate || null;
         if (patch.endDate !== undefined) payload.endDate = patch.endDate || null;
         if (patch.stage !== undefined) payload.stage = patch.stage;
@@ -446,15 +472,95 @@ export default function WorkforcePage() {
         if (Object.keys(payload).length === 0) continue;
         await apiFetch(`/workforce/project-headcount/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
       }
+
+      if (customEntries.length > 0) {
+        const items = customEntries.map(([id, values]) => {
+          const row = phRows.find((r) => r.id === id);
+          return {
+            projectName: row?.projectName || "",
+            projectNameNormalized: row?.projectNameNormalized || undefined,
+            values,
+          };
+        }).filter((it) => it.projectName || it.projectNameNormalized);
+        if (items.length > 0) {
+          await apiFetch("/workforce/project-headcount/custom-values", {
+            method: "PATCH",
+            body: JSON.stringify({ items }),
+          });
+        }
+      }
+
       toast.success("Project headcount saved");
       setPhEditing(false);
       setPhDraft({});
+      setPhCustomDraft({});
       await loadProjectHeadcount();
       notifyDashboardDataChanged();
     } catch (err: unknown) {
       toast.error("Save failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
       setPhSaving(false);
+    }
+  }
+
+
+  async function addProjectHeadcountColumn() {
+    const label = phAddColName.trim();
+    if (!label) { toast.error("Column name is required"); return; }
+    if (label.length > 120) { toast.error("Column name is too long"); return; }
+    if (!/^[A-Za-z0-9][A-Za-z0-9 _/\-().#&%+]*$/.test(label)) { toast.error("Column name contains invalid characters"); return; }
+    const norm = label.toLowerCase().replace(/\s+/g, " ").trim();
+    const system = new Set(["s.no", "sno", "s no", "project name", "head count", "start date", "end date", "stage", "action needed"]);
+    if (system.has(norm)) { toast.error("This column name is reserved"); return; }
+    if (phColumns.some((c) => c.label.toLowerCase().replace(/\s+/g, " ").trim() === norm)) { toast.error("A column with this name already exists"); return; }
+    const options = phAddColType === "dropdown"
+      ? phAddColOptions.split(/\r?\n|,/).map((v) => v.trim()).filter(Boolean).filter((v, i, arr) => arr.findIndex((x) => x.toLowerCase() === v.toLowerCase()) === i)
+      : [];
+    if (phAddColType === "dropdown" && options.length === 0) { toast.error("Add at least one dropdown option"); return; }
+    setPhAddColSaving(true);
+    try {
+      await apiFetch("/workforce/project-headcount/columns", {
+        method: "POST",
+        body: JSON.stringify({ label, dataType: phAddColType, options }),
+      });
+      toast.success("Column added", { description: `"${label}" is now available in Project Headcount Overview.` });
+      setPhAddColOpen(false);
+      setPhAddColName("");
+      setPhAddColType("text");
+      setPhAddColOptions("");
+      await loadProjectHeadcount();
+      notifyDashboardDataChanged();
+    } catch (err: unknown) {
+      toast.error("Could not add column", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setPhAddColSaving(false);
+    }
+  }
+
+  async function deleteProjectHeadcountColumn() {
+    const col = phColumns.find((c) => c.id === phDeleteColId);
+    if (!col) { toast.error("Select a column to delete"); return; }
+    setPhDeleteColSaving(true);
+    try {
+      await apiFetch(`/workforce/project-headcount/columns/${encodeURIComponent(col.id)}`, { method: "DELETE" });
+      toast.success("Column deleted", { description: `"${col.label}" and its saved values were removed.` });
+      setPhDeleteColOpen(false);
+      setPhDeleteColId("");
+      setPhCustomDraft((prev) => {
+        const next = { ...prev };
+        for (const rowId of Object.keys(next)) {
+          if (next[rowId] && col.key in next[rowId]) {
+            const copy = { ...next[rowId] }; delete copy[col.key]; next[rowId] = copy;
+          }
+        }
+        return next;
+      });
+      await loadProjectHeadcount();
+      notifyDashboardDataChanged();
+    } catch (err: unknown) {
+      toast.error("Could not delete column", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setPhDeleteColSaving(false);
     }
   }
 
@@ -841,7 +947,6 @@ export default function WorkforcePage() {
           setNoticeCriticalCount(res.data.criticalCount || 0);
           setNoticeWarningCount(res.data.warningCount || 0);
           setNoticeNormalCount(res.data.normalCount || 0);
-          setNoticeAlertCount(res.data.noticeAlertCount || 0);
         } catch (err) {
           toast.error("Failed to load notice breakdown", { description: err instanceof Error ? err.message : String(err) });
           setNoticeRows([]); setNoticeTotal(0);
@@ -1122,29 +1227,43 @@ export default function WorkforcePage() {
           <div className="px-4 pt-4 pb-3">
             <SectionHeading
               title="Project Headcount Overview"
-              description="Head count is derived from Employee Directory (Current Project). Project metadata (dates/stage/action) is retained from the imported workbook. Allocation totals may overlap and are not unique workforce totals."
+              description="Head count is derived from Workforce Dump (Current Project). Project metadata (dates/stage/action) is retained from the imported workbook. Allocation totals may overlap and are not unique workforce totals."
               action={
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex cursor-pointer items-center">
-                    <input
-                      type="file"
-                      accept=".xlsx,.xls"
-                      className="hidden"
-                      disabled={phImporting}
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        e.currentTarget.value = "";
-                        if (f) void importProjectHeadcount(f);
-                      }}
-                    />
-                    <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-[10.5px] font-semibold hover:bg-muted">
-                      {phImporting ? "Importing…" : "Import Project Metadata"}
-                    </span>
-                  </label>
-                  <Button size="sm" variant="outline" onClick={() => { setPhEditing((v) => !v); setPhDraft({}); }}>
-                    {phEditing ? "Cancel Edit" : "Edit"}
-                  </Button>
-                  {phEditing ? <Button size="sm" onClick={() => void saveProjectHeadcountEdits()} disabled={phSaving}>{phSaving ? "Saving…" : "Save"}</Button> : null}
+                  {canEditProjectHeadcount ? (
+                    <label className="inline-flex cursor-pointer items-center">
+                      <input
+                        type="file"
+                        accept=".xlsx,.xls"
+                        className="hidden"
+                        disabled={phImporting}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.currentTarget.value = "";
+                          if (f) void importProjectHeadcount(f);
+                        }}
+                      />
+                      <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-[10.5px] font-semibold hover:bg-muted">
+                        {phImporting ? "Importing…" : "Import Project Metadata"}
+                      </span>
+                    </label>
+                  ) : null}
+                  {canEditProjectHeadcount ? (
+                    <Button size="sm" variant="outline" onClick={() => { setPhAddColName(""); setPhAddColType("text"); setPhAddColOptions(""); setPhAddColOpen(true); }}>
+                      Add Column
+                    </Button>
+                  ) : null}
+                  {canEditProjectHeadcount ? (
+                    <Button size="sm" variant="outline" onClick={() => { setPhDeleteColId(""); setPhDeleteColOpen(true); }} disabled={phColumns.length === 0} title={phColumns.length === 0 ? "No custom columns to delete" : "Delete a custom column"}>
+                      Delete Column
+                    </Button>
+                  ) : null}
+                  {canEditProjectHeadcount ? (
+                    <Button size="sm" variant="outline" onClick={() => { setPhEditing((v) => { if (v) { setPhDraft({}); setPhCustomDraft({}); } return !v; }); }}>
+                      {phEditing ? "Cancel Edit" : "Edit"}
+                    </Button>
+                  ) : null}
+                  {phEditing && canEditProjectHeadcount ? <Button size="sm" onClick={() => void saveProjectHeadcountEdits()} disabled={phSaving}>{phSaving ? "Saving…" : "Save"}</Button> : null}
                   <Button size="sm" variant="outline" onClick={() => void exportProjectEmployeeData()} disabled={phExportingEmployees} title="Export all project-employee assignments as Excel">
                     <Download className="size-3.5" /> {phExportingEmployees ? "Exporting…" : "Export Employees"}
                   </Button>
@@ -1168,7 +1287,7 @@ export default function WorkforcePage() {
               <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-muted-foreground">
                 <span>Projects: <span className="font-semibold text-foreground">{phRows.length}</span></span>
                 <span>Total HC (allocation): <span className="font-semibold text-foreground">{projectHeadcountTotal}</span></span>
-                <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground">Source: Employee Directory</span>
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[9px] font-medium text-muted-foreground">Source: Workforce Dump</span>
               </div>
             </div>
             {phImportMsg ? <div className="mb-2 rounded-md bg-muted/30 px-2.5 py-2 text-[10.5px] text-muted-foreground">{phImportMsg}</div> : null}
@@ -1178,7 +1297,7 @@ export default function WorkforcePage() {
                   {phRows.length === 0 ? "No project headcount records found. Import employee records with Current Project assignments (or import project metadata workbook) to populate this table." : "No projects match the current search/filter."}
                 </div>
               ) : (
-                <table className="w-full min-w-[860px] text-xs">
+                <table className="w-full text-xs" style={{ minWidth: `${860 + phColumns.length * 170}px` }}>
                   <thead>
                     <tr className="border-y border-border/60 bg-muted/20 text-left text-[10px] uppercase tracking-wide text-muted-foreground">
                       <th className="px-3 py-2 w-14">S.No.</th>
@@ -1188,6 +1307,9 @@ export default function WorkforcePage() {
                       <th className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "endDate", dir: s.key === "endDate" && s.dir === "asc" ? "desc" : "asc" }))}>End Date</th>
                       <th className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "stage", dir: s.key === "stage" && s.dir === "asc" ? "desc" : "asc" }))}>Stage</th>
                       <th className="px-3 py-2">Action Needed</th>
+                      {phColumns.map((col) => (
+                        <th key={col.id} className="px-3 py-2 min-w-[150px]">{col.label}</th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
@@ -1216,7 +1338,7 @@ export default function WorkforcePage() {
                               </button>
                             </div>
                           </td>
-                          <td className="px-3 py-2 text-right font-semibold tabular-nums min-w-[100px]" title="Derived from Employee Directory (Current Project). Edit employee assignments to change.">
+                          <td className="px-3 py-2 text-right font-semibold tabular-nums min-w-[100px]" title="Derived from Workforce Dump (Current Project). Edit employee assignments to change.">
                             {(r.headCount ?? 0)}
                           </td>
                           <td className="px-3 py-2 text-muted-foreground min-w-[130px]">
@@ -1231,6 +1353,36 @@ export default function WorkforcePage() {
                           <td className="px-3 py-2 text-muted-foreground min-w-[260px]">
                             {phEditing && r.hasMetadata !== false ? <input className="h-8 w-full min-w-[240px] rounded-md border border-input bg-background px-2 text-xs" value={v.actionNeeded ?? ""} onChange={(e) => updatePhDraft(r.id, { actionNeeded: e.target.value })} /> : <span className="block whitespace-normal break-words" title={r.actionNeeded || ""}>{r.actionNeeded || "—"}</span>}
                           </td>
+                          {phColumns.map((col) => {
+                            const saved = r.customFields?.[col.key] ?? "";
+                            const draftVal = phCustomDraft[r.id]?.[col.key];
+                            const val = draftVal !== undefined ? draftVal : (saved ?? "");
+                            if (phEditing && canEditProjectHeadcount) {
+                              if (col.dataType === "dropdown") {
+                                return (
+                                  <td key={col.id} className="px-3 py-2 text-muted-foreground min-w-[150px]">
+                                    <select className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={val} onChange={(e) => updatePhCustomDraft(r.id, col.key, e.target.value)}>
+                                      <option value="">—</option>
+                                      {(col.options || []).map((opt) => <option key={opt} value={opt}>{opt}</option>)}
+                                    </select>
+                                  </td>
+                                );
+                              }
+                              return (
+                                <td key={col.id} className="px-3 py-2 text-muted-foreground min-w-[150px]">
+                                  <input
+                                    type={col.dataType === "date" ? "date" : col.dataType === "number" ? "number" : "text"}
+                                    step={col.dataType === "number" ? "any" : undefined}
+                                    className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
+                                    value={val}
+                                    onChange={(e) => updatePhCustomDraft(r.id, col.key, e.target.value)}
+                                    placeholder={col.dataType === "number" ? "0" : ""}
+                                  />
+                                </td>
+                              );
+                            }
+                            return <td key={col.id} className="px-3 py-2 text-muted-foreground min-w-[150px]">{val || "—"}</td>;
+                          })}
                         </tr>
                       );
                     })}
@@ -1242,15 +1394,83 @@ export default function WorkforcePage() {
                       <td className="px-3 py-2">—</td>
                       <td className="px-3 py-2">—</td>
                       <td className="px-3 py-2">—</td>
+                      {phColumns.map((col) => <td key={col.id} className="px-3 py-2">—</td>)}
                     </tr>
                   </tbody>
                 </table>
               )}
             </div>
-            <p className="mt-2 text-[10px] text-muted-foreground">Head Count source: Employee Directory (<span className="font-medium">Current Project / employees.lob</span>) — calculated from all non-deleted employee records, regardless of employment lifecycle. Project metadata (Start/End/Stage/Action Needed) is retained from imported workbook when available; missing values show “—”. “dup alloc” flags employees whose Project 1-5 history indicates multiple project associations. Totals are project-allocation counts and may overlap; unique workforce totals remain in KPI cards.</p>
+            <p className="mt-2 text-[10px] text-muted-foreground">Head Count source: Workforce Dump (<span className="font-medium">Current Project / employees.lob</span>) — calculated from all non-deleted employee records, regardless of employment lifecycle. Project metadata (Start/End/Stage/Action Needed) is retained from imported workbook when available; missing values show “—”. “dup alloc” flags employees whose Project 1-5 history indicates multiple project associations. Totals are project-allocation counts and may overlap; unique workforce totals remain in KPI cards.</p>
           </div>
         </Panel>
       </div>
+
+      <Dialog open={phAddColOpen} onOpenChange={(o) => { if (!phAddColSaving) { setPhAddColOpen(o); if (!o) { setPhAddColName(""); setPhAddColType("text"); setPhAddColOptions(""); } } }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Add Column</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="ph-col-name" className="text-xs">Column name</Label>
+              <Input id="ph-col-name" value={phAddColName} onChange={(e) => setPhAddColName(e.target.value)} placeholder="e.g. Project Manager" maxLength={120} />
+              <p className="text-[10px] text-muted-foreground">Letters, numbers, spaces and common symbols (- _ / ( ) . # & % +). Must be unique.</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs">Data type</Label>
+              <Select value={phAddColType} onValueChange={(v) => setPhAddColType(v as ProjectHeadcountColumn["dataType"])}>
+                <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="text">Text</SelectItem>
+                  <SelectItem value="number">Number</SelectItem>
+                  <SelectItem value="date">Date</SelectItem>
+                  <SelectItem value="dropdown">Dropdown</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {phAddColType === "dropdown" ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="ph-col-options" className="text-xs">Dropdown options</Label>
+                <textarea id="ph-col-options" className="min-h-[96px] w-full rounded-md border border-input bg-background px-3 py-2 text-xs" value={phAddColOptions} onChange={(e) => setPhAddColOptions(e.target.value)} placeholder={"One option per line\nor comma-separated"} />
+                <p className="text-[10px] text-muted-foreground">Users can only select these values for this column.</p>
+              </div>
+            ) : null}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" variant="outline" size="sm" onClick={() => setPhAddColOpen(false)} disabled={phAddColSaving}>Cancel</Button>
+              <Button type="button" size="sm" onClick={() => void addProjectHeadcountColumn()} disabled={phAddColSaving}>{phAddColSaving ? "Adding…" : "Add Column"}</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={phDeleteColOpen} onOpenChange={(o) => { if (!phDeleteColSaving) { setPhDeleteColOpen(o); if (!o) setPhDeleteColId(""); } }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete Column</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-xs text-muted-foreground">Select a custom column to delete. System columns (S.No, Project Name, Head Count, Start Date, End Date, Stage, Action Needed) cannot be deleted.</p>
+            <div className="space-y-1.5">
+              <Label className="text-xs">Custom column</Label>
+              <Select value={phDeleteColId} onValueChange={(v) => setPhDeleteColId(v ?? "")}>
+                <SelectTrigger className="h-9 text-xs"><SelectValue placeholder="Select a column" /></SelectTrigger>
+                <SelectContent>
+                  {phColumns.map((c) => <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            {phDeleteColId ? (
+              <div className="rounded-md border border-destructive/20 bg-destructive/5 px-3 py-2 text-[11px] text-destructive">
+                This will permanently remove <span className="font-semibold">{phColumns.find((c) => c.id === phDeleteColId)?.label}</span> and all saved values for that column across projects.
+              </div>
+            ) : null}
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" variant="outline" size="sm" onClick={() => setPhDeleteColOpen(false)} disabled={phDeleteColSaving}>Cancel</Button>
+              <Button type="button" variant="destructive" size="sm" onClick={() => void deleteProjectHeadcountColumn()} disabled={phDeleteColSaving || !phDeleteColId}>{phDeleteColSaving ? "Deleting…" : "Delete Column"}</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!selectedEmploymentGroup} onOpenChange={(o) => { if (!o) setSelectedEmploymentGroup(null); }}>
         <DialogContent className="max-w-[96vw] sm:max-w-[96vw] w-[96vw] h-[90vh] flex flex-col">

@@ -1,8 +1,8 @@
 import { cn } from "@/lib/utils";
 
 export const BRAND_NAME = "HAN DIGITAL";
-// Stable public asset path (committed to git, served from /public).
-export const BRAND_LOGO_SRC = "/images/han-digital-logo.png";
+// Official HAN DIGITAL orange logo (transparent). Keep this as the single source of truth.
+export const BRAND_LOGO_SRC = "/brand/han-digital-orange-logo.webp";
 
 const BRAND_LOGO_WIDTH = 2172;
 const BRAND_LOGO_HEIGHT = 724;
@@ -48,7 +48,7 @@ export function BrandLockup({ compact = false }: { compact?: boolean }) {
       <span
         className={cn(
           "relative flex shrink-0 items-center justify-center overflow-hidden",
-          compact ? "h-11 w-[190px]" : "h-14 w-full max-w-[320px]",
+          compact ? "h-12 w-[220px]" : "h-[68px] w-full max-w-[400px]",
         )}
       >
         <BrandLogo priority />

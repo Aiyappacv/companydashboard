@@ -166,6 +166,11 @@ def read_mark_hc_split_workbook(content: bytes) -> dict[str, Any] | None:
 
     # detect action_needed column; fallback to comments.
     action_key = "action_needed" if "action_needed" in idx else ("comments" if "comments" in idx else None)
+    # header labels for custom-column passthrough (normalized label -> column index)
+    header_labels: list[str] = []
+    for cell in ws[header_row]:
+        header_labels.append(_norm(cell.value))
+
     rows: list[dict[str, Any]] = []
     for row_num, row in enumerate(ws.iter_rows(min_row=header_row + 1), start=header_row + 1):
         def cell(key: str) -> Any:
@@ -187,6 +192,19 @@ def read_mark_hc_split_workbook(content: bytes) -> dict[str, Any] | None:
         if project_name and project_name.strip().lower() in {"grand total", "total"}:
             continue
 
+        custom_values_by_label: dict[str, Any] = {}
+        for hidx, hlabel in enumerate(header_labels):
+            norm_label = _norm_key(hlabel)
+            if not norm_label:
+                continue
+            # skip known system headers
+            if norm_label in {"project name", "project", "hc", "head count", "headcount", "head count (employee directory)", "start date", "end date", "stage", "action needed", "action required", "actions needed", "comments", "comment", "remarks"}:
+                continue
+            if hidx < len(row):
+                v = row[hidx].value
+                if v is not None and not (isinstance(v, str) and not v.strip()):
+                    custom_values_by_label[hlabel] = v
+
         rows.append({
             "source_row_number": row_num,
             "project_name": project_name,
@@ -196,6 +214,7 @@ def read_mark_hc_split_workbook(content: bytes) -> dict[str, Any] | None:
             "stage": stage,
             "action_needed": action_needed,
             "action_needed_source_column": "Action Needed" if action_key == "action_needed" else ("Comments" if action_key == "comments" else None),
+            "customValuesByLabel": custom_values_by_label,
         })
 
     headers_present = [k for k in ["project_name", "hc", "start_date", "end_date", "stage", "action_needed", "comments"] if k in idx]
@@ -206,6 +225,7 @@ def read_mark_hc_split_workbook(content: bytes) -> dict[str, Any] | None:
         "hasActionNeededColumn": "action_needed" in idx,
         "hasCommentsColumn": "comments" in idx,
         "rows": rows,
+        "headerLabels": header_labels,
     }
 
 
@@ -281,6 +301,7 @@ def build_mark_hc_preview(db: Session, parsed: dict[str, Any]) -> dict[str, Any]
             "action": action,
             "existingId": str(existing_row.id) if existing_row else None,
             "errors": row_errors,
+            "customValuesByLabel": raw.get("customValuesByLabel") or {},
         })
 
     mapping = {
@@ -329,6 +350,19 @@ def commit_mark_hc_import(
         row.project_name_normalized: row
         for row in db.execute(select(ProjectHeadcountRow).where(ProjectHeadcountRow.source_sheet.in_([CANONICAL_SOURCE_SHEET, PREFERRED_SHEET]))).scalars().all()
     }
+    # Map custom headcount columns by normalized label for optional import compatibility.
+    # Never overwrite existing custom values; only fill empty/missing values when safe.
+    custom_cols = []
+    custom_by_label = {}
+    _PHCValue = None
+    try:
+        from app.models.project_workbook import ProjectHeadcountCustomColumn, ProjectHeadcountCustomValue as _PHCValue
+        custom_cols = db.execute(select(ProjectHeadcountCustomColumn)).scalars().all()
+        custom_by_label = {" ".join((c.label or "").strip().lower().split()): c for c in custom_cols}
+    except Exception:
+        custom_cols = []
+        custom_by_label = {}
+        _PHCValue = None
     inserted = updated = skipped = 0
     errors: list[dict[str, Any]] = []
 
@@ -382,6 +416,56 @@ def commit_mark_hc_import(
             existing_row.source_row_number = r.get("rowNumber")
             existing_row.updated_at = utcnow()
             updated += 1
+
+        # Import compatibility: map matching custom-column headers only when the
+        # stored custom value is currently empty. Never overwrite existing custom data.
+        custom_values_by_label = r.get("customValuesByLabel") or {}
+        if custom_values_by_label and custom_by_label and _PHCValue is not None:
+            for raw_label, raw_val in custom_values_by_label.items():
+                col = custom_by_label.get(" ".join(str(raw_label).strip().lower().split()))
+                if not col:
+                    continue
+                val = _clean_text(raw_val)
+                if val is None:
+                    continue
+                # normalize by type (best-effort); skip invalid rather than corrupting
+                if col.data_type == "number":
+                    parsed_num, _err = _parse_int(raw_val)
+                    if parsed_num is None:
+                        # allow decimal numbers too
+                        try:
+                            float(str(raw_val).strip().replace(",", ""))
+                            val = str(raw_val).strip()
+                        except Exception:
+                            continue
+                    else:
+                        val = str(parsed_num)
+                elif col.data_type == "date":
+                    parsed_date, _err, _ = _parse_date(raw_val)
+                    if parsed_date is None:
+                        continue
+                    val = parsed_date.isoformat()
+                elif col.data_type == "dropdown":
+                    opts = [str(o).strip() for o in (col.options_json or []) if str(o).strip()]
+                    if opts and val not in opts:
+                        continue
+                existing_val = db.execute(
+                    select(_PHCValue).where(
+                        _PHCValue.column_id == col.id,
+                        _PHCValue.project_name_normalized == norm,
+                    )
+                ).scalar_one_or_none()
+                if existing_val is None:
+                    db.add(_PHCValue(
+                        id=uuid.uuid4(),
+                        column_id=col.id,
+                        project_name_normalized=norm,
+                        value=val,
+                    ))
+                elif existing_val.value is None or not str(existing_val.value).strip():
+                    existing_val.value = val
+                    existing_val.updated_at = utcnow()
+                # else: preserve existing custom data (no silent overwrite)
 
     db.add(AuditLog(
         actor_user_id=actor_user_id,

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Compass, Home, LayoutDashboard } from "lucide-react";
+import { Compass, Home } from "lucide-react";
 
 export default function DashboardNotFound() {
   return (
@@ -13,21 +13,14 @@ export default function DashboardNotFound() {
           This workspace view does not exist
         </h1>
         <p className="mx-auto mt-2 max-w-sm text-[12.5px] leading-relaxed text-muted-foreground">
-          The link may be out of date, or the route has moved. Start from the overview
-          or open the project register to continue.
+          The link may be out of date, or the route has moved. Start from Workforce to continue.
         </p>
         <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
           <Link
-            href="/"
+            href="/workforce"
             className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
           >
-            <Home className="size-3.5" /> Overview
-          </Link>
-          <Link
-            href="/projects"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium hover:bg-muted"
-          >
-            <LayoutDashboard className="size-3.5" /> Project register
+            <Home className="size-3.5" /> Workforce
           </Link>
         </div>
       </div>

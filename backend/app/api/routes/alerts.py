@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.api.deps import require_permissions, get_current_user, CurrentUser
 from app.core.time import utcnow
 from app.db.session import get_db
+from app.services.sync import touch_sync_state
 from app.models import Alert, AlertEvent, AppUser, AuditLog, Employee, Project
 from app.models.enums import AlertStatus, AuditAction
 from app.services.dashboard_service import get_notification_settings
@@ -216,6 +217,7 @@ def acknowledge(alert_id: str, payload: AlertAction, request: Request, db: Sessi
     a.status = AlertStatus.ACKNOWLEDGED
     db.add(AlertEvent(alert_id=a.id, occurred_at=utcnow(), actor_user_id=current.id, actor_label=current.full_name, action="Acknowledged", note=payload.note, created_at=utcnow()))
     _audit(db, current, AuditAction.UPDATE, alert_id, prev, {"status": a.status.value, "note": payload.note}, request)
+    touch_sync_state(db)
     db.commit()
     return {"ok": True}
 
@@ -233,6 +235,7 @@ def assign(alert_id: str, payload: AlertAction, request: Request, db: Session = 
             owner_name = emp.full_name
     db.add(AlertEvent(alert_id=a.id, occurred_at=utcnow(), actor_user_id=current.id, actor_label=current.full_name, action="Assigned", note=payload.note or f"Assigned to {owner_name}", created_at=utcnow()))
     _audit(db, current, AuditAction.UPDATE, alert_id, {"owner_employee_id": prev_owner}, {"owner_employee_id": str(a.owner_employee_id) if a.owner_employee_id else None}, request)
+    touch_sync_state(db)
     db.commit()
     return {"ok": True}
 
@@ -246,6 +249,7 @@ def resolve(alert_id: str, payload: AlertAction, request: Request, db: Session =
     a.resolved_by_user_id = current.id
     db.add(AlertEvent(alert_id=a.id, occurred_at=utcnow(), actor_user_id=current.id, actor_label=current.full_name, action="Resolved", note=payload.note, created_at=utcnow()))
     _audit(db, current, AuditAction.UPDATE, alert_id, prev, {"status": a.status.value, "note": payload.note}, request)
+    touch_sync_state(db)
     db.commit()
     return {"ok": True}
 
@@ -259,5 +263,6 @@ def reopen(alert_id: str, payload: AlertAction, request: Request, db: Session = 
     a.resolved_by_user_id = None
     db.add(AlertEvent(alert_id=a.id, occurred_at=utcnow(), actor_user_id=current.id, actor_label=current.full_name, action="Reopened", note=payload.note, created_at=utcnow()))
     _audit(db, current, AuditAction.UPDATE, alert_id, prev, {"status": a.status.value, "note": payload.note}, request)
+    touch_sync_state(db)
     db.commit()
     return {"ok": True}

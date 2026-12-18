@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import CurrentUser, require_permissions, require_superuser
 from app.core.time import utcnow
 from app.db.session import get_db
+from app.services.sync import touch_sync_state
 from app.models import AuditLog, Permission, Role, RolePermission
 from app.models.enums import AuditAction
 from app.services.rbac_service import (
@@ -88,6 +89,7 @@ def create_role(payload: RoleIn, request: Request, db: Session = Depends(get_db)
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     db.refresh(role)
     return {"data": serialize_role(db, role)}
@@ -136,6 +138,7 @@ def update_role(role_key: str, payload: RoleUpdateIn, request: Request, db: Sess
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     db.refresh(role)
     return {"data": new}

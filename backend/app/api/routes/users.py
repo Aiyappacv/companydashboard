@@ -11,6 +11,7 @@ from app.api.deps import CurrentUser, require_permissions, require_superuser
 from app.core.security import hash_password
 from app.core.time import utcnow
 from app.db.session import get_db
+from app.services.sync import touch_sync_state
 from app.models import AppUser, AuditLog, Employee, Permission, Role, RolePermission, UserPermissionOverride
 from app.models.enums import AuditAction, PermissionEffect
 from app.services.rbac_service import ensure_rbac_schema, effective_permissions as compute_effective_permissions, role_permission_keys
@@ -151,6 +152,7 @@ def create_user(payload: UserCreate, request: Request, db: Session = Depends(get
         new_values={"email": email, "role": role.key, "fullName": u.full_name, "isActive": u.is_active, "employeeId": payload.employeeId or None},
         created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     return {"data": _serialize_user(db, u)}
 
@@ -196,6 +198,7 @@ def update_user(user_id: str, payload: UserUpdate, request: Request, db: Session
         previous_values=prev, new_values=_serialize_user(db, u),
         created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     return {"data": _serialize_user(db, u)}
 
@@ -236,6 +239,7 @@ def set_user_permissions(user_id: str, payload: list[PermissionOverrideIn], requ
         previous_values=before, new_values=after,
         created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     return {"ok": True, "data": {"overrides": after, "effective": sorted(compute_effective_permissions(db, u))}}
 
@@ -300,6 +304,7 @@ def delete_user(
         # Hard delete (sessions/preferences/overrides cascade via FK where configured).
         db.execute(UserPermissionOverride.__table__.delete().where(UserPermissionOverride.user_id == u.id))
         db.delete(u)
+        touch_sync_state(db)
         db.commit()
     except Exception as e:
         db.rollback()

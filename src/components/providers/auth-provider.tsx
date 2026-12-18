@@ -62,7 +62,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (loading) return;
     const isLogin = pathname === "/login";
     if (!user && !isLogin) router.replace("/login");
-    if (user && isLogin) router.replace("/");
+    if (user && isLogin) router.replace("/workforce");
   }, [loading, user, pathname, router]);
 
   const login = React.useCallback(async (email: string, password: string) => {
@@ -72,7 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     setAccessToken(data.accessToken);
     setUser(data.user);
-    router.replace("/");
+    router.replace("/workforce");
   }, [router]);
 
   const logout = React.useCallback(async () => {

@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { useAuth } from "@/components/providers/auth-provider";
 import { apiFetch, apiFetchBlob } from "@/lib/api/client";
+import { DASHBOARD_DATA_MUTATED, DASHBOARD_DATA_REFRESHED, notifyDashboardDataChanged } from "@/lib/data-events";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 
 type GradingStatus = "NOT_STARTED" | "PENDING" | "SUBMITTED" | "SUPERUSER_EDITED";
+const GRADE_LABELS: Record<number, string> = { 1: "Poor", 2: "Needs Improvement", 3: "Meets Expectations", 4: "Exceeds Expectations", 5: "Outstanding" };
 
 type ProjectRow = {
   projectId: string;
@@ -304,6 +306,28 @@ export default function EmploymentLifecyclePage() {
 
   React.useEffect(() => { if (isSuperuser && tab === "admin") void Promise.resolve().then(() => loadAdmin()); }, [isSuperuser, tab, loadAdmin]);
 
+  // Realtime sync: refresh when grading/employee/project data changes in any module/user.
+  React.useEffect(() => {
+    const refreshNow = () => {
+      void load();
+      if (isSuperuser && tab === "admin") void loadAdmin();
+    };
+    const onFocus = () => { if (document.visibilityState === "visible") refreshNow(); };
+    const onVis = () => { if (document.visibilityState === "visible") refreshNow(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener(DASHBOARD_DATA_MUTATED, refreshNow as EventListener);
+    window.addEventListener(DASHBOARD_DATA_REFRESHED, refreshNow as EventListener);
+    const id = window.setInterval(() => { if (document.visibilityState === "visible") refreshNow(); }, 10000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener(DASHBOARD_DATA_MUTATED, refreshNow as EventListener);
+      window.removeEventListener(DASHBOARD_DATA_REFRESHED, refreshNow as EventListener);
+      window.clearInterval(id);
+    };
+  }, [load, loadAdmin, isSuperuser, tab]);
+
   function openGrade(emp: EmployeeRow, proj: ProjectRow) {
     setGradeEmployee(emp);
     setGradeProject(proj);
@@ -346,6 +370,7 @@ export default function EmploymentLifecyclePage() {
       setConfirmOpen(false);
       setGradeOpen(false);
       setDrawerOpen(false);
+      notifyDashboardDataChanged();
       await load();
       if (isSuperuser) await loadAdmin();
     } catch (e: unknown) {
@@ -891,16 +916,25 @@ export default function EmploymentLifecyclePage() {
                     <TableHead>WORK MODE</TableHead>
                     <TableHead>MANAGER</TableHead>
                     <TableHead>PROJECT STATUS</TableHead>
+                    <TableHead>LATEST GRADE</TableHead>
+                    <TableHead>RATING</TableHead>
+                    <TableHead>LAST GRADED</TableHead>
+                    <TableHead>GRADED BY</TableHead>
                     <TableHead>GRADING STATUS</TableHead>
                     <TableHead className="text-right">ACTIONS</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {loading ? (
-                    <TableRow><TableCell colSpan={11} className="py-10 text-center text-muted-foreground">Loading employees...</TableCell></TableRow>
+                    <TableRow><TableCell colSpan={15} className="py-10 text-center text-muted-foreground">Loading employees...</TableCell></TableRow>
                   ) : rows.length === 0 ? (
-                    <TableRow><TableCell colSpan={11} className="py-10 text-center text-muted-foreground">No employees found for your manager scope.</TableCell></TableRow>
-                  ) : rows.map((r) => (
+                    <TableRow><TableCell colSpan={15} className="py-10 text-center text-muted-foreground">No employees found for your manager scope.</TableCell></TableRow>
+                  ) : rows.map((r) => {
+                    const graded = (r.projects || []).filter((p) => p.evaluation && (p.evaluation.overallGrade || 0) > 0);
+                    const latest = [...graded].map((p) => p.evaluation!).sort((a,b) => String(b.submittedAt || b.lastEditedAt || "").localeCompare(String(a.submittedAt || a.lastEditedAt || "")))[0];
+                    const latestGrade = latest ? Math.round(Number(latest.overallGrade || 0)) : null;
+                    const latestProject = [...graded].sort((a,b) => String(b.evaluation?.submittedAt || b.evaluation?.lastEditedAt || "").localeCompare(String(a.evaluation?.submittedAt || a.evaluation?.lastEditedAt || "")))[0];
+                    return (
                     <TableRow key={r.employeeUuid}>
                       <TableCell>{r.sNo}</TableCell>
                       <TableCell className="font-medium">{r.employeeId}</TableCell>
@@ -911,6 +945,10 @@ export default function EmploymentLifecyclePage() {
                       <TableCell>{r.workMode || "—"}</TableCell>
                       <TableCell>{r.manager || "—"}</TableCell>
                       <TableCell>{r.projectStatus || "—"}</TableCell>
+                      <TableCell className="font-medium">{latestGrade ? `${latestGrade}/5` : "Not Graded"}</TableCell>
+                      <TableCell>{latestGrade ? (GRADE_LABELS[latestGrade] || "—") : "—"}</TableCell>
+                      <TableCell>{latest?.submittedAt ? fmtDate(latest.submittedAt) : (latest?.lastEditedAt ? fmtDate(latest.lastEditedAt) : "—")}</TableCell>
+                      <TableCell title={latestProject?.projectName || undefined}>{latest?.managerName || r.manager || "—"}</TableCell>
                       <TableCell>{statusBadge(r.gradingStatus)}</TableCell>
                       <TableCell className="text-right">
                         <Button size="sm" variant="outline" onClick={() => { setSelectedEmployee(r); setDrawerOpen(true); }}>
@@ -918,7 +956,8 @@ export default function EmploymentLifecyclePage() {
                         </Button>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                 </TableBody>
               </Table>
             </div>

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentUser, require_permissions
 from app.core.time import utcnow
+from app.services.sync import touch_sync_state
 from app.db.session import get_db
 from app.models import (
     AuditLog, BusinessUnit, Client, Employee, Project,
@@ -147,6 +148,7 @@ def create_project(payload: ProjectIn, request: Request, db: Session = Depends(g
                 planned_production_units=payload.plannedProduction, actual_production_units=payload.actualProduction, last_updated_at=utcnow(), tint_hex="#c8e7d3")
     db.add(p)
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.CREATE, entity_type="project", entity_id=legacy, new_values=payload.model_dump(), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"id": legacy, "code": code}}
 
@@ -200,6 +202,7 @@ def create_project_workbook(payload: ProjectWorkbookIn, request: Request, db: Se
     )
     db.add(p)
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.CREATE, entity_type="project", entity_id=legacy, new_values=payload.model_dump(exclude_unset=True), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     db.refresh(p)
     return {"data": serialize_project(p)}
@@ -235,6 +238,7 @@ def update_project(project_id: str, payload: ProjectIn, request: Request, db: Se
     p.last_updated_at = utcnow()
     p.updated_by_user_id = current.id
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="project", entity_id=project_id, previous_values=prev, new_values=payload.model_dump(), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"id": project_id}}
 
@@ -299,6 +303,7 @@ def update_project_workbook(project_id: str, payload: ProjectWorkbookIn, request
     p.last_updated_at = utcnow()
     p.updated_by_user_id = current.id
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="project", entity_id=project_id, previous_values=prev, new_values=data, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"data": serialize_project(p)}
 
@@ -350,6 +355,7 @@ def clear_all_projects(request: Request, db: Session = Depends(get_db), current:
         db.execute(sa_text("DELETE FROM projects WHERE id::text = ANY(:ids)"), {"ids": project_ids})
 
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.DELETE, entity_type="project", entity_id="*", previous_values={"deletedCount": count}, new_values={"deletedCount": count, "scope": "all", "permanent": True}, created_at=now, ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"ok": True, "deleted": count}
 
@@ -361,6 +367,7 @@ def delete_project(project_id: str, request: Request, db: Session = Depends(get_
     p.deleted_at = utcnow()
     p.updated_by_user_id = current.id
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.DELETE, entity_type="project", entity_id=project_id, previous_values={"deleted": False}, new_values={"deleted": True}, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"ok": True}
 
@@ -462,6 +469,7 @@ def create_register_column(
             user_agent=request.headers.get("user-agent"),
         )
     )
+    touch_sync_state(db)
     db.commit()
     db.refresh(column)
     return {"data": _register_column_json(column)}
@@ -493,6 +501,7 @@ def delete_register_column(
             user_agent=request.headers.get("user-agent"),
         )
     )
+    touch_sync_state(db)
     db.commit()
     return {"ok": True}
 
@@ -566,6 +575,7 @@ def add_register_rows(
                 user_agent=request.headers.get("user-agent"),
             )
         )
+    touch_sync_state(db)
     db.commit()
     for project in created:
         db.refresh(project)
@@ -609,6 +619,7 @@ def delete_register_rows(
                 user_agent=request.headers.get("user-agent"),
             )
         )
+    touch_sync_state(db)
     db.commit()
     return {"ok": True, "deleted": len(projects)}
 
@@ -672,6 +683,7 @@ def update_project_custom_fields(
                 user_agent=request.headers.get("user-agent"),
             )
         )
+    touch_sync_state(db)
     db.commit()
     return {"ok": True, "data": changed}
 

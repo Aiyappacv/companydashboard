@@ -27,6 +27,95 @@ import app.models  # noqa: F401
 from app.services.seed_service import seed_if_empty
 
 
+def _ensure_runtime_schema_compat(db) -> None:
+    """Idempotent additive schema guards for known production drift.
+
+    Production schema changes should be applied via Alembic, but serverless
+    deployments skip create_all and may be missing additive columns if a
+    migration was not run. These guards are safe (ADD COLUMN IF NOT EXISTS /
+    CREATE INDEX IF NOT EXISTS) and prevent avoidable 500s on ORM reads.
+    """
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    from sqlalchemy import text
+
+    stmts = [
+        # 0014_manager_role_column (additive)
+        """
+        DO $$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'manager_role') THEN
+                CREATE TYPE manager_role AS ENUM ('PM', 'AM', 'OM', 'SM');
+            END IF;
+        END$$;
+        """,
+        "ALTER TABLE employees ADD COLUMN IF NOT EXISTS manager_role manager_role",
+        "CREATE INDEX IF NOT EXISTS ix_employees_manager_role ON employees (manager_role)",
+        # Common additive employee columns (idempotent; no-op when present)
+        "ALTER TABLE employees ADD COLUMN IF NOT EXISTS work_mode VARCHAR(40)",
+        "ALTER TABLE employees ADD COLUMN IF NOT EXISTS employment_end_date DATE",
+        "ALTER TABLE employees ADD COLUMN IF NOT EXISTS sap_status VARCHAR(120)",
+        "ALTER TABLE employees ADD COLUMN IF NOT EXISTS language VARCHAR(120)",
+        "ALTER TABLE employees ADD COLUMN IF NOT EXISTS tech_language VARCHAR(120)",
+        # project closure field used by grading/evaluations serialization
+        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS project_actual_closure_date DATE",
+        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS project_actual_closure_date_raw VARCHAR(120)",
+        "ALTER TABLE projects ADD COLUMN IF NOT EXISTS lifecycle_classification VARCHAR(40)",
+        # 0015_project_headcount_custom_columns (additive/idempotent)
+        """
+        CREATE TABLE IF NOT EXISTS project_headcount_custom_columns (
+            id uuid PRIMARY KEY,
+            key varchar(80) NOT NULL,
+            label varchar(120) NOT NULL,
+            data_type varchar(20) NOT NULL DEFAULT 'text',
+            options_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+            position integer NOT NULL DEFAULT 0,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            CONSTRAINT uq_project_headcount_custom_columns_key UNIQUE (key)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_project_headcount_custom_columns_position ON project_headcount_custom_columns (position)",
+        """
+        CREATE TABLE IF NOT EXISTS project_headcount_custom_values (
+            id uuid PRIMARY KEY,
+            column_id uuid NOT NULL REFERENCES project_headcount_custom_columns(id) ON DELETE CASCADE,
+            project_name_normalized varchar(255) NOT NULL,
+            value text NULL,
+            created_at timestamptz NOT NULL DEFAULT now(),
+            updated_at timestamptz NOT NULL DEFAULT now(),
+            CONSTRAINT uq_project_headcount_custom_values_col_project UNIQUE (column_id, project_name_normalized)
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_project_headcount_custom_values_col ON project_headcount_custom_values (column_id)",
+        "CREATE INDEX IF NOT EXISTS ix_project_headcount_custom_values_project ON project_headcount_custom_values (project_name_normalized)",
+        # 0016_sync_state (additive/idempotent): DB-backed cross-instance sync version
+        """
+        CREATE TABLE IF NOT EXISTS app_sync_state (
+            key varchar(64) PRIMARY KEY,
+            version bigint NOT NULL DEFAULT 1,
+            updated_at timestamptz NOT NULL DEFAULT now()
+        )
+        """,
+        """
+        INSERT INTO app_sync_state (key, version, updated_at)
+        VALUES ('dashboard', 1, now())
+        ON CONFLICT (key) DO NOTHING
+        """,
+    ]
+    for stmt in stmts:
+        try:
+            db.execute(text(stmt))
+        except Exception:
+            # Never block startup; individual requests will surface real issues.
+            db.rollback()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     # Create tables for local/dev convenience only. On Vercel every cold start
@@ -34,6 +123,12 @@ async def lifespan(_app: FastAPI):
     # there are applied with Alembic during release instead.
     if not settings.is_serverless:
         Base.metadata.create_all(bind=engine)
+    # Additive compatibility guards (safe/idempotent) before ORM-heavy paths.
+    db = SessionLocal()
+    try:
+        _ensure_runtime_schema_compat(db)
+    finally:
+        db.close()
     # Ensure RBAC catalog/roles exist (idempotent). Safe for both local and deployed envs.
     db = SessionLocal()
     try:
@@ -89,6 +184,7 @@ from app.api.routes.contractors import router as contractors_router  # noqa: E40
 from app.api.routes.exited_employees import router as exited_employees_router  # noqa: E402
 from app.api.routes.evaluations import router as evaluations_router  # noqa: E402
 from app.api.routes.rbac import router as rbac_router  # noqa: E402
+from app.api.routes.sync import router as sync_router  # noqa: E402
 from app.api.routes.imports import preview_project_workbook_import, commit_project_workbook_import, project_workbook_import_history  # noqa: E402
 
 app.include_router(auth_router, prefix="/api/v1")
@@ -106,6 +202,7 @@ app.include_router(contractors_router, prefix="/api/v1")
 app.include_router(exited_employees_router, prefix="/api/v1")
 app.include_router(evaluations_router, prefix="/api/v1")
 app.include_router(rbac_router, prefix="/api/v1")
+app.include_router(sync_router, prefix="/api/v1")
 
 # Exact aliases requested by project workbook integration spec
 app.add_api_route("/api/v1/import/projects/preview", preview_project_workbook_import, methods=["POST"], tags=["imports"])

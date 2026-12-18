@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -13,13 +14,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, aliased, joinedload
 
-from app.api.deps import CurrentUser, require_permissions
+from app.api.deps import CurrentUser, require_permissions, require_superuser
 from app.core.time import utcnow
 from app.db.session import get_db
 from app.models import AuditLog, Employee, Project, ProjectAssignment
 from app.models.enums import AuditAction, ProjectLifecycle
 from app.models.evaluations import PerformanceEvaluation, PerformanceEvaluationAudit
 from app.services.employment import lifecycle_for_orm_employee
+from app.services.sync import touch_sync_state
 
 router = APIRouter(prefix="/evaluations", tags=["evaluations"])
 
@@ -328,6 +330,78 @@ def _emp_project_rows_for_all_managers(db: Session) -> list[dict[str, Any]]:
     return out
 
 
+def _norm_text(s: str | None) -> str:
+    return " ".join((s or "").strip().lower().split())
+
+
+def _resolve_or_create_directory_project(db: Session, raw_name: str) -> tuple[Project | None, bool]:
+    """Resolve a Workforce Dump current-project name to a Project Register row.
+
+    If the real directory-referenced project is missing from the register, create a minimal
+    idempotent Project record (no artificial assignment, no hardcoded name) so grading can
+    reference a real FK-backed project record.
+    Returns (project, created).
+    """
+    name = " ".join((raw_name or "").strip().split())
+    norm = _norm_text(name)
+    if not norm:
+        return None, False
+    # Try normalized name / legacy_id match.
+    candidates = db.execute(select(Project).where(Project.deleted_at.is_(None))).scalars().all()
+    for p in candidates:
+        if _norm_text(getattr(p, "name", None)) == norm or _norm_text(getattr(p, "legacy_id", None)) == norm:
+            return p, False
+    existing = db.execute(select(Project).where(func.lower(func.trim(Project.name)) == norm, Project.deleted_at.is_(None))).scalar_one_or_none()
+    if existing:
+        return existing, False
+
+    slug = re.sub(r"[^a-z0-9]+", "-", norm).strip("-")[:30] or "project"
+    base_legacy = f"dir-{slug}"[:50]
+    legacy = base_legacy
+    n = 2
+    while db.execute(select(Project.id).where(Project.legacy_id == legacy)).first():
+        suffix = f"-{n}"
+        legacy = f"{base_legacy[: max(1, 50 - len(suffix))]}{suffix}"
+        n += 1
+
+    base_code = f"DIR-{re.sub(r'[^A-Z0-9]+', '', name.upper())[:12] or 'PRJ'}"
+    project_code = base_code[:24]
+    n = 2
+    while db.execute(select(Project.id).where(Project.project_code == project_code)).first():
+        suffix = f"-{n}"
+        project_code = f"{base_code[: max(1, 24 - len(suffix))]}{suffix}"
+        n += 1
+
+    now = utcnow()
+    row = Project(
+        id=uuid.uuid4(),
+        legacy_id=legacy,
+        project_code=project_code,
+        name=name,
+        lifecycle_status=ProjectLifecycle.ACTIVE,
+        project_status_raw="Active (Workforce Dump)",
+        lifecycle_classification="active",
+        last_updated_at=now,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(row)
+    db.flush()
+    return row, True
+
+
+def _project_is_current_directory_assignment(employee: Employee, project: Project) -> bool:
+    """Workforce Dump / Employee Directory source of truth for current project."""
+    lob = _norm_text(getattr(employee, "lob", None))
+    if not lob:
+        return False
+    names = {
+        _norm_text(getattr(project, "name", None)),
+        _norm_text(getattr(project, "legacy_id", None)),
+    }
+    return lob in {n for n in names if n}
+
+
 def _manager_can_grade_pair(db: Session, *, manager: Employee, employee: Employee, project: Project) -> bool:
     if employee.deleted_at is not None or project.deleted_at is not None:
         return False
@@ -339,9 +413,7 @@ def _manager_can_grade_pair(db: Session, *, manager: Employee, employee: Employe
         project.operations_manager_employee_id,
         project.senior_manager_employee_id,
     }
-    if not managed:
-        return False
-    # employee must have assignment/history link to project
+    # employee must have assignment/history link to project OR be current directory assignment.
     assigned = db.execute(
         select(ProjectAssignment.id).where(
             ProjectAssignment.employee_id == employee.id,
@@ -349,14 +421,19 @@ def _manager_can_grade_pair(db: Session, *, manager: Employee, employee: Employe
             ProjectAssignment.deleted_at.is_(None),
         ).limit(1)
     ).first()
-    if assigned:
-        return True
-    # fallback: employee.project_history slot pointing to project
-    from app.models import EmployeeProjectHistory
-    hist = db.execute(
-        select(EmployeeProjectHistory.id).where(EmployeeProjectHistory.employee_id == employee.id, EmployeeProjectHistory.project_id == project.id).limit(1)
-    ).first()
-    return bool(hist)
+    has_link = bool(assigned)
+    if not has_link:
+        from app.models import EmployeeProjectHistory
+        hist = db.execute(
+            select(EmployeeProjectHistory.id).where(EmployeeProjectHistory.employee_id == employee.id, EmployeeProjectHistory.project_id == project.id).limit(1)
+        ).first()
+        has_link = bool(hist)
+    if not has_link:
+        has_link = _project_is_current_directory_assignment(employee, project)
+
+    # Allow when project is manager-authorized OR when the employee is this manager's direct
+    # report and the project is the employee's actual current/assigned project record.
+    return bool(has_link and (managed or _employee_reports_to_manager(employee, manager)))
 
 
 def _is_project_completed(project: Project) -> bool:
@@ -490,11 +567,24 @@ def _manager_detail(emp: Employee | None) -> dict[str, Any] | None:
 
 
 def _manager_directory_stats(db: Session, manager: Employee) -> dict[str, Any]:
+    """Summary counts for a manager card.
+
+    Uses the same manager-employee scope as the manager detail view:
+    - direct reports resolved by stable manager relationship (manager_id FK),
+      with name-based fallback only for legacy records missing manager_id
+      (_direct_reports_for_manager handles this consistently).
+    - grading/project stats from manager-authorized employee/project pairs.
+
+    Counts are computed from actual DB records; no hardcoded values.
+    """
     pairs = _emp_project_rows_for_manager(db, manager.id)
-    eval_rows = db.execute(select(PerformanceEvaluation).where(PerformanceEvaluation.manager_id == manager.id)).scalars().all()
+    eval_rows = db.execute(
+        select(PerformanceEvaluation).where(PerformanceEvaluation.manager_id == manager.id)
+    ).scalars().all()
     eval_by_pair = {(str(e.employee_id), str(e.project_id)): e for e in eval_rows}
     by_emp: dict[str, dict[str, Any]] = {}
     by_proj: dict[str, dict[str, Any]] = {}
+
     for pair in pairs:
         emp: Employee = pair["employee"]
         proj: Project = pair["project"]
@@ -527,12 +617,11 @@ def _manager_directory_stats(db: Session, manager: Employee) -> dict[str, Any]:
                 by_emp[emp_key]["pending"] += 1
                 by_proj[proj_key]["pendingCount"] += 1
 
-    # include direct reports with no project pair
-    direct_reports = db.execute(
-        select(Employee.id).where(Employee.deleted_at.is_(None), Employee.manager_id == manager.id)
-    ).scalars().all()
-    for emp_id in direct_reports:
-        by_emp.setdefault(str(emp_id), {"pending": 0, "graded": 0})
+    # Include all direct reports (same source as manager detail view), including
+    # employees with no manager-authorized/completed project pair yet.
+    direct_reports = _direct_reports_for_manager(db, manager)
+    for emp in direct_reports:
+        by_emp.setdefault(str(emp.id), {"pending": 0, "graded": 0})
 
     projects = []
     for p in by_proj.values():
@@ -697,7 +786,7 @@ def manager_employee_directory(
     gradingStatus: str | None = Query(None, description="not_started|pending|submitted|superuser_edited"),
     managerEmployeeId: str | None = Query(None, description="Superuser only: inspect a workforce manager scope"),
     page: int = Query(1, ge=1),
-    pageSize: int = Query(25, ge=1, le=200),
+    pageSize: int = Query(25, ge=1, le=500),
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(require_permissions("evaluations.read")),
 ):
@@ -756,19 +845,20 @@ def manager_employee_directory(
                 "pendingCount": 0,
             }
         completed = _is_project_completed(proj)
+        is_current_dir = _project_is_current_directory_assignment(emp, proj)
         ev = eval_by_pair.get((str(emp.id), str(proj.id), str(emp.manager_id or ""))) if is_super_all else eval_by_pair.get((str(emp.id), str(proj.id)))
         status = "NOT_STARTED"
         if ev:
             status = ev.status
-        elif completed:
+        elif completed or is_current_dir:
             status = "PENDING"
-        if completed:
+        if completed or is_current_dir:
             by_emp[key]["completedCount"] += 1
             if ev:
                 by_emp[key]["submittedCount"] += 1
             else:
                 by_emp[key]["pendingCount"] += 1
-        can_grade = bool((not is_super_all) and manager is not None and completed and ev is None)
+        can_grade = bool((not is_super_all) and manager is not None and (completed or is_current_dir) and ev is None)
         by_emp[key]["projects"].append({
             "projectId": proj.legacy_id,
             "projectUuid": str(proj.id),
@@ -799,19 +889,90 @@ def manager_employee_directory(
         if key not in by_emp:
             by_emp[key] = {"employee": emp, "projects": [], "completedCount": 0, "submittedCount": 0, "pendingCount": 0}
 
+    # Batch fallback: active current project assignments for employees missing directory Current Project (lob).
+    missing_lob_emp_ids = [item["employee"].id for item in by_emp.values() if not ((getattr(item["employee"], "lob", None) or "").strip())]
+    active_assignments_by_emp: dict[str, list[ProjectAssignment]] = {}
+    if missing_lob_emp_ids:
+        active_rows = db.execute(
+            select(ProjectAssignment)
+            .options(joinedload(ProjectAssignment.project))
+            .where(
+                ProjectAssignment.employee_id.in_(missing_lob_emp_ids),
+                ProjectAssignment.deleted_at.is_(None),
+                ProjectAssignment.end_date.is_(None),
+            )
+            .order_by(ProjectAssignment.is_primary.desc(), ProjectAssignment.start_date.desc())
+        ).scalars().all()
+        for a in active_rows:
+            active_assignments_by_emp.setdefault(str(a.employee_id), []).append(a)
+
+    # Fallback: include employee's current Workforce Dump project (lob) when missing from
+    # strict manager-authorized project pairs, so grading dialog is not empty for real assignments.
+    all_emp_rows = list(by_emp.values())
+    created_projects = False
+    for item in all_emp_rows:
+        emp = item["employee"]
+        lob_name = (getattr(emp, "lob", None) or "").strip()
+        if not lob_name:
+            continue
+        proj, was_created = _resolve_or_create_directory_project(db, lob_name)
+        if not proj:
+            continue
+        if was_created:
+            created_projects = True
+        if any(str(p.get("projectUuid")) == str(proj.id) for p in item["projects"]):
+            continue
+        # Only include employees in scope; manager authorization is enforced by direct-report relation.
+        if not is_super_all:
+            if manager is None or not _employee_reports_to_manager(emp, manager):
+                continue
+        completed = _is_project_completed(proj)
+        is_current_dir = _project_is_current_directory_assignment(emp, proj)
+        ev = eval_by_pair.get((str(emp.id), str(proj.id), str(emp.manager_id or ""))) if is_super_all else eval_by_pair.get((str(emp.id), str(proj.id)))
+        status = "NOT_STARTED"
+        if ev:
+            status = ev.status
+        elif completed or is_current_dir:
+            status = "PENDING"
+        if completed or is_current_dir:
+            item["completedCount"] += 1
+            if ev:
+                item["submittedCount"] += 1
+            else:
+                item["pendingCount"] += 1
+        can_grade = bool((not is_super_all) and manager is not None and (completed or is_current_dir) and ev is None and _manager_can_grade_pair(db, manager=manager, employee=emp, project=proj))
+        item["projects"].append({
+            "projectId": proj.legacy_id,
+            "projectUuid": str(proj.id),
+            "projectName": proj.name,
+            "projectStatusRaw": proj.project_status_raw,
+            "lifecycleStatus": proj.lifecycle_status.value if proj.lifecycle_status else None,
+            "completed": completed,
+            "completionDate": (proj.project_actual_closure_date or proj.end_date).isoformat() if (proj.project_actual_closure_date or proj.end_date) else None,
+            "gradingStatus": status,
+            "evaluationId": str(ev.id) if ev else None,
+            "canGrade": can_grade,
+            "evaluation": _serialize_eval(ev) if ev else None,
+        })
+    if created_projects:
+        db.commit()
+
+    filter_project_name_norm = ""
+    if projectId:
+        _fp = db.execute(select(Project.legacy_id, Project.name).where(Project.legacy_id == projectId)).first()
+        if _fp:
+            filter_project_name_norm = " ".join(str(_fp[1] or "").strip().lower().split())
+
     rows = []
     for item in by_emp.values():
         emp: Employee = item["employee"]
         projects = sorted(item["projects"], key=lambda p: (not p["completed"], p["projectName"] or ""))
-        if projectId:
-            if not any(p["projectId"] == projectId for p in projects):
-                continue
         if designation and (emp.designation.name if emp.designation else "") != designation:
             continue
         if search:
-            s = search.strip().lower()
+            s_term = search.strip().lower()
             hay = f"{emp.employee_code} {emp.full_name} {emp.source_employee_id or ''}".lower()
-            if s not in hay:
+            if s_term not in hay:
                 continue
         # overall status for directory row
         pending = item["pendingCount"]
@@ -833,7 +994,6 @@ def manager_employee_directory(
             wanted = gradingStatus.strip().upper()
             if overall != wanted:
                 continue
-        current_project = next((p["projectName"] for p in projects if not p["completed"]), projects[0]["projectName"] if projects else None)
         # project-history slot ordering (1..5) for consolidated grading table
         hist_rows = []
         try:
@@ -849,7 +1009,38 @@ def manager_employee_directory(
                     return slot
             return 999
         projects_ordered = sorted(projects, key=lambda p: (_slot_index(p), not p["completed"], p["projectName"] or ""))
-        current_project = next((p["projectName"] for p in projects_ordered if not p["completed"]), projects_ordered[0]["projectName"] if projects_ordered else None)
+
+        # Current Project: Employee Directory / Workforce Dump source of truth.
+        # Use employees.lob (Current Project) first. Fall back only to active
+        # (not historical) project assignments when directory field is blank.
+        current_project = (getattr(emp, "lob", None) or "").strip() or None
+        if not current_project:
+            active_names: list[str] = []
+            seen_names: set[str] = set()
+            for a in active_assignments_by_emp.get(str(emp.id), []):
+                nm = ((a.project.name if getattr(a, "project", None) else None) or "").strip()
+                if not nm:
+                    continue
+                k = nm.lower()
+                if k in seen_names:
+                    continue
+                seen_names.add(k)
+                active_names.append(nm)
+            if active_names:
+                current_project = ", ".join(active_names)
+
+        # Project filter: match grading project pair OR the employee's actual current project (directory).
+        if projectId:
+            matches_pair = any(p["projectId"] == projectId for p in projects)
+            matches_current = False
+            if not matches_pair and current_project and filter_project_name_norm:
+                cur_norm = " ".join(current_project.strip().lower().split())
+                matches_current = (cur_norm == filter_project_name_norm) or (
+                    filter_project_name_norm in {p.strip().lower() for p in current_project.split(",") if p.strip()}
+                )
+            if not (matches_pair or matches_current):
+                continue
+
         rows.append({
             "sNo": 0,
             "employeeId": emp.employee_code,
@@ -939,6 +1130,26 @@ def manager_employee_projects(
             "canGrade": completed and ev is None,
             "evaluation": _serialize_eval(ev) if ev else None,
         })
+    # Fallback: include current Workforce Dump project (lob) when missing from strict pairs.
+    lob_norm = _norm_text(getattr(emp, "lob", None))
+    if lob_norm and not any(_norm_text(p.get("projectName")) == lob_norm or _norm_text(p.get("projectId")) == lob_norm for p in out):
+        match, was_created = _resolve_or_create_directory_project(db, getattr(emp, "lob", None))
+        if was_created:
+            db.commit()
+        if match and str(match.id) not in seen:
+            ev = by_project.get(str(match.id))
+            completed = _is_project_completed(match)
+            is_current_dir = _project_is_current_directory_assignment(emp, match)
+            out.append({
+                "projectId": match.legacy_id,
+                "projectUuid": str(match.id),
+                "projectName": match.name,
+                "projectStatusRaw": match.project_status_raw,
+                "completed": completed,
+                "completionDate": (match.project_actual_closure_date or match.end_date).isoformat() if (match.project_actual_closure_date or match.end_date) else None,
+                "canGrade": (completed or is_current_dir) and ev is None and _manager_can_grade_pair(db, manager=manager, employee=emp, project=match),
+                "evaluation": _serialize_eval(ev) if ev else None,
+            })
     out.sort(key=lambda x: (not x["completed"], x["projectName"] or ""))
     return {"data": out, "employee": {"employeeId": emp.employee_code, "name": emp.full_name}}
 
@@ -967,8 +1178,8 @@ def submit_evaluation(
 
     if not _manager_can_grade_pair(db, manager=manager, employee=emp, project=proj):
         raise HTTPException(status_code=403, detail="You are not authorized to grade this employee for this project")
-    if not _is_project_completed(proj):
-        raise HTTPException(status_code=400, detail="Only completed projects can be graded")
+    if not _is_project_completed(proj) and not _project_is_current_directory_assignment(emp, proj):
+        raise HTTPException(status_code=400, detail="Only completed projects or the employee's current assigned project can be graded")
 
     # Prevent duplicate submissions for the same employee+project (any manager/period context).
     existing = db.execute(
@@ -1035,6 +1246,7 @@ def submit_evaluation(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     db.refresh(row)
     return {"data": _serialize_eval(row, include_audit=True)}
@@ -1075,7 +1287,7 @@ def admin_list_evaluations(
     dateTo: str | None = None,
     search: str | None = None,
     page: int = Query(1, ge=1),
-    pageSize: int = Query(25, ge=1, le=200),
+    pageSize: int = Query(25, ge=1, le=500),
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(require_permissions("evaluations.admin")),
 ):
@@ -1206,12 +1418,251 @@ def superuser_edit_evaluation(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     db.refresh(row)
     # reload full
     row = db.execute(select(PerformanceEvaluation).options(joinedload(PerformanceEvaluation.employee).joinedload(Employee.designation), joinedload(PerformanceEvaluation.project), joinedload(PerformanceEvaluation.manager), joinedload(PerformanceEvaluation.submitted_by), joinedload(PerformanceEvaluation.last_edited_by), joinedload(PerformanceEvaluation.audits)).where(PerformanceEvaluation.id == evaluation_id)).unique().scalar_one()
     return {"data": _serialize_eval(row, include_audit=True)}
 
+
+
+def _grade_label(score: float | int | None) -> str:
+    try:
+        n = int(round(float(score or 0)))
+    except Exception:
+        n = 0
+    return {1:"Poor",2:"Needs Improvement",3:"Meets Expectations",4:"Exceeds Expectations",5:"Outstanding"}.get(n, "")
+
+
+def _history_rows_from_db(db: Session) -> list[dict[str, Any]]:
+    audits = db.execute(
+        select(PerformanceEvaluationAudit)
+        .options(
+            joinedload(PerformanceEvaluationAudit.evaluation).joinedload(PerformanceEvaluation.employee),
+            joinedload(PerformanceEvaluationAudit.evaluation).joinedload(PerformanceEvaluation.project),
+            joinedload(PerformanceEvaluationAudit.evaluation).joinedload(PerformanceEvaluation.manager),
+            joinedload(PerformanceEvaluationAudit.evaluation).joinedload(PerformanceEvaluation.submitted_by),
+            joinedload(PerformanceEvaluationAudit.evaluation).joinedload(PerformanceEvaluation.last_edited_by),
+        )
+        .order_by(PerformanceEvaluationAudit.created_at.desc())
+    ).unique().scalars().all()
+
+    rows: list[dict[str, Any]] = []
+    for a in audits:
+        ev = a.evaluation
+        if ev is None:
+            continue
+        emp = ev.employee
+        mgr = ev.manager
+        proj = ev.project
+        new_vals = a.new_values or {}
+        prev_vals = a.previous_values or {}
+        grade = new_vals.get("overallGrade") if new_vals.get("overallGrade") is not None else ev.overall_grade
+        prev_grade = prev_vals.get("overallGrade")
+        try:
+            grade_f = float(grade) if grade is not None else None
+        except Exception:
+            grade_f = None
+        try:
+            prev_grade_f = float(prev_grade) if prev_grade is not None else None
+        except Exception:
+            prev_grade_f = None
+        status = "Corrected" if a.action == "SUPERUSER_EDIT" else "Submitted"
+        rows.append({
+            "id": str(a.id),
+            "evaluationId": str(ev.id),
+            "employeeId": emp.employee_code if emp else None,
+            "employeeUuid": str(ev.employee_id),
+            "employeeName": emp.full_name if emp else None,
+            "managerId": mgr.employee_code if mgr else None,
+            "managerUuid": str(ev.manager_id),
+            "managerName": mgr.full_name if mgr else (new_vals.get("managerName") if isinstance(new_vals, dict) else None),
+            "projectId": proj.legacy_id if proj else None,
+            "projectUuid": str(ev.project_id),
+            "projectName": proj.name if proj else None,
+            "grade": grade_f,
+            "gradeDisplay": f"{int(round(grade_f))}/5" if grade_f is not None else "—",
+            "performanceRating": _grade_label(grade_f),
+            "previousGrade": prev_grade_f,
+            "previousGradeDisplay": f"{int(round(prev_grade_f))}/5" if prev_grade_f is not None else None,
+            "comments": (new_vals.get("overallFeedback") if isinstance(new_vals, dict) else None) or ev.overall_feedback,
+            "gradingDate": a.created_at.isoformat() if a.created_at else None,
+            "submittedBy": a.edited_by_email or (ev.submitted_by.email if ev.submitted_by else None),
+            "correctedBy": a.edited_by_email if a.action == "SUPERUSER_EDIT" else None,
+            "correctionReason": a.reason,
+            "action": a.action,
+            "status": status,
+        })
+    return rows
+
+
+@router.get("/admin/grade-history")
+def admin_grade_history(
+    search: str | None = None,
+    managerId: str | None = None,
+    projectId: str | None = None,
+    grade: int | None = Query(None, ge=1, le=5),
+    status: str | None = None,
+    dateFrom: str | None = None,
+    dateTo: str | None = None,
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(25, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _current: CurrentUser = Depends(require_superuser()),
+):
+    rows = _history_rows_from_db(db)
+
+    def _match(r: dict[str, Any]) -> bool:
+        q = (search or "").strip().lower()
+        if q:
+            hay = f"{r.get('employeeName','')} {r.get('employeeId','')} {r.get('managerName','')} {r.get('projectName','')}".lower()
+            if q not in hay:
+                return False
+        if managerId and str(r.get("managerId") or "") != managerId and str(r.get("managerUuid") or "") != managerId:
+            return False
+        if projectId and str(r.get("projectId") or "") != projectId and str(r.get("projectUuid") or "") != projectId:
+            return False
+        if grade is not None:
+            try:
+                if int(round(float(r.get("grade") or 0))) != int(grade):
+                    return False
+            except Exception:
+                return False
+        if status:
+            if (r.get("status") or "").lower() != status.strip().lower():
+                return False
+        if dateFrom:
+            if str(r.get("gradingDate") or "")[:10] < dateFrom:
+                return False
+        if dateTo:
+            if str(r.get("gradingDate") or "")[:10] > dateTo:
+                return False
+        return True
+
+    filtered = [r for r in rows if _match(r)]
+    total = len(filtered)
+    start = (page - 1) * pageSize
+    paged = filtered[start:start + pageSize]
+    for i, r in enumerate(paged, start=start + 1):
+        r["sNo"] = i
+
+    # summary (from filtered set)
+    employee_keys = {str(r.get("employeeUuid") or r.get("employeeId") or "") for r in filtered if r.get("employeeUuid") or r.get("employeeId")}
+    manager_keys = {str(r.get("managerUuid") or r.get("managerId") or "") for r in filtered if r.get("managerUuid") or r.get("managerId")}
+    grades = [float(r["grade"]) for r in filtered if r.get("grade") is not None]
+    avg = round(sum(grades) / len(grades), 2) if grades else None
+
+    managers = {}
+    projects = {}
+    for r in rows:
+        mid = str(r.get("managerId") or "")
+        mname = str(r.get("managerName") or "")
+        if mid and mname:
+            managers[mid] = mname
+        pid = str(r.get("projectId") or "")
+        pname = str(r.get("projectName") or "")
+        if pid and pname:
+            projects[pid] = pname
+
+    return {
+        "data": paged,
+        "total": total,
+        "page": page,
+        "pageSize": pageSize,
+        "summary": {
+            "totalRecords": total,
+            "totalEmployeesGraded": len(employee_keys),
+            "totalManagersSubmitted": len(manager_keys),
+            "averageGrade": avg,
+        },
+        "filters": {
+            "managers": [{"id": k, "name": v} for k, v in sorted(managers.items(), key=lambda x: x[1].lower())],
+            "projects": [{"id": k, "name": v} for k, v in sorted(projects.items(), key=lambda x: x[1].lower())],
+            "statuses": ["Submitted", "Corrected"],
+            "grades": [1,2,3,4,5],
+        },
+    }
+
+
+@router.get("/admin/grade-history/export")
+def admin_grade_history_export(
+    search: str | None = None,
+    managerId: str | None = None,
+    projectId: str | None = None,
+    grade: int | None = Query(None, ge=1, le=5),
+    status: str | None = None,
+    dateFrom: str | None = None,
+    dateTo: str | None = None,
+    db: Session = Depends(get_db),
+    _current: CurrentUser = Depends(require_superuser()),
+):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    # get all filtered rows (not just page 1)
+    rows = _history_rows_from_db(db)
+    # reuse filters
+    def _match(r: dict[str, Any]) -> bool:
+        q = (search or "").strip().lower()
+        if q:
+            hay = f"{r.get('employeeName','')} {r.get('employeeId','')} {r.get('managerName','')} {r.get('projectName','')}".lower()
+            if q not in hay:
+                return False
+        if managerId and str(r.get("managerId") or "") != managerId and str(r.get("managerUuid") or "") != managerId:
+            return False
+        if projectId and str(r.get("projectId") or "") != projectId and str(r.get("projectUuid") or "") != projectId:
+            return False
+        if grade is not None:
+            try:
+                if int(round(float(r.get("grade") or 0))) != int(grade):
+                    return False
+            except Exception:
+                return False
+        if status and (r.get("status") or "").lower() != status.strip().lower():
+            return False
+        if dateFrom and str(r.get("gradingDate") or "")[:10] < dateFrom:
+            return False
+        if dateTo and str(r.get("gradingDate") or "")[:10] > dateTo:
+            return False
+        return True
+    filtered = [r for r in rows if _match(r)]
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Grade History"
+    headers = ["S.No","EMP ID","Employee Name","Manager","Project","Grade","Performance Rating","Previous Grade","Grading Date","Submitted/Corrected By","Status","Correction Reason","Comments"]
+    ws.append(headers)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    for i, r in enumerate(filtered, start=1):
+        ws.append([
+            i,
+            r.get("employeeId") or "",
+            r.get("employeeName") or "",
+            r.get("managerName") or "",
+            r.get("projectName") or "",
+            r.get("gradeDisplay") or "",
+            r.get("performanceRating") or "",
+            r.get("previousGradeDisplay") or "",
+            r.get("gradingDate") or "",
+            r.get("correctedBy") or r.get("submittedBy") or "",
+            r.get("status") or "",
+            r.get("correctionReason") or "",
+            r.get("comments") or "",
+        ])
+    widths = {"A":8,"B":12,"C":24,"D":24,"E":30,"F":10,"G":20,"H":14,"I":22,"J":28,"K":12,"L":30,"M":40}
+    for col, w in widths.items():
+        ws.column_dimensions[col].width = w
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return Response(
+        content=buf.getvalue(),
+        media_type=XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": 'attachment; filename="employee-grade-history.xlsx"'},
+    )
 
 @router.get("/admin/export")
 def export_evaluations(

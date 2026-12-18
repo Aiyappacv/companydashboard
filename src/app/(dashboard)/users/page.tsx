@@ -600,8 +600,8 @@ export default function UsersPage() {
                   </>
                 ) : (
                   <>
-                    <Button variant="outline" size="sm" onClick={() => setManyMatrixOverrides(RBAC_MODULES.flatMap((m) => m.permissions.map((p) => p.key)), "grant")} disabled={!isSuperuser || !selectedMatrixUser || isSuperSelectedUser || loadingMatrixUser}>Grant all</Button>
-                    <Button variant="outline" size="sm" onClick={() => setManyMatrixOverrides(RBAC_MODULES.flatMap((m) => m.permissions.map((p) => p.key)), "inherit")} disabled={!isSuperuser || !selectedMatrixUser || isSuperSelectedUser || loadingMatrixUser}>Clear overrides</Button>
+                    <Button variant="outline" size="sm" onClick={() => setManyMatrixOverrides(RBAC_MODULES.filter((m) => !m.superuserOnly).flatMap((m) => m.permissions.map((p) => p.key)), "grant")} disabled={!isSuperuser || !selectedMatrixUser || isSuperSelectedUser || loadingMatrixUser}>Grant all</Button>
+                    <Button variant="outline" size="sm" onClick={() => setManyMatrixOverrides(RBAC_MODULES.filter((m) => !m.superuserOnly).flatMap((m) => m.permissions.map((p) => p.key)), "inherit")} disabled={!isSuperuser || !selectedMatrixUser || isSuperSelectedUser || loadingMatrixUser}>Clear overrides</Button>
                   </>
                 )}
               </div>

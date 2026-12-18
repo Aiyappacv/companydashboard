@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_permissions, CurrentUser
 from app.core.time import utcnow
 from app.db.session import get_db
+from app.services.sync import touch_sync_state
 from app.models import AuditLog, CapacityAssumption, NotificationSetting, NotificationSettingCategory
 from app.models.enums import AlertCategory, AlertSeverity, AuditAction, NotificationFrequency
 from app.services.dashboard_service import get_assumptions, get_notification_settings
@@ -59,6 +60,7 @@ def update_notification_settings(payload: NotificationSettingsIn, request: Reque
     for cat in payload.enabledCategories:
         db.add(NotificationSettingCategory(setting_id=1, category=AlertCategory(cat)))
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="notification_settings", entity_id="1", previous_values=prev, new_values=payload.model_dump(), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"data": get_notification_settings(db)}
 
@@ -94,5 +96,6 @@ def update_assumptions(payload: CapacityAssumptionsIn, request: Request, db: Ses
     row.updated_by_user_id = current.id
     row.updated_at = utcnow()
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="capacity_assumptions", entity_id="1", previous_values=prev, new_values=payload.model_dump(), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"data": get_assumptions(db)}

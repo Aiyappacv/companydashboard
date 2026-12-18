@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import CurrentUser, require_permissions
 from app.core.time import utcnow
 from app.db.session import get_db
+from app.services.sync import touch_sync_state
 from app.models import AuditLog, ExitedEmployee, ExitedEmployeeImportBatch
 from app.models.enums import AuditAction
 from app.services.exited_employee_export import build_exited_employee_export_workbook
@@ -403,6 +404,7 @@ def patch_exited_employee(
         user_agent=request.headers.get("user-agent"),
     ))
     try:
+        touch_sync_state(db)
         db.commit()
     except Exception:
         db.rollback()

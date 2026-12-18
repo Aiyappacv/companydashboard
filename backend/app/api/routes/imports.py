@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import CurrentUser, require_permissions
 from app.core.time import utcnow
 from app.db.session import get_db
+from app.services.sync import touch_sync_state
 from app.models import AuditLog, Employee, ImportBatch, ImportRow, ImportRowError, Project, Client, BusinessUnit, Designation, Location
 from app.models.enums import AuditAction, ImportEntityType, ImportRowStatus, ImportStatus, EmploymentType, WorkType, Priority, ProjectLifecycle
 from app.models.workforce import EmployeeSkill
@@ -89,6 +90,7 @@ async def create_import(
         raw_obj = {headers[i] if i < len(headers) else f"col_{i}": raw[i] for i in range(len(raw))}
         db.add(ImportRow(batch_id=batch.id, row_number=idx, raw_data=raw_obj, status=ImportRowStatus.PENDING, created_at=utcnow()))
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.IMPORT, entity_type="import_batch", entity_id=str(batch.id), new_values={"fileName": file.filename, "entityType": entityType, "totalRows": batch.total_rows}, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"batchId": str(batch.id), "totalRows": batch.total_rows, "headers": headers}}
 
@@ -145,6 +147,7 @@ def validate_import(batch_id: uuid.UUID, db: Session = Depends(get_db), current:
         else:
             r.status = ImportRowStatus.VALID; valid += 1
     batch.status = ImportStatus.VALIDATED; batch.valid_rows = valid; batch.error_rows = error; batch.duplicate_rows = duplicate; batch.validated_at = utcnow()
+    touch_sync_state(db)
     db.commit()
     return {"data": {"batchId": str(batch_id), "validRows": valid, "errorRows": error, "duplicateRows": duplicate, "totalRows": len(rows)}}
 
@@ -204,6 +207,7 @@ def commit_import(batch_id: uuid.UUID, request: Request, db: Session = Depends(g
         batch.committed_at = utcnow()
         batch.summary = {"inserted": inserted, "updated": updated, "skipped": len(conflicts), "conflicts": conflicts, "appendOnly": True}
         db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.IMPORT, entity_type="import_batch", entity_id=str(batch.id), new_values=batch.summary, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+        touch_sync_state(db)
         db.commit()
     except Exception as exc:
         db.rollback()
@@ -316,6 +320,7 @@ def _create_directory_batch(db: Session, wb: dict, filename: str, current: Curre
         },
         created_at=utcnow(),
     ))
+    touch_sync_state(db)
     db.commit()
     return batch, preview
 
@@ -453,6 +458,7 @@ async def preview_headcount_import(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
 
     return {"data": {
@@ -735,6 +741,7 @@ async def preview_project_workbook_import(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"batchId": str(batch.id), **preview}}
 

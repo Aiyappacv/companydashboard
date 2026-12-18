@@ -620,11 +620,11 @@ export default function ReportsPage() {
       </PageHeader>
 
       <section aria-label="Report KPIs" className="grid grid-cols-2 gap-2.5 lg:grid-cols-3 xl:grid-cols-5 print:grid-cols-5">
-        <KpiCard label="Projects" value={String(model.summary.totalActiveProjects)} hint="in current scope" icon={BriefcaseBusiness} tone="primary" href="/projects" />
         <KpiCard label="People" value={String(model.summary.totalWorkforce)} hint={`${model.summary.fteHeadcount} FTE · ${model.summary.contractHeadcount} contract · ${model.summary.otherHeadcount ?? 0} other`} icon={Users} tone="info" href="/workforce" />
         <KpiCard label="Open alerts" value={String(openAlerts)} hint={`${alerts.length} total alerts`} icon={AlertTriangle} tone={openAlerts > 0 ? "warning" : "success"} href="/alerts" />
         <KpiCard label="Net capacity gap" value={`${formatSigned(netGap, 1)} FTE`} hint={netGap > 0 ? "capacity required" : "covered / surplus"} icon={Gauge} tone={netGap > 1 ? "danger" : netGap < -1 ? "info" : "success"} href="/capacity" />
         <KpiCard label="Actual vs planned AHT" value={formatAHT(model.summary.actualAHT)} hint={`Plan ${formatAHT(model.summary.expectedAHT)}`} icon={TrendingUp} tone={boardPack.ahtVariance > 0.08 ? "warning" : "success"} href="/productivity" />
+        <KpiCard label="Projects in scope" value={String(model.summary.totalActiveProjects)} hint="current filtered scope" icon={BriefcaseBusiness} tone="primary" href="/workforce" />
       </section>
 
       <div className="grid gap-3 xl:grid-cols-12">

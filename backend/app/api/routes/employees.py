@@ -43,6 +43,7 @@ from app.services.employee_directory_admin import (
     _slugify_key,
 )
 from app.services.employment import lifecycle_for_orm_employee
+from app.services.sync import touch_sync_state
 
 router = APIRouter(prefix="/employees", tags=["employees"])
 
@@ -207,6 +208,7 @@ def create_employee_custom_field(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     db.refresh(field)
     return {"data": serialize_custom_field(field)}
@@ -236,6 +238,7 @@ def delete_employee_custom_field(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     ))
+    touch_sync_state(db)
     db.commit()
     return {"ok": True, "deletedValues": value_count, "label": label}
 
@@ -495,6 +498,7 @@ def create_employee(payload: EmployeeIn, request: Request, db: Session = Depends
     if payload.customValues:
         upsert_custom_values(db, emp.id, payload.customValues, list_custom_fields(db))
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.CREATE, entity_type="employee", entity_id=code, new_values={"name": payload.name, "email": email, "sourceEmployeeId": source_emp_id}, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"id": code}}
 
@@ -527,6 +531,7 @@ def update_employee(employee_code: str, payload: EmployeeIn, request: Request, d
     if payload.customValues:
         upsert_custom_values(db, emp.id, payload.customValues, list_custom_fields(db))
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="employee", entity_id=employee_code, previous_values=prev, new_values={"name": payload.name, "email": email}, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"data": {"id": employee_code}}
 
@@ -541,6 +546,7 @@ def update_employee_custom_values(employee_code: str, payload: CustomValuesIn, r
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="employee_custom_values", entity_id=employee_code, new_values={"keys": list(payload.values.keys())}, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    touch_sync_state(db)
     db.commit()
     return {"ok": True}
 
@@ -556,6 +562,7 @@ def delete_employee(employee_code: str, request: Request, db: Session = Depends(
     )
     if result["deleted"] == 0:
         raise HTTPException(status_code=404, detail="Employee not found")
+    touch_sync_state(db)
     db.commit()
     return {"ok": True, "deleted": result["deleted"], "impact": result["impact"]}
 
@@ -574,6 +581,7 @@ def bulk_delete_employees(payload: BulkDeleteIn, request: Request, db: Session =
         actor_email=current.email,
         request=request,
     )
+    touch_sync_state(db)
     db.commit()
     return {"ok": True, "deleted": result["deleted"], "requested": len(codes), "impact": result["impact"]}
 
@@ -591,5 +599,6 @@ def remove_all_employee_data(payload: RemoveAllIn, request: Request, db: Session
         actor_email=current.email,
         request=request,
     )
+    touch_sync_state(db)
     db.commit()
     return {"ok": True, "deleted": result["deleted"], "impact": result["impact"], "hardDelete": True}

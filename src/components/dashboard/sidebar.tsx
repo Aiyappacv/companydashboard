@@ -7,8 +7,8 @@ import {
   ChevronDown,
   ClipboardCheck,
   Contact,
-  FolderKanban,
   GraduationCap,
+  History,
   LayoutDashboard,
   LifeBuoy,
   ScrollText,
@@ -36,37 +36,27 @@ interface NavEntry {
   children?: { href: string; label: string; description: string }[];
 }
 
-interface NavSection {
-  label: string;
-  entries: NavEntry[];
-}
 
 const ICONS: Record<string, LucideIcon> = {
-  "/": LayoutDashboard,
-  "/projects": FolderKanban,
   "/alerts": TriangleAlert,
   "/workforce": Users,
   "/employees": Contact,
   "/exited-employees": UserMinus,
   "/employment-lifecycle": ClipboardCheck,
   "/grading": GraduationCap,
+  "/grade-history": History,
   "/settings": Settings,
   "/users": UserCog,
   "/audit": ScrollText,
 };
 
-const SECTION_ORDER = ["Command", "People & capacity", "Workspace", "Admin"] as const;
-
-const SECTIONS: NavSection[] = SECTION_ORDER.map((label) => ({
-  label,
-  entries: RBAC_MODULES.filter((m) => m.section === label).map((m) => ({
-    href: m.route,
-    label: m.label,
-    icon: ICONS[m.route] || LayoutDashboard,
-    badge: (m.route === "/alerts" ? "alerts" : undefined) as NavEntry["badge"],
-    description: m.description,
-  })),
-})).filter((s) => s.entries.length > 0);
+const NAV_ENTRIES: NavEntry[] = RBAC_MODULES.map((m) => ({
+  href: m.route,
+  label: m.label,
+  icon: ICONS[m.route] || LayoutDashboard,
+  badge: (m.route === "/alerts" ? "alerts" : undefined) as NavEntry["badge"],
+  description: m.description,
+}));
 
 function NavRow({
   entry,
@@ -147,28 +137,25 @@ function NavRow({
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const { openAlerts, model } = useDashboard();
-  const { user, hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
+  const isSuperuser = (user?.role || "").toUpperCase() === "SUPERUSER";
   const critical = openAlerts.filter((alert) => alert.severity === "critical").length;
   const needsCapacity = model.plans.filter(
     (plan) => plan.recommendation === "add" || plan.recommendation === "investigate",
   ).length;
   const [expandedKeys, setExpandedKeys] = React.useState<Record<string, boolean>>({});
-  const visibleSections = SECTIONS
-    .map((section) => ({
-      ...section,
-      entries: section.entries.filter((e) => {
-        const mod = RBAC_MODULES.find((m) => m.route === e.href);
-        const viewKey = mod?.viewKey;
-        return viewKey ? hasPermission(viewKey) : true;
-      }),
-    }))
-    .filter((section) => section.entries.length > 0);
+  const visibleEntries = NAV_ENTRIES.filter((e) => {
+    const mod = RBAC_MODULES.find((m) => m.route === e.href);
+    if (mod?.superuserOnly && !isSuperuser) return false;
+    const viewKey = mod?.viewKey;
+    return viewKey ? hasPermission(viewKey) : true;
+  });
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-[72px] shrink-0 items-center px-3">
         <Link
-          href="/"
+          href="/workforce"
           onClick={onNavigate}
           className="flex min-w-0 flex-1 items-center rounded-lg focus-visible:outline-offset-4"
           aria-label="HAN DIGITAL Operations Command home"
@@ -198,48 +185,34 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       </div>
 
       <ScrollArea className="min-h-0 flex-1 px-3">
-        <nav aria-label="Primary" className="space-y-4 pb-4">
-          {visibleSections.map((section, sectionIndex) => (
-            <div key={section.label}>
-              <p
-                className={cn(
-                  "mb-1.5 px-2.5 text-[9px] font-semibold tracking-[0.16em] text-muted-foreground/75 uppercase",
-                  sectionIndex === 0 && "mt-1",
-                )}
-              >
-                {section.label}
-              </p>
-              <div className="space-y-0.5">
-                {section.entries.map((entry) => {
-                  const isParentActive = entry.href === "/"
-                    ? pathname === "/"
-                    : pathname === entry.href || (entry.children?.some((c) => pathname.startsWith(c.href)) ?? false);
-                  const isExpanded = !!expandedKeys[entry.href] || (entry.children?.some((c) => pathname.startsWith(c.href)) ?? false);
-                  return (
-                    <div key={entry.href}>
-                      <NavRow
-                        entry={entry}
-                        active={isParentActive}
-                        alertCount={openAlerts.length}
-                        onNavigate={entry.children?.length ? () => { setExpandedKeys((k) => ({ ...k, [entry.href]: true })); onNavigate?.(); } : onNavigate}
-                        expanded={isExpanded}
-                      />
-                      {entry.children && isExpanded ? entry.children.map((child) => (
-                        <NavRow
-                          key={child.href}
-                          entry={child}
-                          active={pathname.startsWith(child.href)}
-                          alertCount={openAlerts.length}
-                          onNavigate={onNavigate}
-                          isChild
-                        />
-                      )) : null}
-                    </div>
-                  );
-                })}
+        <nav aria-label="Primary" className="space-y-0.5 pb-4">
+          {visibleEntries.map((entry) => {
+            const isParentActive = entry.href === "/"
+              ? pathname === "/"
+              : pathname === entry.href || (entry.children?.some((c) => pathname.startsWith(c.href)) ?? false);
+            const isExpanded = !!expandedKeys[entry.href] || (entry.children?.some((c) => pathname.startsWith(c.href)) ?? false);
+            return (
+              <div key={entry.href}>
+                <NavRow
+                  entry={entry}
+                  active={isParentActive}
+                  alertCount={openAlerts.length}
+                  onNavigate={entry.children?.length ? () => { setExpandedKeys((k) => ({ ...k, [entry.href]: true })); onNavigate?.(); } : onNavigate}
+                  expanded={isExpanded}
+                />
+                {entry.children && isExpanded ? entry.children.map((child) => (
+                  <NavRow
+                    key={child.href}
+                    entry={child}
+                    active={pathname.startsWith(child.href)}
+                    alertCount={openAlerts.length}
+                    onNavigate={onNavigate}
+                    isChild
+                  />
+                )) : null}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </nav>
       </ScrollArea>
 

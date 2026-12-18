@@ -979,8 +979,8 @@ export default function EmployeeDirectoryPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        eyebrow={`Employee directory · ${formatNumber(model.allEmployees.length)} people`}
-        title="Employee Directory"
+        eyebrow={`Workforce dump · ${formatNumber(model.allEmployees.length)} people`}
+        title="Workforce Dump"
         description="All 23 columns from the December 2026 Dashboard_Template workbook. Search by EMP ID or name, filter the register, then open a profile for project history, LWDs and operational notes."
         actions={
           <>
@@ -1348,7 +1348,7 @@ export default function EmployeeDirectoryPage() {
       <Dialog open={importOpen} onOpenChange={(o) => { setImportOpen(o); if (o) { void loadPivotData(); } if (!o) { resetImportSession(); } }}>
         <DialogContent className="max-w-5xl sm:max-w-5xl max-h-[calc(100dvh-2rem)] overflow-hidden flex flex-col gap-0 p-0">
           <DialogHeader className="px-5 pt-5 pb-3 border-b border-border/60 shrink-0">
-            <DialogTitle>Import Employee Directory</DialogTitle>
+            <DialogTitle>Import Workforce Dump</DialogTitle>
             <DialogDescription>
               Upload the workbook (<span className="font-medium text-foreground">Dashboard_Template</span> is the employee source; <span className="font-medium text-foreground">Mark_HC_Split</span> is used for project/headcount matching). Preview validates rows first; no records are committed until you click <span className="font-medium text-foreground">Import Data</span>.
             </DialogDescription>

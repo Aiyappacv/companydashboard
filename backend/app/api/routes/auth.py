@@ -20,6 +20,7 @@ from app.core.security import (
 )
 from app.core.time import utcnow
 from app.db.session import get_db
+from app.services.sync import touch_sync_state
 from app.models import AppUser, AuditLog, Employee, UserSession
 from app.models.enums import AuditAction
 from app.schemas.auth import LoginRequest
@@ -108,6 +109,7 @@ def login(payload: LoginRequest, request: Request, response: Response, db: Sessi
     user.last_login_at = utcnow()
     db.add(session)
     _audit(db, actor=user, action=AuditAction.LOGIN, entity_type="auth", entity_id=str(user.id), request=request)
+    touch_sync_state(db)
     db.commit()
 
     response.set_cookie(
@@ -169,6 +171,7 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
         user_agent=request.headers.get("user-agent"),
         created_at=utcnow(),
     ))
+    touch_sync_state(db)
     db.commit()
     response.set_cookie("refresh_token", new_refresh, **_refresh_cookie_settings(request))
     from app.api.deps import effective_permissions
@@ -189,6 +192,7 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db), 
             session.revoked_at = utcnow()
     user = db.get(AppUser, current.id)
     _audit(db, actor=user, action=AuditAction.LOGOUT, entity_type="auth", entity_id=str(current.id), request=request)
+    touch_sync_state(db)
     db.commit()
     response.delete_cookie("refresh_token", path=REFRESH_COOKIE_PATH)
     return {"ok": True}
@@ -204,7 +208,7 @@ def me(db: Session = Depends(get_db), current: CurrentUser = Depends(get_current
         "id": str(current.id),
         "email": current.email,
         "fullName": current.full_name,
-        "role": current.role.value,
+        "role": current.role,
         "employeeId": emp_code,
         "permissions": sorted(current.permissions),
     }

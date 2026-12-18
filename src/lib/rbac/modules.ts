@@ -15,6 +15,7 @@ export type ModuleDef = {
   permissions: ModulePermissionDef[];
   // which permission gates visibility in sidebar/route access
   viewKey?: string;
+  superuserOnly?: boolean;
 };
 
 export const PERMISSION_ACTIONS: { action: PermissionAction; label: string }[] = [
@@ -28,53 +29,14 @@ export const PERMISSION_ACTIONS: { action: PermissionAction; label: string }[] =
 
 // Canonical module catalog. Keep in sync with actual sidebar routes and backend permission keys.
 // "key" values must match rows in the permissions table.
+// Navigation order here is the source of truth for sidebar and Users & Roles module ordering.
 export const RBAC_MODULES: ModuleDef[] = [
-  {
-    id: "overview",
-    label: "Overview",
-    route: "/",
-    description: "Portfolio health and KPI cockpit",
-    section: "Command",
-    viewKey: "projects.read",
-    permissions: [
-      { action: "view", label: "View", key: "projects.read" },
-      { action: "export", label: "Export", key: "reports.export" },
-    ],
-  },
-  {
-    id: "projects",
-    label: "Projects",
-    route: "/projects",
-    description: "Delivery detail and ETA tracking",
-    section: "Command",
-    viewKey: "projects.read",
-    permissions: [
-      { action: "view", label: "View", key: "projects.read" },
-      { action: "create", label: "Create", key: "projects.write" },
-      { action: "edit", label: "Edit", key: "projects.write" },
-      { action: "delete", label: "Delete", key: "projects.delete" },
-      { action: "export", label: "Export", key: "projects.export" },
-    ],
-  },
-  {
-    id: "alerts",
-    label: "Alerts & Issues",
-    route: "/alerts",
-    description: "Signals, ownership and resolution",
-    section: "Command",
-    viewKey: "alerts.read",
-    permissions: [
-      { action: "view", label: "View", key: "alerts.read" },
-      { action: "edit", label: "Edit", key: "alerts.write" },
-      { action: "approve", label: "Approve", key: "alerts.write" },
-    ],
-  },
   {
     id: "workforce",
     label: "Workforce",
     route: "/workforce",
     description: "FTE, contract and designation mix",
-    section: "People & capacity",
+    section: "Navigation",
     viewKey: "employees.read",
     permissions: [
       { action: "view", label: "View", key: "employees.read" },
@@ -84,11 +46,24 @@ export const RBAC_MODULES: ModuleDef[] = [
     ],
   },
   {
+    id: "alerts",
+    label: "Contract Alerts",
+    route: "/alerts",
+    description: "Signals, ownership and resolution",
+    section: "Navigation",
+    viewKey: "alerts.read",
+    permissions: [
+      { action: "view", label: "View", key: "alerts.read" },
+      { action: "edit", label: "Edit", key: "alerts.write" },
+      { action: "approve", label: "Approve", key: "alerts.write" },
+    ],
+  },
+  {
     id: "employees",
-    label: "Employee Directory",
+    label: "Workforce Dump",
     route: "/employees",
     description: "People profiles and movements",
-    section: "People & capacity",
+    section: "Navigation",
     viewKey: "employees.read",
     permissions: [
       { action: "view", label: "View", key: "employees.read" },
@@ -99,39 +74,11 @@ export const RBAC_MODULES: ModuleDef[] = [
     ],
   },
   {
-    id: "exited-employees",
-    label: "Exited Employees",
-    route: "/exited-employees",
-    description: "Exited employee records and import history",
-    section: "People & capacity",
-    viewKey: "exited_employees.read",
-    permissions: [
-      { action: "view", label: "View", key: "exited_employees.read" },
-      { action: "create", label: "Create", key: "exited_employees.write" },
-      { action: "edit", label: "Edit", key: "exited_employees.write" },
-      { action: "export", label: "Export", key: "exited_employees.export" },
-    ],
-  },
-  {
-    id: "employment-lifecycle",
-    label: "Employment Lifecycle",
-    route: "/employment-lifecycle",
-    description: "Manager project grading and performance reviews",
-    section: "People & capacity",
-    viewKey: "evaluations.read",
-    permissions: [
-      { action: "view", label: "View", key: "evaluations.read" },
-      { action: "create", label: "Create", key: "evaluations.write" },
-      { action: "edit", label: "Edit", key: "evaluations.write" },
-      { action: "approve", label: "Approve", key: "evaluations.admin" },
-    ],
-  },
-  {
     id: "grading",
-    label: "Grading",
+    label: "Grading Scale",
     route: "/grading",
     description: "Manager project-wise employee grading",
-    section: "People & capacity",
+    section: "Navigation",
     viewKey: "evaluations.read",
     permissions: [
       { action: "view", label: "View", key: "evaluations.read" },
@@ -141,15 +88,44 @@ export const RBAC_MODULES: ModuleDef[] = [
     ],
   },
   {
-    id: "settings",
-    label: "Settings",
-    route: "/settings",
-    description: "Notifications and data controls",
-    section: "Workspace",
-    viewKey: "settings.read",
+    id: "grade-history",
+    label: "Employee Grade History",
+    route: "/grade-history",
+    description: "Centralized audit record of all manager grading submissions",
+    section: "Navigation",
+    viewKey: "evaluations.admin",
+    superuserOnly: true,
     permissions: [
-      { action: "view", label: "View", key: "settings.read" },
-      { action: "edit", label: "Edit", key: "settings.write" },
+      { action: "view", label: "View", key: "evaluations.admin" },
+      { action: "export", label: "Export", key: "evaluations.admin" },
+    ],
+  },
+  {
+    id: "employment-lifecycle",
+    label: "Employment Lifecycle",
+    route: "/employment-lifecycle",
+    description: "Manager project grading and performance reviews",
+    section: "Navigation",
+    viewKey: "evaluations.read",
+    permissions: [
+      { action: "view", label: "View", key: "evaluations.read" },
+      { action: "create", label: "Create", key: "evaluations.write" },
+      { action: "edit", label: "Edit", key: "evaluations.write" },
+      { action: "approve", label: "Approve", key: "evaluations.admin" },
+    ],
+  },
+  {
+    id: "exited-employees",
+    label: "Exited Employees",
+    route: "/exited-employees",
+    description: "Exited employee records and import history",
+    section: "Navigation",
+    viewKey: "exited_employees.read",
+    permissions: [
+      { action: "view", label: "View", key: "exited_employees.read" },
+      { action: "create", label: "Create", key: "exited_employees.write" },
+      { action: "edit", label: "Edit", key: "exited_employees.write" },
+      { action: "export", label: "Export", key: "exited_employees.export" },
     ],
   },
   {
@@ -157,7 +133,7 @@ export const RBAC_MODULES: ModuleDef[] = [
     label: "Users & Roles",
     route: "/users",
     description: "User management and permissions",
-    section: "Admin",
+    section: "Navigation",
     viewKey: "users.read",
     permissions: [
       { action: "view", label: "View", key: "users.read" },
@@ -171,11 +147,23 @@ export const RBAC_MODULES: ModuleDef[] = [
     label: "Audit Log",
     route: "/audit",
     description: "System activity and change history",
-    section: "Admin",
+    section: "Navigation",
     viewKey: "audit.read",
     permissions: [
       { action: "view", label: "View", key: "audit.read" },
       { action: "export", label: "Export", key: "audit.export" },
+    ],
+  },
+  {
+    id: "settings",
+    label: "Settings",
+    route: "/settings",
+    description: "Notifications and data controls",
+    section: "Navigation",
+    viewKey: "settings.read",
+    permissions: [
+      { action: "view", label: "View", key: "settings.read" },
+      { action: "edit", label: "Edit", key: "settings.write" },
     ],
   },
 ];
