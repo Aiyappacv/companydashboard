@@ -28,23 +28,22 @@ def _has_column(inspector, table: str, column: str) -> bool:
 
 
 def upgrade() -> None:
-    bind = op.get_bind()
-    inspector = sa.inspect(bind)
-
-    # 1) roles table
-    if not _has_table(inspector, "roles"):
-        op.create_table(
-            "roles",
-            sa.Column("key", sa.String(length=64), primary_key=True, nullable=False),
-            sa.Column("name", sa.String(length=80), nullable=False),
-            sa.Column("description", sa.Text(), nullable=True),
-            sa.Column("is_system", sa.Boolean(), nullable=False, server_default=sa.text("false")),
-            sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("true")),
-            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
-            sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")),
-            sa.Column("created_by_user_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("app_users.id", ondelete="SET NULL"), nullable=True),
-            sa.UniqueConstraint("name", name="uq_roles_name"),
+    # Idempotent and offline-SQL friendly (no inspector). Safe for DBs that were
+    # partially bootstrapped via SQLAlchemy metadata/create_all.
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS roles (
+            key VARCHAR(64) PRIMARY KEY,
+            name VARCHAR(80) NOT NULL UNIQUE,
+            description TEXT NULL,
+            is_system BOOLEAN NOT NULL DEFAULT false,
+            is_active BOOLEAN NOT NULL DEFAULT true,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            created_by_user_id UUID NULL REFERENCES app_users(id) ON DELETE SET NULL
         )
+        """
+    )
 
     # 2) seed system roles (idempotent)
     op.execute(
@@ -60,29 +59,60 @@ def upgrade() -> None:
     )
 
     # 3) Convert role_permissions.role from enum to varchar and FK to roles.key
-    if _has_table(inspector, "role_permissions"):
-        # drop old PK if needed by recreating column type safely
-        op.execute("ALTER TABLE role_permissions ALTER COLUMN role TYPE VARCHAR(64) USING role::text")
-        # add FK if not exists
-        op.execute(
-            """
-            DO $$
-            BEGIN
-              IF NOT EXISTS (
-                SELECT 1 FROM pg_constraint WHERE conname = 'fk_role_permissions_role_roles'
-              ) THEN
-                ALTER TABLE role_permissions
-                ADD CONSTRAINT fk_role_permissions_role_roles
-                FOREIGN KEY (role) REFERENCES roles(key) ON DELETE CASCADE;
-              END IF;
-            END $$;
-            """
-        )
+    op.execute(
+        """
+        DO $$
+        BEGIN
+          IF EXISTS (
+            SELECT 1
+            FROM information_schema.tables
+            WHERE table_schema = 'public' AND table_name = 'role_permissions'
+          ) AND EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'role_permissions'
+              AND column_name = 'role'
+              AND NOT (data_type = 'character varying' AND character_maximum_length = 64)
+          ) THEN
+            ALTER TABLE role_permissions ALTER COLUMN role TYPE VARCHAR(64) USING role::text;
+          END IF;
+        END $$;
+        """
+    )
+    op.execute(
+        """
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='role_permissions')
+             AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_role_permissions_role_roles') THEN
+            ALTER TABLE role_permissions
+            ADD CONSTRAINT fk_role_permissions_role_roles
+            FOREIGN KEY (role) REFERENCES roles(key) ON DELETE CASCADE;
+          END IF;
+        END $$;
+        """
+    )
 
     # 4) Convert app_users.role from enum to varchar
-    if _has_table(inspector, "app_users") and _has_column(inspector, "app_users", "role"):
-        op.execute("ALTER TABLE app_users ALTER COLUMN role TYPE VARCHAR(64) USING role::text")
-        op.execute("ALTER TABLE app_users ALTER COLUMN role SET DEFAULT 'VIEWER'")
+    op.execute(
+        """
+        DO $$
+        BEGIN
+          IF EXISTS (
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = 'app_users'
+              AND column_name = 'role'
+              AND NOT (data_type = 'character varying' AND character_maximum_length = 64)
+          ) THEN
+            ALTER TABLE app_users ALTER COLUMN role TYPE VARCHAR(64) USING role::text;
+          END IF;
+        END $$;
+        """
+    )
+    op.execute("ALTER TABLE IF EXISTS app_users ALTER COLUMN role SET DEFAULT 'VIEWER'")
 
     # 5) Ensure permissions catalog rows exist (idempotent)
     perms = [

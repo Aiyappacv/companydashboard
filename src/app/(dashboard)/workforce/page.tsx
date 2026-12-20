@@ -47,7 +47,7 @@ type ProjectHeadcountColumn = { id: string; key: string; label: string; dataType
 
 export default function WorkforcePage() {
   const { model, projectsById, resetFilters, refresh, loading: dashboardLoading, error: dashboardError } = useDashboard();
-  const { hasPermission } = useAuth();
+  const { hasPermission, user, loading: authLoading } = useAuth();
   const canEditProjectHeadcount = hasPermission("projects.write");
   const [selectedEmployee, setSelectedEmployee] = React.useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
@@ -355,6 +355,7 @@ export default function WorkforcePage() {
   );
 
   const loadProjectHeadcount = React.useCallback(async () => {
+    if (authLoading || !user) return;
     try {
       const res = await apiFetch<{ data: { items: ProjectHeadcountRow[]; customColumns?: ProjectHeadcountColumn[]; headcountSource?: string } }>("/workforce/project-headcount");
       setPhRows(res.data.items || []);
@@ -363,9 +364,10 @@ export default function WorkforcePage() {
       setPhRows([]);
       setPhColumns([]);
     }
-  }, []);
+  }, [authLoading, user]);
 
   React.useEffect(() => {
+    if (authLoading || !user) return;
     let cancelled = false;
     (async () => {
       try {
@@ -379,7 +381,7 @@ export default function WorkforcePage() {
       }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [authLoading, user]);
 
   // Real-time sync: refresh project headcount whenever dashboard data refreshes
   // (employee import/add/edit/delete/status/assignment changes trigger dashboard refresh).

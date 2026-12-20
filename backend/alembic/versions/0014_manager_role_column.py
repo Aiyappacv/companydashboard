@@ -1,7 +1,7 @@
 """add manager_role column to employees
 
 Revision ID: 0014_manager_role_column
-Revises: 0013_rbac_roles_and_custom_permissions
+Revises: 0013_rbac_roles_custom_permissions
 Create Date: 2026-12-18 00:00:00
 
 Additive and idempotent: production may be missing this column when schema was
@@ -10,7 +10,7 @@ managed by Alembic (serverless skips create_all). Existing data is preserved.
 from alembic import op
 
 revision = "0014_manager_role_column"
-down_revision = "0013_rbac_roles_and_custom_permissions"
+down_revision = "0013_rbac_roles_custom_permissions"
 branch_labels = None
 depends_on = None
 

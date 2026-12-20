@@ -4,7 +4,7 @@ import os
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 _TRUE_VALUES = {"1", "true", "t", "yes", "y", "on"}
@@ -21,6 +21,9 @@ _DEFAULT_CORS_ORIGINS = [
 _DEFAULT_CORS_ORIGIN_REGEX = r"https://companydashboard(?:-[a-z0-9-]+)*\.vercel\.app"
 
 
+LOCAL_DEV_DATABASE_URL = "postgresql+psycopg://postgres:postgres@localhost:5432/company_db"
+
+
 def normalize_database_url(url: str) -> str:
     """Force the psycopg 3 driver for plain PostgreSQL URLs.
 
@@ -29,6 +32,7 @@ def normalize_database_url(url: str) -> str:
     project installs ``psycopg[binary]`` v3, so make the driver explicit while
     leaving URLs that already name a driver untouched.
     """
+    url = (url or "").strip()
     if url.startswith("postgres://"):
         return "postgresql+psycopg://" + url[len("postgres://") :]
     if url.startswith("postgresql://"):
@@ -42,7 +46,9 @@ class Settings(BaseSettings):
     )
 
     environment: str = "local"
-    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/company_db"
+    # Local development default only. Production/Vercel must provide DATABASE_URL
+    # via platform environment variables (never local fallback).
+    database_url: str = LOCAL_DEV_DATABASE_URL
     jwt_secret: str = "dev-only-change-me-please-32-characters"
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 30
@@ -106,6 +112,36 @@ class Settings(BaseSettings):
     def is_serverless(self) -> bool:
         """True inside the Vercel Python runtime, including preview deployments."""
         return os.environ.get("VERCEL") == "1"
+
+    @property
+    def is_deployed_runtime(self) -> bool:
+        """True for Vercel/production-style deployments (no local DB fallback)."""
+        return self.is_production or self.is_serverless or bool(os.environ.get("VERCEL_ENV", "").strip())
+
+    @model_validator(mode="after")
+    def validate_runtime_database_url(self) -> "Settings":
+        db = (self.database_url or "").strip()
+        if not db:
+            if self.is_deployed_runtime:
+                raise ValueError(
+                    "DATABASE_URL is required for production/Vercel deployments. "
+                    "Set DATABASE_URL to the Neon PostgreSQL connection string in the hosting platform environment variables."
+                )
+            raise ValueError(
+                "DATABASE_URL is required. For local development, set DATABASE_URL in backend/.env "
+                "(e.g. postgresql+psycopg://postgres:<password>@localhost:5432/company_db)."
+            )
+
+        # Never fall back to local DB in deployed runtimes.
+        if self.is_deployed_runtime:
+            lowered = db.lower()
+            is_local_host = any(h in lowered for h in ("@localhost", "@127.0.0.1", "@0.0.0.0", "@host.docker.internal"))
+            if db == LOCAL_DEV_DATABASE_URL or is_local_host:
+                raise ValueError(
+                    "DATABASE_URL points to a local/default database in a production/Vercel runtime. "
+                    "Set DATABASE_URL to the Neon PostgreSQL connection string in the hosting platform environment variables."
+                )
+        return self
 
 
 @lru_cache

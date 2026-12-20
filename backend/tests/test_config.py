@@ -49,3 +49,32 @@ def test_plain_postgres_urls_use_psycopg3_driver():
         normalize_database_url("postgresql+psycopg://u:p@host/db")
         == "postgresql+psycopg://u:p@host/db"
     )
+
+
+def test_local_default_database_is_used_only_for_local_runtime(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
+    settings = Settings(_env_file=None, environment="local")
+    assert settings.database_url.endswith("/company_db")
+
+
+def test_production_runtime_requires_database_url(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    try:
+        Settings(_env_file=None, environment="production", database_url="")
+        assert False, "expected ValueError"
+    except ValueError as e:
+        assert "DATABASE_URL is required" in str(e)
+
+
+def test_vercel_runtime_rejects_local_default_database(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
+    try:
+        Settings(_env_file=None, environment="local")
+        assert False, "expected ValueError"
+    except ValueError as e:
+        assert "local/default database" in str(e).lower() or "points to a local" in str(e).lower()

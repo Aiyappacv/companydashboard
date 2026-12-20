@@ -28,12 +28,12 @@ from app.services.seed_service import seed_if_empty
 
 
 def _ensure_runtime_schema_compat(db) -> None:
-    """Idempotent additive schema guards for known production drift.
+    """Idempotent additive schema guards for local/dev bootstrapping only.
 
-    Production schema changes should be applied via Alembic, but serverless
-    deployments skip create_all and may be missing additive columns if a
-    migration was not run. These guards are safe (ADD COLUMN IF NOT EXISTS /
-    CREATE INDEX IF NOT EXISTS) and prevent avoidable 500s on ORM reads.
+    These statements take DDL locks even when the object already exists. Running
+    them on every serverless cold start can deadlock against live reads, so
+    deployed environments must apply schema changes through reviewed Alembic
+    migrations instead.
     """
     bind = db.get_bind()
     if bind is None or bind.dialect.name != "postgresql":
@@ -121,14 +121,16 @@ async def lifespan(_app: FastAPI):
     # Create tables for local/dev convenience only. On Vercel every cold start
     # would otherwise issue DDL against the production database; schema changes
     # there are applied with Alembic during release instead.
-    if not settings.is_serverless:
+    if not settings.is_deployed_runtime:
         Base.metadata.create_all(bind=engine)
-    # Additive compatibility guards (safe/idempotent) before ORM-heavy paths.
-    db = SessionLocal()
-    try:
-        _ensure_runtime_schema_compat(db)
-    finally:
-        db.close()
+    # Additive compatibility guards are for local/dev only. On Vercel they run
+    # on every cold start and their DDL locks can deadlock live ORM reads.
+    if not settings.is_deployed_runtime:
+        db = SessionLocal()
+        try:
+            _ensure_runtime_schema_compat(db)
+        finally:
+            db.close()
     # Ensure RBAC catalog/roles exist (idempotent). Safe for both local and deployed envs.
     db = SessionLocal()
     try:
