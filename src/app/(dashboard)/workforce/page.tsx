@@ -255,6 +255,14 @@ export default function WorkforcePage() {
   }, [employmentGroupEmployees, employmentGroupTitle, employmentGroupFileSlug]);
 
   type ProjectHeadcountRow = { id: string; sno: number; projectName: string; headCount: number | null; startDate: string | null; endDate: string | null; stage: string | null; actionNeeded: string | null; sourceSheet?: string | null; hasMetadata?: boolean; headcountSource?: string; duplicateAllocationCount?: number; projectNameNormalized?: string; customFields?: Record<string, string | null> };
+  type ProjectHeadcountMetadataPatch = {
+    projectName: string;
+    projectNameNormalized: string;
+    startDate?: string | null;
+    endDate?: string | null;
+    stage?: string | null;
+    actionNeeded?: string | null;
+  };
   type ProjectEmployeeBreakdownRow = { id: string; employeeId: string; employeeName: string; designation: string | null; workMode: string | null };
   const [phRows, setPhRows] = React.useState<ProjectHeadcountRow[]>([]);
   const [phColumns, setPhColumns] = React.useState<ProjectHeadcountColumn[]>([]);
@@ -456,27 +464,50 @@ export default function WorkforcePage() {
     const entries = Object.entries(phDraft);
     const customEntries = Object.entries(phCustomDraft).filter(([, v]) => Object.keys(v || {}).length > 0);
     if (entries.length === 0 && customEntries.length === 0) { setPhEditing(false); return; }
+
+    for (const [id, patch] of entries) {
+      const label = phRows.find((r) => r.id === id)?.projectName || "this project";
+      for (const field of ["startDate", "endDate"] as const) {
+        const value = patch[field];
+        if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+          toast.error("Invalid date", { description: `${field} for ${label} must use YYYY-MM-DD.` });
+          return;
+        }
+      }
+      if (patch.stage && patch.stage.length > 120) {
+        toast.error("Stage is too long", { description: `Stage for ${label} must be 120 characters or fewer.` });
+        return;
+      }
+    }
+
     setPhSaving(true);
     try {
+      // Metadata is upserted by normalized project name so employee-only projects
+      // (which do not have a metadata row yet) behave the same as workbook rows.
+      // Head Count is derived from Workforce Dump and is never sent here.
+      const items: ProjectHeadcountMetadataPatch[] = [];
       for (const [id, patch] of entries) {
         const row = phRows.find((r) => r.id === id);
-        // Head count is derived from Workforce Dump; only metadata is editable.
-        if (row && row.hasMetadata === false) {
-          continue; // employee-only project (no metadata row to persist)
-        }
-        const payload: Record<string, unknown> = {};
-        // Project name is directory-derived and not editable in this table.
-        // headCount intentionally ignored (derived from Workforce Dump)
-        if (patch.startDate !== undefined) payload.startDate = patch.startDate || null;
-        if (patch.endDate !== undefined) payload.endDate = patch.endDate || null;
-        if (patch.stage !== undefined) payload.stage = patch.stage;
-        if (patch.actionNeeded !== undefined) payload.actionNeeded = patch.actionNeeded;
-        if (Object.keys(payload).length === 0) continue;
-        await apiFetch(`/workforce/project-headcount/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+        if (!row) continue;
+        const item: ProjectHeadcountMetadataPatch = {
+          projectName: row.projectName,
+          projectNameNormalized: row.projectNameNormalized || row.projectName,
+        };
+        if (patch.startDate !== undefined) item.startDate = patch.startDate || null;
+        if (patch.endDate !== undefined) item.endDate = patch.endDate || null;
+        if (patch.stage !== undefined) item.stage = patch.stage;
+        if (patch.actionNeeded !== undefined) item.actionNeeded = patch.actionNeeded;
+        if (Object.keys(item).length > 2) items.push(item);
+      }
+      if (items.length > 0) {
+        await apiFetch("/workforce/project-headcount/metadata", {
+          method: "PATCH",
+          body: JSON.stringify({ items }),
+        });
       }
 
       if (customEntries.length > 0) {
-        const items = customEntries.map(([id, values]) => {
+        const customItems = customEntries.map(([id, values]) => {
           const row = phRows.find((r) => r.id === id);
           return {
             projectName: row?.projectName || "",
@@ -484,10 +515,10 @@ export default function WorkforcePage() {
             values,
           };
         }).filter((it) => it.projectName || it.projectNameNormalized);
-        if (items.length > 0) {
+        if (customItems.length > 0) {
           await apiFetch("/workforce/project-headcount/custom-values", {
             method: "PATCH",
-            body: JSON.stringify({ items }),
+            body: JSON.stringify({ items: customItems }),
           });
         }
       }
@@ -1344,16 +1375,16 @@ export default function WorkforcePage() {
                             {(r.headCount ?? 0)}
                           </td>
                           <td className="px-3 py-2 text-muted-foreground min-w-[130px]">
-                            {phEditing && r.hasMetadata !== false ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.startDate ?? ""} onChange={(e) => updatePhDraft(r.id, { startDate: e.target.value || null })} /> : (r.startDate ?? "—")}
+                            {phEditing ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.startDate ?? ""} onChange={(e) => updatePhDraft(r.id, { startDate: e.target.value || null })} /> : (r.startDate ?? "—")}
                           </td>
                           <td className="px-3 py-2 text-muted-foreground min-w-[130px]">
-                            {phEditing && r.hasMetadata !== false ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.endDate ?? ""} onChange={(e) => updatePhDraft(r.id, { endDate: e.target.value || null })} /> : (r.endDate ?? "—")}
+                            {phEditing ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.endDate ?? ""} onChange={(e) => updatePhDraft(r.id, { endDate: e.target.value || null })} /> : (r.endDate ?? "—")}
                           </td>
                           <td className="px-3 py-2 text-muted-foreground min-w-[150px]">
-                            {phEditing && r.hasMetadata !== false ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.stage ?? ""} onChange={(e) => updatePhDraft(r.id, { stage: e.target.value })} /> : (r.stage || "—")}
+                            {phEditing ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.stage ?? ""} maxLength={120} onChange={(e) => updatePhDraft(r.id, { stage: e.target.value })} /> : (r.stage || "—")}
                           </td>
                           <td className="px-3 py-2 text-muted-foreground min-w-[260px]">
-                            {phEditing && r.hasMetadata !== false ? <input className="h-8 w-full min-w-[240px] rounded-md border border-input bg-background px-2 text-xs" value={v.actionNeeded ?? ""} onChange={(e) => updatePhDraft(r.id, { actionNeeded: e.target.value })} /> : <span className="block whitespace-normal break-words" title={r.actionNeeded || ""}>{r.actionNeeded || "—"}</span>}
+                            {phEditing ? <input className="h-8 w-full min-w-[240px] rounded-md border border-input bg-background px-2 text-xs" value={v.actionNeeded ?? ""} onChange={(e) => updatePhDraft(r.id, { actionNeeded: e.target.value })} /> : <span className="block whitespace-normal break-words" title={r.actionNeeded || ""}>{r.actionNeeded || "—"}</span>}
                           </td>
                           {phColumns.map((col) => {
                             const saved = r.customFields?.[col.key] ?? "";

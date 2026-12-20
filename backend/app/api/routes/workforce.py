@@ -1395,6 +1395,30 @@ class ProjectHeadcountUpdateIn(BaseModel):
     actionNeeded: str | None = None
 
 
+class ProjectHeadcountMetadataItem(BaseModel):
+    projectName: str = ""
+    projectNameNormalized: str | None = None
+    startDate: str | None = None
+    endDate: str | None = None
+    stage: str | None = None
+    actionNeeded: str | None = None
+
+    model_config = {"extra": "ignore"}
+
+
+class ProjectHeadcountMetadataIn(BaseModel):
+    items: list[ProjectHeadcountMetadataItem] = []
+
+
+def _parse_metadata_date(value: str | None, field: str) -> date | None:
+    if value is None or not value.strip():
+        return None
+    try:
+        return date.fromisoformat(value.strip()[:10])
+    except ValueError:
+        raise HTTPException(status_code=422, detail=f"{field} must be a valid YYYY-MM-DD date")
+
+
 class ProjectHeadcountColumnCreateIn(BaseModel):
     label: str
     dataType: Literal["text", "number", "date", "dropdown"] = "text"
@@ -1582,6 +1606,95 @@ def save_project_headcount_custom_values(
     touch_sync_state(db)
     db.commit()
     return {"data": {"updated": updated, "ignored": ignored}}
+
+
+@router.patch("/workforce/project-headcount/metadata")
+def save_project_headcount_metadata(
+    payload: ProjectHeadcountMetadataIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permissions("projects.write")),
+):
+    """Upsert editable project metadata by normalized project name.
+
+    Employee-derived projects may not have a project_headcount_rows record yet.
+    This endpoint creates that metadata record when needed; head count remains
+    derived from the Employee Directory and is never written here.
+    """
+    items = payload.items or []
+    if not items:
+        return {"data": {"updated": 0, "ignored": 0, "items": []}}
+
+    # Match the overview query: first row per normalized name in project-name order.
+    by_norm: dict[str, ProjectHeadcountRow] = {}
+    for row in list_project_headcount_rows(db):
+        norm = (row.project_name_normalized or _norm_project_name(row.project_name)).strip().casefold()
+        if norm and norm not in by_norm:
+            by_norm[norm] = row
+
+    updated_rows: list[ProjectHeadcountRow] = []
+    ignored = 0
+    for item in items:
+        norm = _norm_project_name(item.projectNameNormalized or item.projectName)
+        if not norm:
+            ignored += 1
+            continue
+
+        row = by_norm.get(norm)
+        created = row is None
+        if created:
+            display_name = " ".join((item.projectName or norm).split())[:255]
+            row = ProjectHeadcountRow(
+                id=uuid.uuid4(),
+                project_name=display_name,
+                project_name_normalized=norm[:255],
+                head_count=None,
+                source_sheet=CANONICAL_SOURCE_SHEET,
+            )
+            db.add(row)
+            by_norm[norm] = row
+
+        before = (row.start_date, row.end_date, row.stage, row.action_needed)
+        if "startDate" in item.model_fields_set:
+            row.start_date = _parse_metadata_date(item.startDate, "startDate")
+        if "endDate" in item.model_fields_set:
+            row.end_date = _parse_metadata_date(item.endDate, "endDate")
+        if "stage" in item.model_fields_set:
+            row.stage = (item.stage or "").strip()[:120] or None
+        if "actionNeeded" in item.model_fields_set:
+            row.action_needed = (item.actionNeeded or "").strip() or None
+            if row.action_needed:
+                row.action_needed_is_manual = True
+        after = (row.start_date, row.end_date, row.stage, row.action_needed)
+        if created or before != after:
+            updated_rows.append(row)
+
+    if updated_rows:
+        db.add(AuditLog(
+            actor_user_id=current.id,
+            actor_email=current.email,
+            action=AuditAction.UPDATE,
+            entity_type="project_headcount_row",
+            entity_id="bulk-metadata",
+            new_values={
+                "updated": len(updated_rows),
+                "projectNames": [r.project_name for r in updated_rows],
+            },
+            created_at=utcnow(),
+            ip_address=request.client.host if request and request.client else None,
+            user_agent=request.headers.get("user-agent") if request else None,
+        ))
+        touch_sync_state(db)
+    db.commit()
+    for row in updated_rows:
+        db.refresh(row)
+    return {
+        "data": {
+            "updated": len(updated_rows),
+            "ignored": ignored,
+            "items": [serialize_project_headcount_row(row, 0) for row in updated_rows],
+        }
+    }
 
 
 @router.patch("/workforce/project-headcount/{row_id}")
