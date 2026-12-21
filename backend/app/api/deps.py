@@ -11,7 +11,7 @@ from app.core.security import decode_token
 from app.db.session import get_db
 from app.models import AppUser, Permission, RolePermission, UserPermissionOverride
 from app.models.enums import PermissionEffect
-from app.services.rbac_service import effective_permissions as compute_effective_permissions, ensure_rbac_schema
+from app.services.rbac_service import PERMISSION_CATALOG, effective_permissions as compute_effective_permissions, ensure_rbac_schema
 
 
 @dataclass
@@ -59,7 +59,14 @@ def get_current_user(
     except Exception:
         db.rollback()
         # Continue with best-effort permission resolution; avoids blocking auth on bootstrap races.
-    perms = compute_effective_permissions(db, user)
+    try:
+        perms = compute_effective_permissions(db, user)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        perms = {str(p["key"]) for p in PERMISSION_CATALOG} if (user.role or "").upper() == "SUPERUSER" else set()
     request.state.user = user
     request.state.permissions = perms
     return CurrentUser(
@@ -74,8 +81,26 @@ def get_current_user(
 
 def effective_permissions(db: Session, user: AppUser) -> set[str]:
     # Backward-compatible wrapper used by auth routes.
-    ensure_rbac_schema(db)
-    return compute_effective_permissions(db, user)
+    # Must not break login/auth if RBAC schema bootstrap has drift/race issues in prod.
+    try:
+        with db.begin_nested():
+            ensure_rbac_schema(db)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+    try:
+        return compute_effective_permissions(db, user)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        # Never block login. Superuser gets code-defined catalog fallback; others fail closed.
+        if (user.role or "").upper() == "SUPERUSER":
+            return {str(p["key"]) for p in PERMISSION_CATALOG}
+        return set()
 
 
 def require_permissions(*keys: str):
