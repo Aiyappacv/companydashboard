@@ -14,6 +14,10 @@ branch_labels = None
 depends_on = None
 
 
+def _savepoint():
+    return op.get_bind().begin_nested()
+
+
 def upgrade() -> None:
     # Relax existing projects constraints for workbook imports
     with op.batch_alter_table("projects") as batch:
@@ -21,7 +25,8 @@ def upgrade() -> None:
                     "operations_manager_employee_id", "senior_manager_employee_id", "start_date", "end_date", "eta_date",
                     "project_aht_seconds", "actual_aht_seconds", "planned_production_units", "actual_production_units"]:
             try:
-                batch.alter_column(col, existing_type=sa.String(), nullable=True)
+                with _savepoint():
+                    batch.alter_column(col, existing_type=sa.String(), nullable=True)
             except Exception:
                 pass
     # Add workbook/source columns
@@ -81,7 +86,8 @@ def upgrade() -> None:
         name, typ = c[0], c[1]
         default = c[2] if len(c) > 2 else None
         try:
-            op.add_column("projects", sa.Column(name, typ, nullable=True, server_default=sa.text(str(default).lower()) if isinstance(default, bool) else None))
+            with _savepoint():
+                op.add_column("projects", sa.Column(name, typ, nullable=True, server_default=sa.text(str(default).lower()) if isinstance(default, bool) else None))
         except Exception:
             pass
 

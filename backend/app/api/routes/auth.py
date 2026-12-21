@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
@@ -26,6 +28,19 @@ from app.models.enums import AuditAction
 from app.schemas.auth import LoginRequest
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+logger = logging.getLogger(__name__)
+
+
+def _mask_email(email: str) -> str:
+    value = (email or "").strip()
+    if "@" not in value:
+        return "***"
+    local, domain = value.split("@", 1)
+    if len(local) <= 2:
+        masked_local = (local[:1] + "*") if local else "*"
+    else:
+        masked_local = local[0] + ("*" * (len(local) - 2)) + local[-1]
+    return f"{masked_local}@{domain}"
 
 REFRESH_COOKIE_PATH = "/api/v1/auth"
 
@@ -91,7 +106,19 @@ def _audit(db: Session, *, actor: AppUser | None, action: AuditAction, entity_ty
 def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     email = payload.email.lower().strip()
     user = db.execute(select(AppUser).where(AppUser.email == email, AppUser.deleted_at.is_(None))).scalar_one_or_none()
-    if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
+    if not user:
+        logger.warning("auth.login failed reason=user_not_found email=%s", _mask_email(email))
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+    if not user.is_active:
+        logger.warning("auth.login failed reason=inactive email=%s user_id=%s", _mask_email(email), user.id)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+    if not verify_password(payload.password, user.password_hash):
+        logger.warning(
+            "auth.login failed reason=password_mismatch email=%s user_id=%s hash_prefix=%s",
+            _mask_email(email),
+            user.id,
+            (user.password_hash or "")[:7],
+        )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
 
     token_id = str(__import__("uuid").uuid4())

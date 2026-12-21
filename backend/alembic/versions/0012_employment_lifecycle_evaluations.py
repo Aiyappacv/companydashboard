@@ -93,12 +93,24 @@ def upgrade() -> None:
         ON CONFLICT (key) DO NOTHING
         """
     )
-    op.execute("INSERT INTO role_permissions (role, permission_key) VALUES ('SUPERUSER','evaluations.read') ON CONFLICT DO NOTHING")
-    op.execute("INSERT INTO role_permissions (role, permission_key) VALUES ('SUPERUSER','evaluations.write') ON CONFLICT DO NOTHING")
-    op.execute("INSERT INTO role_permissions (role, permission_key) VALUES ('SUPERUSER','evaluations.admin') ON CONFLICT DO NOTHING")
-    op.execute("INSERT INTO role_permissions (role, permission_key) VALUES ('ADMIN','evaluations.read') ON CONFLICT DO NOTHING")
-    op.execute("INSERT INTO role_permissions (role, permission_key) VALUES ('ADMIN','evaluations.write') ON CONFLICT DO NOTHING")
-    op.execute("INSERT INTO role_permissions (role, permission_key) VALUES ('VIEWER','evaluations.read') ON CONFLICT DO NOTHING")
+    # Role grants are best-effort here; 0013 (RBAC) is the canonical grant source
+    # and will also grant these. Guard for fresh DB bootstrap where roles may not
+    # be seeded yet when this migration runs.
+    op.execute("""
+        INSERT INTO role_permissions (role, permission_key)
+        SELECT v.role_key, v.perm_key
+        FROM (VALUES
+            ('SUPERUSER','evaluations.read'),
+            ('SUPERUSER','evaluations.write'),
+            ('SUPERUSER','evaluations.admin'),
+            ('ADMIN','evaluations.read'),
+            ('ADMIN','evaluations.write'),
+            ('VIEWER','evaluations.read')
+        ) AS v(role_key, perm_key)
+        JOIN roles r ON r.key = v.role_key
+        JOIN permissions p ON p.key = v.perm_key
+        ON CONFLICT DO NOTHING
+    """)
 
 
 def downgrade() -> None:

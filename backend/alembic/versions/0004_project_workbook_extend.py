@@ -15,7 +15,8 @@ depends_on = None
 
 def _add_column(table, col):
     try:
-        op.add_column(table, col)
+        with op.get_bind().begin_nested():
+            op.add_column(table, col)
     except Exception:
         pass
 
