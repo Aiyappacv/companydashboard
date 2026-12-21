@@ -295,6 +295,7 @@ export default function WorkforcePage() {
   type ProjectEmployeeBreakdownRow = { id: string; employeeId: string; employeeName: string; designation: string | null; workMode: string | null };
   const [phRows, setPhRows] = React.useState<ProjectHeadcountRow[]>([]);
   const [phColumns, setPhColumns] = React.useState<ProjectHeadcountColumn[]>([]);
+  const [phError, setPhError] = React.useState<string | null>(null);
   const [phImporting, setPhImporting] = React.useState(false);
   const [phSearch, setPhSearch] = React.useState("");
   const [phStage, setPhStage] = React.useState("all");
@@ -396,12 +397,14 @@ export default function WorkforcePage() {
   const loadProjectHeadcount = React.useCallback(async () => {
     if (authLoading || !user) return;
     try {
+      setPhError(null);
       const res = await apiFetch<{ data: { items: ProjectHeadcountRow[]; customColumns?: ProjectHeadcountColumn[]; headcountSource?: string } }>("/workforce/project-headcount");
       setPhRows(res.data.items || []);
       setPhColumns((res.data.customColumns || []) as ProjectHeadcountColumn[]);
-    } catch {
-      setPhRows([]);
-      setPhColumns([]);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Failed to load project headcount";
+      setPhError(msg);
+      // Keep previous rows if any; don't pretend it's an empty dataset.
     }
   }, [authLoading, user]);
 
@@ -410,13 +413,18 @@ export default function WorkforcePage() {
     let cancelled = false;
     (async () => {
       try {
+        setPhError(null);
         const res = await apiFetch<{ data: { items: ProjectHeadcountRow[]; customColumns?: ProjectHeadcountColumn[]; headcountSource?: string } }>("/workforce/project-headcount");
         if (!cancelled) {
           setPhRows(res.data.items || []);
           setPhColumns((res.data.customColumns || []) as ProjectHeadcountColumn[]);
         }
-      } catch {
-        if (!cancelled) { setPhRows([]); setPhColumns([]); }
+      } catch (e) {
+        if (!cancelled) {
+          const msg = e instanceof Error ? e.message : "Failed to load project headcount";
+          setPhError(msg);
+          // Keep previous rows if any; don't pretend it's an empty dataset.
+        }
       }
     })();
     return () => { cancelled = true; };
@@ -1306,10 +1314,16 @@ export default function WorkforcePage() {
               </div>
             </div>
             {phImportMsg ? <div className="mb-2 rounded-md bg-muted/30 px-2.5 py-2 text-[10.5px] text-muted-foreground">{phImportMsg}</div> : null}
+            {phError ? (
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700">
+                <span>Could not load Project Headcount Overview: {phError}</span>
+                <button type="button" className="rounded border border-red-200 bg-white px-2 py-1 text-[10px] font-medium hover:bg-red-50" onClick={() => void loadProjectHeadcount()}>Retry</button>
+              </div>
+            ) : null}
             <div className="overflow-x-auto">
               {projectHeadcountRows.length === 0 ? (
                 <div className="px-2 py-6 text-center text-sm text-muted-foreground">
-                  {phRows.length === 0 ? "No project headcount records found. Import employee records with Current Project assignments (or import project metadata workbook) to populate this table." : "No projects match the current search/filter."}
+                  {phError ? "Data could not be loaded. Fix the API error above and retry." : (phRows.length === 0 ? "No project headcount records found. Import employee records with Current Project assignments (or import project metadata workbook) to populate this table." : "No projects match the current search/filter.")}
                 </div>
               ) : (
                 <table className="w-full text-xs" style={{ minWidth: `${860 + phColumns.length * 170}px` }}>

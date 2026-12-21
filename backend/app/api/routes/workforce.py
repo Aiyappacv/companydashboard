@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import date
 from decimal import Decimal
@@ -918,8 +919,35 @@ def _phc_normalize_positions(db: Session) -> list[ProjectHeadcountCustomColumn]:
 
 
 def _phc_list_columns(db: Session) -> list[ProjectHeadcountCustomColumn]:
-    cols = db.execute(select(ProjectHeadcountCustomColumn).order_by(ProjectHeadcountCustomColumn.position.asc(), ProjectHeadcountCustomColumn.created_at.asc(), ProjectHeadcountCustomColumn.label.asc())).scalars().all()
-    return _phc_display_order(cols)
+    try:
+        with db.begin_nested():
+            cols = db.execute(select(ProjectHeadcountCustomColumn).order_by(ProjectHeadcountCustomColumn.position.asc(), ProjectHeadcountCustomColumn.created_at.asc(), ProjectHeadcountCustomColumn.label.asc())).scalars().all()
+        return _phc_display_order(cols)
+    except Exception:
+        # Production schema drift (0018 not applied): load without anchor columns.
+        try:
+            from sqlalchemy import text as _text
+            with db.begin_nested():
+                rows = db.execute(_text(
+                    """
+                    select id, key, label, data_type, options_json, position, created_at, updated_at
+                    from project_headcount_custom_columns
+                    order by position asc, created_at asc, label asc
+                    """
+                )).mappings().all()
+            cols: list[ProjectHeadcountCustomColumn] = []
+            for r in rows:
+                c = ProjectHeadcountCustomColumn(
+                    id=r["id"], key=r["key"], label=r["label"], data_type=r["data_type"],
+                    options_json=r["options_json"] or [], position=r["position"] or 0,
+                )
+                # missing in prod schema before 0018
+                c.anchor_key = None
+                c.anchor_placement = "after"
+                cols.append(c)
+            return _phc_display_order(cols)
+        except Exception:
+            return []
 
 
 def _phc_serialize_column(col: ProjectHeadcountCustomColumn) -> dict[str, Any]:
@@ -1113,8 +1141,19 @@ def get_project_headcount_overview(db: Session = Depends(get_db), _user=Depends(
             seen.add(k)
             ordered_keys.append(k)
 
-    custom_columns = _phc_list_columns(db)
-    custom_values = _phc_values_for_columns(db, custom_columns)
+    try:
+        with db.begin_nested():
+            custom_columns = _phc_list_columns(db)
+            custom_values = _phc_values_for_columns(db, custom_columns)
+    except Exception:
+        # Prod schema may be missing custom-column anchor columns (0018). Degrade safely
+        # so real headcount data still loads; custom columns will appear once migrated.
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        custom_columns = []
+        custom_values = {}
 
     items: list[dict[str, Any]] = []
     total_headcount = 0
@@ -1696,7 +1735,45 @@ def create_project_headcount_column(
         user_agent=request.headers.get("user-agent") if request else None,
     ))
     touch_sync_state(db)
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        # Prod schema drift (0018 not applied): insert without anchor columns.
+        from sqlalchemy import text as _text
+        db.execute(_text(
+            """
+            insert into project_headcount_custom_columns (id, key, label, data_type, options_json, position, created_at, updated_at)
+            values (:id, :key, :label, :data_type, cast(:options_json as jsonb), :position, now(), now())
+            """
+        ), {
+            "id": str(col.id),
+            "key": col.key,
+            "label": col.label,
+            "data_type": col.data_type,
+            "options_json": json.dumps(col.options_json or []),
+            "position": int(col.position or 0),
+        })
+        # audit/sync best-effort after raw insert
+        try:
+            db.add(AuditLog(
+                actor_user_id=current.id,
+                actor_email=current.email,
+                action=AuditAction.CREATE,
+                entity_type="project_headcount_custom_column",
+                entity_id=str(col.id),
+                new_values={"label": label, "key": key, "dataType": data_type, "options": options, "anchorKey": None, "anchorPlacement": "after", "position": next_pos, "schemaFallback": True},
+                created_at=utcnow(),
+                ip_address=request.client.host if request and request.client else None,
+                user_agent=request.headers.get("user-agent") if request else None,
+            ))
+            touch_sync_state(db)
+        except Exception:
+            pass
+        db.commit()
+        col.anchor_key = None
+        col.anchor_placement = "after"
+        return {"data": _phc_serialize_column(col)}
     db.refresh(col)
     return {"data": _phc_serialize_column(col)}
 
@@ -1708,11 +1785,42 @@ def delete_project_headcount_column(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(require_permissions("projects.write")),
 ):
-    col = db.get(ProjectHeadcountCustomColumn, column_id)
+    try:
+        col = db.get(ProjectHeadcountCustomColumn, column_id)
+    except Exception:
+        db.rollback()
+        # schema drift fallback
+        from sqlalchemy import text as _text
+        row = db.execute(_text("select id,key,label,data_type,options_json,position from project_headcount_custom_columns where id=:id"), {"id": str(column_id)}).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Custom column not found")
+        col = ProjectHeadcountCustomColumn(id=row["id"], key=row["key"], label=row["label"], data_type=row["data_type"], options_json=row["options_json"] or [], position=row["position"] or 0)
+        col.anchor_key = None
+        col.anchor_placement = "after"
     if not col:
         raise HTTPException(status_code=404, detail="Custom column not found")
     payload = _phc_serialize_column(col)
-    db.delete(col)
+    try:
+        db.delete(col)
+    except Exception:
+        db.rollback()
+        from sqlalchemy import text as _text
+        db.execute(_text("delete from project_headcount_custom_values where column_id=:id"), {"id": str(column_id)})
+        db.execute(_text("delete from project_headcount_custom_columns where id=:id"), {"id": str(column_id)})
+        db.add(AuditLog(
+            actor_user_id=current.id,
+            actor_email=current.email,
+            action=AuditAction.DELETE,
+            entity_type="project_headcount_custom_column",
+            entity_id=str(column_id),
+            previous_values=payload,
+            created_at=utcnow(),
+            ip_address=request.client.host if request and request.client else None,
+            user_agent=request.headers.get("user-agent") if request else None,
+        ))
+        touch_sync_state(db)
+        db.commit()
+        return {"data": {"deleted": True, "id": str(column_id)}}
     db.add(AuditLog(
         actor_user_id=current.id,
         actor_email=current.email,
