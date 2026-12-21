@@ -21,13 +21,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 
 type GradingStatus = "NOT_STARTED" | "PENDING" | "SUBMITTED" | "SUPERUSER_EDITED";
-type ProjectRow = { projectId: string; projectUuid: string; projectName: string; projectStatusRaw?: string | null; completed: boolean; completionDate?: string | null; gradingStatus: GradingStatus | string; evaluationId?: string | null; canGrade?: boolean; evaluation?: Evaluation | null; };
+type ProjectRow = { projectId: string; projectUuid: string; projectName: string; projectStatusRaw?: string | null; completed: boolean; completionDate?: string | null; projectEndDate?: string | null; gradingOpensOn?: string | null; gradingClosesOn?: string | null; gradingWindowStatus?: "UPCOMING"|"OPEN"|"CLOSED"|"UNAVAILABLE"|string; gradingWindowLabel?: string | null; gradingWindowReason?: string | null; gradingStatus: GradingStatus | string; evaluationId?: string | null; canGrade?: boolean; evaluation?: Evaluation | null; };
 type EmployeeRow = { sNo: number; employeeId: string; employeeUuid: string; employeeName: string; currentProject?: string | null; designation?: string; role?: string; workMode?: string; workLocation?: string | null; manager?: string; officialEmail?: string | null; startDate?: string | null; endDate?: string | null; sapStatus?: string | null; language?: string | null; opsComments?: string | null; gradingStatus: GradingStatus; completedProjectCount: number; submittedCount: number; pendingCount: number; projects: ProjectRow[]; projectHistorySlots?: Record<string, string>; };
 type Evaluation = { id: string; employeeId: string; employeeName: string; projectId: string; projectName: string; projectCompletedDate?: string | null; managerName: string; overallGrade: number; overallFeedback?: string | null; status: string; submittedAt?: string | null; lastEditedAt?: string | null; lastEditReason?: string | null; submittedBy?: string | null; lastEditedBy?: string | null; };
 type ManagerDetail = { employeeId: string | null; employeeUuid?: string | null; name: string; email?: string | null; designation?: string | null; managerRole?: string | null; workMode?: string | null };
 type ManagerDirectoryResponse = { data: EmployeeRow[]; total: number; page: number; pageSize: number; filters: { projects: { id: string; name: string }[]; designations: string[] }; manager: ManagerDetail; scope?: "all_managers" | "manager"; };
-type ManagerDirectoryCard = ManagerDetail & { totalEmployees: number; totalProjects: number; pendingEmployees: number; gradedEmployees: number; projects: Array<{ projectId: string; projectUuid: string; projectName: string; completed: boolean; completionDate?: string | null; employeeCount: number; pendingCount: number; gradedCount: number; projectStatusRaw?: string | null }>; };
-type ManagerDirectoryApi = { data: ManagerDirectoryCard[]; total: number; filters: { projects: { id: string; name: string }[]; designations: string[] } };
+type ManagerDirectoryCard = ManagerDetail & { totalEmployees: number; totalProjects: number; pendingEmployees: number; gradedEmployees: number; projects: Array<{ projectId: string; projectUuid: string; projectName: string; completed: boolean; completionDate?: string | null; projectEndDate?: string | null; gradingOpensOn?: string | null; gradingClosesOn?: string | null; gradingWindowStatus?: string | null; gradingWindowLabel?: string | null; gradingWindowReason?: string | null; employeeCount: number; pendingCount: number; gradedCount: number; projectStatusRaw?: string | null }>; };
+type ManagerDirectoryApi = { data: ManagerDirectoryCard[]; total: number; summary?: { totalManagers: number; totalEmployees: number; pendingEmployees: number; gradedEmployees: number }; filters: { projects: { id: string; name: string }[]; designations: string[] } };
 
 const GRADE_LABELS: Record<number, string> = { 1: "Needs Significant Improvement", 2: "Needs Improvement", 3: "Meets Expectations", 4: "Exceeds Expectations", 5: "Outstanding" };
 function statusBadge(status: string) {
@@ -40,7 +40,31 @@ function statusBadge(status: string) {
   const v = map[status] || { label: status, className: "" };
   return <Badge variant="outline" className={cn("font-medium", v.className)}>{v.label}</Badge>;
 }
-function fmtDate(v?: string | null) { if (!v) return "—"; const d = new Date(v); if (Number.isNaN(d.getTime())) return v; return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }); }
+
+function windowBadge(status?: string | null) {
+  const s = String(status || "").toUpperCase();
+  const map: Record<string, { label: string; className: string }> = {
+    UPCOMING: { label: "Upcoming", className: "bg-slate-100 text-slate-700 border-slate-200" },
+    OPEN: { label: "Open", className: "bg-emerald-100 text-emerald-800 border-emerald-200" },
+    CLOSED: { label: "Closed", className: "bg-rose-100 text-rose-800 border-rose-200" },
+    UNAVAILABLE: { label: "Unavailable", className: "bg-amber-100 text-amber-800 border-amber-200" },
+  };
+  const v = map[s];
+  if (!v) return null;
+  return <Badge variant="outline" className={cn("font-medium", v.className)}>{v.label}</Badge>;
+}
+function fmtDate(v?: string | null) {
+  if (!v) return "—";
+  // Date-only values (YYYY-MM-DD) must not be timezone-shifted by JS Date parsing.
+  const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (!Number.isNaN(d.getTime())) return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  }
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return v;
+  return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+}
 function fmtDateTime(v?: string | null) { if (!v) return "—"; const d = new Date(v); if (Number.isNaN(d.getTime())) return v; return d.toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }); }
 
 const TABLE_HEADERS = ["S.No","EMP ID","Name","Manager","Current Project","Role","Official Email ID","Designation","Work Mode","Work Location","Start Date","End date","SAP Status","Project 1 Grade","Project 2 Grade","Project 3 Grade","Project 4 Grade","Project 5 Grade","Language","Ops Comments"] as const;
@@ -66,14 +90,21 @@ function getGradeSlots(r: EmployeeRow): GradeSlot[] {
       slots.push({ label: `Project ${i} Grade`, projectName: null, projectId: null, value: "N/A", title: `Project ${i}: No project assigned` });
       continue;
     }
+    const win = String(p.gradingWindowStatus || "").toUpperCase();
     if (p.evaluation) {
       const g = Math.round(Number(p.evaluation.overallGrade));
       const value = `${g}/5`;
       slots.push({ label: `Project ${i} Grade`, projectName: p.projectName, projectId: p.projectId, value, title: `${p.projectName} (${p.projectId}) — ${value} (${GRADE_LABELS[g] || "Graded"})` });
-    } else if (p.completed) {
-      slots.push({ label: `Project ${i} Grade`, projectName: p.projectName, projectId: p.projectId, value: "Pending", title: `${p.projectName} (${p.projectId}) — Pending grading` });
+    } else if (win === "OPEN" || p.canGrade || p.gradingStatus === "PENDING") {
+      slots.push({ label: `Project ${i} Grade`, projectName: p.projectName, projectId: p.projectId, value: "Pending", title: `${p.projectName} (${p.projectId}) — Pending (${p.gradingWindowReason || "grading window open"})` });
+    } else if (win === "UPCOMING") {
+      slots.push({ label: `Project ${i} Grade`, projectName: p.projectName, projectId: p.projectId, value: "Upcoming", title: `${p.projectName} (${p.projectId}) — ${p.gradingWindowReason || "Grading not open yet"}` });
+    } else if (win === "CLOSED") {
+      slots.push({ label: `Project ${i} Grade`, projectName: p.projectName, projectId: p.projectId, value: "Closed", title: `${p.projectName} (${p.projectId}) — ${p.gradingWindowReason || "Grading window closed"}` });
+    } else if (win === "UNAVAILABLE") {
+      slots.push({ label: `Project ${i} Grade`, projectName: p.projectName, projectId: p.projectId, value: "Unavailable", title: `${p.projectName} (${p.projectId}) — ${p.gradingWindowReason || "Project end date missing"}` });
     } else {
-      slots.push({ label: `Project ${i} Grade`, projectName: p.projectName, projectId: p.projectId, value: "N/A", title: `${p.projectName} (${p.projectId}) — Project not completed / not eligible` });
+      slots.push({ label: `Project ${i} Grade`, projectName: p.projectName, projectId: p.projectId, value: "N/A", title: `${p.projectName} (${p.projectId}) — Not eligible` });
     }
   }
   return slots;
@@ -104,6 +135,7 @@ export default function GradingPage() {
   const [mgrProjectFilter, setMgrProjectFilter] = React.useState("all");
   const [mgrDesignationFilter, setMgrDesignationFilter] = React.useState("all");
   const [mgrFilters, setMgrFilters] = React.useState<ManagerDirectoryApi["filters"]>({ projects: [], designations: [] });
+  const [mgrSummary, setMgrSummary] = React.useState<NonNullable<ManagerDirectoryApi["summary"]> | null>(null);
   const [mgrLoading, setMgrLoading] = React.useState(false);
   const [selectedManager, setSelectedManager] = React.useState<ManagerDirectoryCard | null>(null);
   const [selectedManagerProject, setSelectedManagerProject] = React.useState<string>("all");
@@ -132,6 +164,7 @@ export default function GradingPage() {
       const next = res.data || [];
       setManagerDirectory(next);
       setMgrFilters(res.filters || { projects: [], designations: [] });
+      if (res.summary) setMgrSummary(res.summary);
       // Keep selected manager card/detail stats in sync with refreshed directory data.
       setSelectedManager((prev) => {
         if (!prev) return prev;
@@ -170,7 +203,7 @@ export default function GradingPage() {
       setRows(res.data || []); setTotal(res.total || 0); setFilters(res.filters || { projects: [], designations: [] }); setManagerInfo(res.manager || null);
 
       // Full-scope summary (DB-backed, manager-scoped) for dashboard cards.
-      // Skip on silent/background refresh to avoid flicker and extra load.
+      // Skip on silent/background poll to avoid loading spikes; submit/explicit loads refresh it.
       if (!silent) {
         try {
           const summaryParams = new URLSearchParams();
@@ -187,7 +220,7 @@ export default function GradingPage() {
             totalScoped = sres.total || allScoped.length;
             if (allScoped.length >= totalScoped || (sres.data || []).length === 0) break;
             p += 1;
-            if (p > 50) break;
+            if (p > 20) break;
           }
           setScopeRows(allScoped);
         } catch {
@@ -238,11 +271,36 @@ export default function GradingPage() {
   const summary = React.useMemo(() => {
     const src = scopeRows.length ? scopeRows : rows;
     const employees = scopeRows.length ? src.length : (total || src.length);
-    const pending = src.filter((r) => (r.pendingCount || 0) > 0).length;
     const graded = src.filter((r) => (r.submittedCount || 0) > 0 && (r.pendingCount || 0) === 0).length;
+    // Simple, consistent math: pending = total employees - fully graded.
+    const pending = Math.max(employees - graded, 0);
     const projects = new Set(src.flatMap((r) => (r.projects || []).map((p) => p.projectId))).size;
     return { employees, pending, graded, projects };
   }, [rows, total, scopeRows]);
+
+  const myProjects = React.useMemo(() => {
+    const src = scopeRows.length ? scopeRows : rows;
+    const byId = new Map<string, { projectId: string; projectUuid: string; projectName: string; completed: boolean; completionDate?: string | null; projectEndDate?: string | null; gradingOpensOn?: string | null; gradingClosesOn?: string | null; gradingWindowStatus?: string | null; gradingWindowReason?: string | null; employeeCount: number; pendingCount: number; gradedCount: number; projectStatusRaw?: string | null }>();
+    for (const r of src) {
+      for (const p of (r.projects || [])) {
+        const key = p.projectId || p.projectUuid;
+        const cur = byId.get(key) || { projectId: p.projectId, projectUuid: p.projectUuid, projectName: p.projectName, completed: !!p.completed, completionDate: p.completionDate, projectEndDate: p.projectEndDate || null, gradingOpensOn: p.gradingOpensOn || null, gradingClosesOn: p.gradingClosesOn || null, gradingWindowStatus: p.gradingWindowStatus || null, gradingWindowReason: p.gradingWindowReason || null, employeeCount: 0, pendingCount: 0, gradedCount: 0, projectStatusRaw: p.projectStatusRaw };
+        cur.employeeCount += 1;
+        // Use window-based eligibility for counts.
+        const win = String(p.gradingWindowStatus || "").toUpperCase();
+        if (p.evaluation) cur.gradedCount += 1;
+        else if (win === "OPEN" || p.canGrade) cur.pendingCount += 1;
+        // keep latest window metadata
+        if (!cur.projectEndDate && p.projectEndDate) cur.projectEndDate = p.projectEndDate;
+        if (!cur.gradingOpensOn && p.gradingOpensOn) cur.gradingOpensOn = p.gradingOpensOn;
+        if (!cur.gradingClosesOn && p.gradingClosesOn) cur.gradingClosesOn = p.gradingClosesOn;
+        if (!cur.gradingWindowStatus && p.gradingWindowStatus) cur.gradingWindowStatus = p.gradingWindowStatus;
+        if (!cur.gradingWindowReason && p.gradingWindowReason) cur.gradingWindowReason = p.gradingWindowReason;
+        byId.set(key, cur);
+      }
+    }
+    return Array.from(byId.values()).sort((a,b) => (a.projectName||"").localeCompare(b.projectName||""));
+  }, [rows, scopeRows]);
 
   const openGrade = (emp: EmployeeRow) => {
     setSelectedEmployee(emp);
@@ -424,10 +482,10 @@ export default function GradingPage() {
     setPage(1);
   };
 
-  const pageTitle = "Grading Scale";
+  const pageTitle = isSuperuser ? "Grading Scale" : "My Grading Overview";
   const pageDesc = isSuperuser
     ? "Manager-wise performance grading. Superuser can review all managers, drill into projects/employees, and correct locked grades with audit reason."
-    : "Grade your assigned employees project-wise (1–5). You can only view and grade employees/projects in your scope. Submitted grades are locked." ;
+    : "Your own manager dashboard. You can view and grade only employees/projects assigned to you (Workforce Dump scope). Submitted grades are locked." ;
 
   return (
     <div className="space-y-4">
@@ -471,10 +529,10 @@ export default function GradingPage() {
       {isSuperuser && view === "managers" && (
         <>
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <Card><CardHeader className="pb-2"><CardDescription>Total Managers</CardDescription><CardTitle className="text-2xl">{managerDirectory.length}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">From workforce/support-staff records</CardContent></Card>
-            <Card><CardHeader className="pb-2"><CardDescription>Total Employees (All Managers)</CardDescription><CardTitle className="text-2xl">{managerDirectory.reduce((a, m) => a + (m.totalEmployees || 0), 0)}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Direct reports in scope</CardContent></Card>
-            <Card><CardHeader className="pb-2"><CardDescription>Employees Pending Grading</CardDescription><CardTitle className="text-2xl text-amber-700">{managerDirectory.reduce((a, m) => a + (m.pendingEmployees || 0), 0)}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Across all managers</CardContent></Card>
-            <Card><CardHeader className="pb-2"><CardDescription>Employees Graded</CardDescription><CardTitle className="text-2xl text-emerald-700">{managerDirectory.reduce((a, m) => a + (m.gradedEmployees || 0), 0)}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Fully graded (no pending)</CardContent></Card>
+            <Card><CardHeader className="pb-2"><CardDescription>Total Managers</CardDescription><CardTitle className="text-2xl">{mgrSummary?.totalManagers ?? managerDirectory.length}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Managers from Workforce Dump</CardContent></Card>
+            <Card><CardHeader className="pb-2"><CardDescription>Total Employees</CardDescription><CardTitle className="text-2xl">{mgrSummary?.totalEmployees ?? 0}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Total employees in Workforce Dump</CardContent></Card>
+            <Card><CardHeader className="pb-2"><CardDescription>Employees Pending Grading</CardDescription><CardTitle className="text-2xl text-amber-700">{mgrSummary?.pendingEmployees ?? 0}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Employees with pending grades</CardContent></Card>
+            <Card><CardHeader className="pb-2"><CardDescription>Employees Graded</CardDescription><CardTitle className="text-2xl text-emerald-700">{mgrSummary?.gradedEmployees ?? 0}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Employees fully graded</CardContent></Card>
           </div>
 
           <Card className="border-border/70 shadow-sm">
@@ -513,7 +571,7 @@ export default function GradingPage() {
                           <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{m.employeeId || "No EMP ID"}{m.designation ? ` · ${m.designation}` : ""}</p>
                           <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{m.email || "No email"}</p>
                         </div>
-                        <Badge variant="outline" className="shrink-0">{m.totalProjects} projects</Badge>
+                        <Badge variant="outline" className="shrink-0">{m.totalProjects} {m.totalProjects === 1 ? "Project" : "Projects"}</Badge>
                       </div>
                       <div className="mt-3 grid grid-cols-3 gap-2 text-center">
                         <div className="rounded-lg bg-muted/30 p-2"><p className="text-lg font-semibold">{m.totalEmployees}</p><p className="text-[10px] text-muted-foreground">Employees</p></div>
@@ -535,7 +593,7 @@ export default function GradingPage() {
           {isSuperuser && selectedManager && (
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
               <Card><CardHeader className="pb-2"><CardDescription>Manager</CardDescription><CardTitle className="text-base">{selectedManager.name || "—"}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">{selectedManager.employeeId || "—"} · {selectedManager.designation || "—"}<div className="truncate">{selectedManager.email || ""}</div></CardContent></Card>
-              <Card><CardHeader className="pb-2"><CardDescription>Projects Handled</CardDescription><CardTitle className="text-2xl">{selectedManager.totalProjects}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Manager-authorized projects</CardContent></Card>
+              <Card><CardHeader className="pb-2"><CardDescription>Projects Handled</CardDescription><CardTitle className="text-2xl">{selectedManager.totalProjects}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">{selectedManager.totalProjects === 1 ? "Project" : "Projects"} from Workforce Dump (reportee assignments)</CardContent></Card>
               <Card><CardHeader className="pb-2"><CardDescription>Pending Grading</CardDescription><CardTitle className="text-2xl text-amber-700">{selectedManager.pendingEmployees}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Employees with pending completed-project grades</CardContent></Card>
               <Card><CardHeader className="pb-2"><CardDescription>Graded</CardDescription><CardTitle className="text-2xl text-emerald-700">{selectedManager.gradedEmployees}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Employees fully graded</CardContent></Card>
             </div>
@@ -592,11 +650,48 @@ export default function GradingPage() {
               </Card>
 
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                <Card><CardHeader className="pb-2"><CardDescription>Total Employees Under Me</CardDescription><CardTitle className="text-2xl">{summary.employees}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Employees in your grading scope (DB)</CardContent></Card>
-                <Card><CardHeader className="pb-2"><CardDescription>Employees Pending Grading</CardDescription><CardTitle className="text-2xl text-amber-700">{summary.pending}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Pending on current filtered page</CardContent></Card>
-                <Card><CardHeader className="pb-2"><CardDescription>Employees Graded</CardDescription><CardTitle className="text-2xl text-emerald-700">{summary.graded}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Fully graded on current filtered page</CardContent></Card>
-                <Card><CardHeader className="pb-2"><CardDescription>Projects Handled by Me</CardDescription><CardTitle className="text-2xl">{summary.projects}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Projects linked to scoped employees</CardContent></Card>
+                <Card><CardHeader className="pb-2"><CardDescription>Total Employees Under Me</CardDescription><CardTitle className="text-2xl">{summary.employees}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Unique employees in your scope (Workforce Dump)</CardContent></Card>
+                <Card><CardHeader className="pb-2"><CardDescription>Employees Pending Grading</CardDescription><CardTitle className="text-2xl text-amber-700">{summary.pending}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Pending grading (your scope)</CardContent></Card>
+                <Card><CardHeader className="pb-2"><CardDescription>Employees Graded</CardDescription><CardTitle className="text-2xl text-emerald-700">{summary.graded}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Fully graded (your scope)</CardContent></Card>
+                <Card><CardHeader className="pb-2"><CardDescription>Projects Handled by Me</CardDescription><CardTitle className="text-2xl">{summary.projects}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground">Projects from Workforce Dump assignments</CardContent></Card>
               </div>
+
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base">My Projects</CardTitle>
+                  <CardDescription>Projects assigned to your employees (Workforce Dump). Click a project to filter the employee list.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {myProjects.length === 0 ? (
+                    <div className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">No projects found in your Workforce Dump scope.</div>
+                  ) : (
+                    <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+                      <button type="button" onClick={() => { setSelectedManagerProject("all"); setProjectFilter("all"); setPage(1); }}
+                        className={cn("rounded-lg border p-3 text-left text-sm transition", selectedManagerProject === "all" ? "border-emerald-500 bg-emerald-50/40" : "hover:bg-muted/30")}>
+                        <div className="font-medium">All projects</div>
+                        <div className="mt-1 text-[11px] text-muted-foreground">{summary.employees} employees · {summary.pending} pending</div>
+                      </button>
+                      {myProjects.map((p) => (
+                        <button key={p.projectUuid || p.projectId} type="button" onClick={() => { setSelectedManagerProject(p.projectId); setProjectFilter(p.projectId); setPage(1); }}
+                          className={cn("rounded-lg border p-3 text-left text-sm transition", selectedManagerProject === p.projectId ? "border-emerald-500 bg-emerald-50/40" : "hover:bg-muted/30")}>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="truncate font-medium">{p.projectName}</div>
+                              <div className="mt-0.5 text-[11px] text-muted-foreground">{p.projectId}</div>
+                            </div>
+                            {windowBadge(p.gradingWindowStatus) || <Badge variant="outline" className="shrink-0">{p.completed ? "Completed" : "Active/Other"}</Badge>}
+                          </div>
+                          <div className="mt-2 space-y-0.5 text-[11px] text-muted-foreground">
+                            <div>End: {fmtDate(p.projectEndDate || p.completionDate)} · Opens: {fmtDate(p.gradingOpensOn)} · Closes: {fmtDate(p.gradingClosesOn)}</div>
+                            <div className="flex gap-3"><span>{p.employeeCount} employees</span><span className="text-amber-700">{p.pendingCount} pending</span><span className="text-emerald-700">{p.gradedCount} graded</span></div>
+                            {p.gradingWindowReason ? <div className="text-[10px]">{p.gradingWindowReason}</div> : null}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
             </>
           )}
 
@@ -746,7 +841,7 @@ export default function GradingPage() {
                     <p className="mt-2 font-medium text-amber-900">Select a specific manager first to submit grades on that manager’s behalf. “All Managers” view is read-only for grading.</p>
                   )}
                   {selectedEmployee && (selectedEmployee.projects || []).length > 0 && gradeableProjects.length === 0 && !(isSuperuser && !selectedManager) && (
-                    <p className="mt-2 text-amber-900/90">No projects are currently eligible for you to grade for this employee. Only completed, ungraded projects in your authorized manager scope can be graded.</p>
+                    <p className="mt-2 text-amber-900/90">No projects are currently open for grading for this employee. Grading opens the day after project end date and stays open for 7 calendar days (server date).</p>
                   )}
                 </div>
 
@@ -759,15 +854,16 @@ export default function GradingPage() {
                     <Badge variant="outline" className="shrink-0">{(selectedEmployee.projects || []).length} project(s)</Badge>
                   </div>
 
-                  <div className="max-h-[44vh] overflow-auto">
-                    <Table className="min-w-[860px] text-[12px]">
+                  <div className="max-h-[48vh] overflow-auto">
+                    <Table className="w-full min-w-[760px] text-[12px]">
                       <TableHeader className="sticky top-0 z-10">
                         <TableRow className="bg-muted/30 hover:bg-muted/30">
                           <TableHead className="w-[240px] min-w-[220px] bg-muted/30 px-3 py-2.5 align-middle">Project</TableHead>
+                          <TableHead className="w-[220px] min-w-[200px] bg-muted/30 px-3 py-2.5 align-middle">End Date / Grading Window</TableHead>
                           <TableHead className="w-[120px] min-w-[110px] bg-muted/30 px-3 py-2.5 align-middle">Status</TableHead>
-                          <TableHead className="w-[260px] min-w-[240px] bg-muted/30 px-3 py-2.5 align-middle">Grade (1–5)</TableHead>
-                          <TableHead className="w-[280px] min-w-[240px] bg-muted/30 px-3 py-2.5 align-middle">Comment (optional)</TableHead>
-                          <TableHead className="w-[160px] min-w-[150px] bg-muted/30 px-3 py-2.5 align-middle">Submission</TableHead>
+                          <TableHead className="w-[240px] min-w-[220px] bg-muted/30 px-3 py-2.5 align-middle">Grade (1–5)</TableHead>
+                          <TableHead className="w-[260px] min-w-[220px] bg-muted/30 px-3 py-2.5 align-middle">Comment (optional)</TableHead>
+                          <TableHead className="w-[170px] min-w-[150px] bg-muted/30 px-3 py-2.5 align-middle">Submission</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -784,11 +880,17 @@ export default function GradingPage() {
                                 </div>
                               </TableCell>
                               <TableCell className="px-3 py-3 align-top">
-                                {p.completed ? (
-                                  <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-800">Completed</Badge>
-                                ) : (
-                                  <span className="text-[12px] text-muted-foreground">{p.projectStatusRaw || "—"}</span>
-                                )}
+                                <div className="space-y-1 text-[11px] text-muted-foreground">
+                                  <div><span className="text-foreground/70">End:</span> {fmtDate(p.projectEndDate || p.completionDate)}</div>
+                                  <div><span className="text-foreground/70">Opens:</span> {fmtDate(p.gradingOpensOn)}</div>
+                                  <div><span className="text-foreground/70">Closes:</span> {fmtDate(p.gradingClosesOn)}</div>
+                                </div>
+                              </TableCell>
+                              <TableCell className="px-3 py-3 align-top">
+                                <div className="space-y-1.5">
+                                  {windowBadge(p.gradingWindowStatus)}
+                                  <div className="text-[10px] leading-relaxed text-muted-foreground">{p.gradingWindowReason || (p.projectStatusRaw || "—")}</div>
+                                </div>
                               </TableCell>
                               <TableCell className="px-3 py-3 align-top">
                                 {locked ? (
@@ -821,7 +923,7 @@ export default function GradingPage() {
                                     <div className="text-[11px] text-muted-foreground">{GRADE_LABELS[draft?.grade ?? 3] || "Select grade"}</div>
                                   </div>
                                 ) : (
-                                  <span className="block text-[11px] leading-relaxed text-muted-foreground">{p.completed ? "Not eligible for your scope" : "Not eligible (project not completed)"}</span>
+                                  <span className="block text-[11px] leading-relaxed text-muted-foreground">{p.gradingWindowReason || (p.completed ? "Not eligible for your scope" : "Not eligible (project not completed)")}</span>
                                 )}
                               </TableCell>
                               <TableCell className="px-3 py-3 align-top">
@@ -850,7 +952,7 @@ export default function GradingPage() {
                                 ) : canGrade ? (
                                   <Badge variant="outline" className="border-amber-200 bg-amber-50 text-amber-800">Ready to submit</Badge>
                                 ) : (
-                                  <span className="text-[11px] text-muted-foreground">N/A</span>
+                                  <span className="text-[11px] leading-relaxed text-muted-foreground">{p.gradingWindowStatus === "UPCOMING" ? "Locked until opens" : p.gradingWindowStatus === "CLOSED" ? "Window closed" : p.gradingWindowStatus === "UNAVAILABLE" ? "End date missing" : "N/A"}</span>
                                 )}
                               </TableCell>
                             </TableRow>

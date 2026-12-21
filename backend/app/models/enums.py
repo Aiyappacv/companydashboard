@@ -219,6 +219,7 @@ class AuditAction(str, enum.Enum):
     CREATE = "CREATE"
     UPDATE = "UPDATE"
     DELETE = "DELETE"
+    PERMANENT_DELETE = "PERMANENT_DELETE"
     IMPORT = "IMPORT"
     EXPORT = "EXPORT"
     LOGIN = "LOGIN"

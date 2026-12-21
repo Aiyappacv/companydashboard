@@ -344,7 +344,7 @@ def serialize_alert(a: Alert, project_legacy: str, owner_name: str) -> dict:
     return {
         "id": a.legacy_id or a.alert_code,
         "projectId": project_legacy,
-        "severity": a.severity.value,
+        "severity": ("high" if a.severity.value == "critical" else a.severity.value),
         "category": a.category.value,
         "title": a.title,
         "description": a.description,
@@ -387,7 +387,7 @@ def get_notification_settings(db: Session) -> dict:
     return {
         "companyEmail": row.company_email,
         "enabledCategories": [c.value for c in cats],
-        "minimumSeverity": row.minimum_severity.value,
+        "minimumSeverity": ("high" if row.minimum_severity.value == "critical" else row.minimum_severity.value),
         "frequency": row.frequency.value,
         "escalationAfterMinutes": row.escalation_after_minutes,
         "escalationRecipients": ", ".join(row.escalation_recipients or []),
@@ -608,11 +608,11 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
             )
         days_label = "Due today" if days == 0 else f"{days} day{'s' if days != 1 else ''} left"
         if category == "critical":
-            severity = "critical"; title = "Notice Period Critical (0-7 days)"; threshold = "0-7 days remaining"; category_label = "Critical – Notice Ending Soon"
+            severity = "high"; title = "Notice Period High (0-7 days)"; threshold = "0-7 days remaining"; category_label = "High – Notice Ending Soon"
         elif category == "warning":
             severity = "medium"; title = "Notice Period Approaching (8-14 days)"; threshold = "8-14 days remaining"; category_label = "Notice Period Approaching"
         else:
-            severity = "low"; title = "Notice Period – Sufficient Notice (15+ days)"; threshold = "15+ days remaining"; category_label = "Not Critical – Sufficient Notice Period"
+            severity = "low"; title = "Notice Period – Sufficient Notice (15+ days)"; threshold = "15+ days remaining"; category_label = "Not High – Sufficient Notice Period"
         notice_alert_rows.append({
             "id": f"notice-expiry-{emp_code}",
             "projectId": proj_id,

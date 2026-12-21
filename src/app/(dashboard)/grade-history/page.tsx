@@ -7,6 +7,7 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { apiFetch, apiFetchBlob } from "@/lib/api/client";
 import { DASHBOARD_DATA_MUTATED, DASHBOARD_DATA_REFRESHED } from "@/lib/data-events";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -16,22 +17,20 @@ import { Badge } from "@/components/ui/badge";
 
 type HistoryRow = {
   sNo: number;
-  id: string;
   employeeId?: string | null;
+  employeeUuid?: string | null;
   employeeName?: string | null;
   managerId?: string | null;
+  managerUuid?: string | null;
   managerName?: string | null;
-  projectId?: string | null;
-  projectName?: string | null;
-  grade?: number | null;
-  gradeDisplay?: string | null;
+  project1Name?: string | null; project1Grade?: string | null;
+  project2Name?: string | null; project2Grade?: string | null;
+  project3Name?: string | null; project3Grade?: string | null;
+  project4Name?: string | null; project4Grade?: string | null;
+  project5Name?: string | null; project5Grade?: string | null;
   performanceRating?: string | null;
-  previousGradeDisplay?: string | null;
-  comments?: string | null;
+  averageGrade?: number | null;
   gradingDate?: string | null;
-  submittedBy?: string | null;
-  correctedBy?: string | null;
-  correctionReason?: string | null;
   status?: string | null;
 };
 
@@ -41,14 +40,29 @@ type ApiResp = {
   page: number;
   pageSize: number;
   summary: { totalRecords: number; totalEmployeesGraded: number; totalManagersSubmitted: number; averageGrade: number | null };
-  filters: { managers: {id:string;name:string}[]; projects: {id:string;name:string}[]; statuses: string[]; grades: number[] };
+  filters: { managers: {id:string;name:string}[]; projects: {id:string;name:string}[]; statuses: string[]; grades: number[]; performanceRatings?: string[] };
 };
 
 function fmtDateTime(v?: string | null) {
   if (!v) return "—";
   const d = new Date(v);
   if (Number.isNaN(d.getTime())) return v;
-  return d.toLocaleString();
+  return d.toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function gradeTone(grade?: string | null) {
+  const g = (grade || "").trim();
+  if (!g) return "text-muted-foreground";
+  const n = Number(g.split("/")[0]);
+  if (n >= 4) return "text-emerald-700 bg-emerald-50 border-emerald-200";
+  if (n === 3) return "text-amber-700 bg-amber-50 border-amber-200";
+  if (n > 0) return "text-rose-700 bg-rose-50 border-rose-200";
+  return "text-muted-foreground";
+}
+
+function GradePill({ value }: { value?: string | null }) {
+  if (!value) return <span className="text-muted-foreground">—</span>;
+  return <span className={cn("inline-flex min-w-[42px] items-center justify-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums", gradeTone(value))}>{value}</span>;
 }
 
 export default function GradeHistoryPage() {
@@ -61,12 +75,13 @@ export default function GradeHistoryPage() {
   const [loading, setLoading] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
   const [summary, setSummary] = React.useState<ApiResp["summary"]>({ totalRecords: 0, totalEmployeesGraded: 0, totalManagersSubmitted: 0, averageGrade: null });
-  const [filterOptions, setFilterOptions] = React.useState<ApiResp["filters"]>({ managers: [], projects: [], statuses: ["Submitted","Corrected"], grades: [1,2,3,4,5] });
+  const [filterOptions, setFilterOptions] = React.useState<ApiResp["filters"]>({ managers: [], projects: [], statuses: ["Submitted","Corrected"], grades: [1,2,3,4,5], performanceRatings: ["Outstanding","Exceeds Expectations","Meets Expectations","Needs Improvement","Poor"] });
 
   const [search, setSearch] = React.useState("");
   const [managerId, setManagerId] = React.useState("all");
   const [projectId, setProjectId] = React.useState("all");
   const [grade, setGrade] = React.useState("all");
+  const [performanceRating, setPerformanceRating] = React.useState("all");
   const [status, setStatus] = React.useState("all");
   const [dateFrom, setDateFrom] = React.useState("");
   const [dateTo, setDateTo] = React.useState("");
@@ -85,6 +100,7 @@ export default function GradeHistoryPage() {
       if (managerId !== "all") params.set("managerId", managerId);
       if (projectId !== "all") params.set("projectId", projectId);
       if (grade !== "all") params.set("grade", grade);
+      if (performanceRating !== "all") params.set("performanceRating", performanceRating);
       if (status !== "all") params.set("status", status);
       if (dateFrom) params.set("dateFrom", dateFrom);
       if (dateTo) params.set("dateTo", dateTo);
@@ -92,7 +108,7 @@ export default function GradeHistoryPage() {
       setRows(res.data || []);
       setTotal(res.total || 0);
       setSummary(res.summary || { totalRecords: 0, totalEmployeesGraded: 0, totalManagersSubmitted: 0, averageGrade: null });
-      setFilterOptions(res.filters || { managers: [], projects: [], statuses: ["Submitted","Corrected"], grades: [1,2,3,4,5] });
+      setFilterOptions(res.filters || { managers: [], projects: [], statuses: ["Submitted","Corrected"], grades: [1,2,3,4,5], performanceRatings: ["Outstanding","Exceeds Expectations","Meets Expectations","Needs Improvement","Poor"] });
     } catch (e: unknown) {
       if (!silent) {
         toast.error("Failed to load grade history", { description: e instanceof Error ? e.message : String(e) });
@@ -102,9 +118,8 @@ export default function GradeHistoryPage() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [isSuperuser, page, search, managerId, projectId, grade, status, dateFrom, dateTo]);
+  }, [isSuperuser, page, search, managerId, projectId, grade, performanceRating, status, dateFrom, dateTo]);
 
-  // eslint-disable-next-line react-hooks/set-state-in-effect -- initial/filter load
   React.useEffect(() => { void load(); }, [load]);
 
   // Realtime updates when grading happens elsewhere (silent to avoid flicker).
@@ -116,7 +131,7 @@ export default function GradeHistoryPage() {
     document.addEventListener("visibilitychange", onFocus);
     window.addEventListener(DASHBOARD_DATA_MUTATED, refresh as EventListener);
     window.addEventListener(DASHBOARD_DATA_REFRESHED, refresh as EventListener);
-    const id = window.setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 15000);
+    const id = window.setInterval(() => { if (document.visibilityState === "visible") refresh(); }, 5000);
     return () => {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
@@ -134,6 +149,7 @@ export default function GradeHistoryPage() {
       if (managerId !== "all") params.set("managerId", managerId);
       if (projectId !== "all") params.set("projectId", projectId);
       if (grade !== "all") params.set("grade", grade);
+      if (performanceRating !== "all") params.set("performanceRating", performanceRating);
       if (status !== "all") params.set("status", status);
       if (dateFrom) params.set("dateFrom", dateFrom);
       if (dateTo) params.set("dateTo", dateTo);
@@ -172,7 +188,7 @@ export default function GradeHistoryPage() {
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Card><CardHeader className="pb-2"><CardDescription>Total Grading Records</CardDescription><CardTitle className="text-2xl">{summary.totalRecords}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1"><History className="size-3.5" />All submissions & corrections</span></CardContent></Card>
+        <Card><CardHeader className="pb-2"><CardDescription>Total Grading Records</CardDescription><CardTitle className="text-2xl">{summary.totalRecords}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1"><History className="size-3.5" />Consolidated employee records</span></CardContent></Card>
         <Card><CardHeader className="pb-2"><CardDescription>Total Employees Graded</CardDescription><CardTitle className="text-2xl">{summary.totalEmployeesGraded}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1"><Users className="size-3.5" />Unique employees</span></CardContent></Card>
         <Card><CardHeader className="pb-2"><CardDescription>Total Managers Submitted</CardDescription><CardTitle className="text-2xl">{summary.totalManagersSubmitted}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1"><UserCheck className="size-3.5" />Unique managers</span></CardContent></Card>
         <Card><CardHeader className="pb-2"><CardDescription>Average Performance Grade</CardDescription><CardTitle className="text-2xl">{summary.averageGrade != null ? summary.averageGrade.toFixed(2) : "—"}</CardTitle></CardHeader><CardContent className="pt-0 text-[11px] text-muted-foreground"><span className="inline-flex items-center gap-1"><Star className="size-3.5" />Out of 5</span></CardContent></Card>
@@ -181,7 +197,7 @@ export default function GradeHistoryPage() {
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-base">Grade History</CardTitle>
-          <CardDescription>Filter and review all grading submissions and superuser corrections.</CardDescription>
+          <CardDescription>Consolidated project-wise employee grading history (one row per employee). Updates automatically when grades are submitted or corrected.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
@@ -207,6 +223,13 @@ export default function GradeHistoryPage() {
                 {[1,2,3,4,5].map((g) => <SelectItem key={g} value={String(g)}>{g}</SelectItem>)}
               </SelectContent>
             </Select>
+            <Select value={performanceRating} onValueChange={(v) => { setPage(1); setPerformanceRating(v || "all"); }}>
+              <SelectTrigger><SelectValue placeholder="Performance rating" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All performance ratings</SelectItem>
+                {(filterOptions.performanceRatings || ["Outstanding","Exceeds Expectations","Meets Expectations","Needs Improvement","Poor"]).map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+              </SelectContent>
+            </Select>
             <Select value={status} onValueChange={(v) => { setPage(1); setStatus(v || "all"); }}>
               <SelectTrigger><SelectValue placeholder="Status" /></SelectTrigger>
               <SelectContent>
@@ -217,51 +240,61 @@ export default function GradeHistoryPage() {
             </Select>
             <Input type="date" value={dateFrom} onChange={(e) => { setPage(1); setDateFrom(e.target.value); }} />
             <Input type="date" value={dateTo} onChange={(e) => { setPage(1); setDateTo(e.target.value); }} />
-            <Button variant="outline" onClick={() => { setSearch(""); setManagerId("all"); setProjectId("all"); setGrade("all"); setStatus("all"); setDateFrom(""); setDateTo(""); setPage(1); }}>Clear filters</Button>
+            <Button variant="outline" onClick={() => { setSearch(""); setManagerId("all"); setProjectId("all"); setGrade("all"); setPerformanceRating("all"); setStatus("all"); setDateFrom(""); setDateTo(""); setPage(1); }}>Clear filters</Button>
           </div>
 
-          <div className="overflow-auto rounded-xl border border-border/70">
-            <Table className="min-w-[1400px] text-[12px]">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>S.No.</TableHead>
-                  <TableHead>EMP ID</TableHead>
-                  <TableHead>Employee Name</TableHead>
-                  <TableHead>Manager</TableHead>
-                  <TableHead>Project</TableHead>
-                  <TableHead>Grade</TableHead>
-                  <TableHead>Performance Rating</TableHead>
-                  <TableHead>Grading Date</TableHead>
-                  <TableHead>Comments</TableHead>
-                  <TableHead>Status</TableHead>
+          <div className="max-h-[68vh] overflow-auto rounded-xl border border-border/70 bg-background/60">
+            <Table className="min-w-[1800px] text-[12px]">
+              <TableHeader className="sticky top-0 z-20">
+                <TableRow className="bg-muted/40 hover:bg-muted/40">
+                  <TableHead className="sticky left-0 z-30 w-[64px] min-w-[64px] bg-muted/40">S.No.</TableHead>
+                  <TableHead className="sticky left-[64px] z-30 w-[110px] min-w-[110px] bg-muted/40">EMP ID</TableHead>
+                  <TableHead className="sticky left-[174px] z-30 min-w-[180px] bg-muted/40">Employee Name</TableHead>
+                  <TableHead className="min-w-[170px]">Manager</TableHead>
+                  <TableHead className="min-w-[180px]">Project 1</TableHead>
+                  <TableHead className="min-w-[90px]">Grade</TableHead>
+                  <TableHead className="min-w-[180px]">Project 2</TableHead>
+                  <TableHead className="min-w-[90px]">Grade</TableHead>
+                  <TableHead className="min-w-[180px]">Project 3</TableHead>
+                  <TableHead className="min-w-[90px]">Grade</TableHead>
+                  <TableHead className="min-w-[180px]">Project 4</TableHead>
+                  <TableHead className="min-w-[90px]">Grade</TableHead>
+                  <TableHead className="min-w-[180px]">Project 5</TableHead>
+                  <TableHead className="min-w-[90px]">Grade</TableHead>
+                  <TableHead className="min-w-[170px]">Performance Rating</TableHead>
+                  <TableHead className="min-w-[170px]">Grading Date</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {loading ? (
-                  <TableRow><TableCell colSpan={10} className="py-10 text-center text-muted-foreground">Loading grade history...</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={16} className="py-10 text-center text-muted-foreground">Loading grade history...</TableCell></TableRow>
                 ) : rows.length === 0 ? (
-                  <TableRow><TableCell colSpan={10} className="py-10 text-center text-muted-foreground">No grading records found.</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={16} className="py-10 text-center text-muted-foreground">No grading records found.</TableCell></TableRow>
                 ) : rows.map((r) => (
-                  <TableRow key={r.id}>
-                    <TableCell>{r.sNo}</TableCell>
-                    <TableCell className="font-medium">{r.employeeId || "—"}</TableCell>
-                    <TableCell>{r.employeeName || "—"}</TableCell>
-                    <TableCell>{r.managerName || "—"}</TableCell>
-                    <TableCell className="max-w-[260px] truncate" title={r.projectName || undefined}>{r.projectName || "—"}</TableCell>
-                    <TableCell className="font-semibold">{r.gradeDisplay || "—"}</TableCell>
-                    <TableCell>{r.performanceRating || "—"}</TableCell>
-                    <TableCell>{fmtDateTime(r.gradingDate)}</TableCell>
-                    <TableCell className="max-w-[260px] truncate" title={r.comments || undefined}>{r.comments || "—"}</TableCell>
+                  <TableRow key={r.employeeUuid || String(r.sNo)} className="hover:bg-muted/20">
+                    <TableCell className="sticky left-0 z-10 bg-background">{r.sNo}</TableCell>
+                    <TableCell className="sticky left-[64px] z-10 bg-background font-medium">{r.employeeId || "—"}</TableCell>
+                    <TableCell className="sticky left-[174px] z-10 bg-background">{r.employeeName || "—"}</TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.managerName || undefined}>{r.managerName || "—"}</TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.project1Name || undefined}>{r.project1Name || <span className="text-muted-foreground">—</span>}</TableCell>
+                    <TableCell><GradePill value={r.project1Grade} /></TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.project2Name || undefined}>{r.project2Name || <span className="text-muted-foreground">—</span>}</TableCell>
+                    <TableCell><GradePill value={r.project2Grade} /></TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.project3Name || undefined}>{r.project3Name || <span className="text-muted-foreground">—</span>}</TableCell>
+                    <TableCell><GradePill value={r.project3Grade} /></TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.project4Name || undefined}>{r.project4Name || <span className="text-muted-foreground">—</span>}</TableCell>
+                    <TableCell><GradePill value={r.project4Grade} /></TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.project5Name || undefined}>{r.project5Name || <span className="text-muted-foreground">—</span>}</TableCell>
+                    <TableCell><GradePill value={r.project5Grade} /></TableCell>
                     <TableCell>
-                      {r.status === "Corrected" ? (
+                      {r.performanceRating ? (
                         <div className="space-y-1">
-                          <Badge variant="outline" className="border-violet-200 bg-violet-50 text-violet-800">Corrected</Badge>
-                          {r.previousGradeDisplay ? <div className="text-[10px] text-muted-foreground">Prev: {r.previousGradeDisplay}</div> : null}
+                          <div className="text-[12px] font-medium">{r.performanceRating}</div>
+                          {r.status === "Corrected" ? <Badge variant="outline" className="border-violet-200 bg-violet-50 text-violet-800">Corrected</Badge> : null}
                         </div>
-                      ) : (
-                        <Badge variant="outline" className="border-emerald-200 bg-emerald-50 text-emerald-800">Submitted</Badge>
-                      )}
+                      ) : <span className="text-muted-foreground">—</span>}
                     </TableCell>
+                    <TableCell className="whitespace-nowrap">{fmtDateTime(r.gradingDate)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>

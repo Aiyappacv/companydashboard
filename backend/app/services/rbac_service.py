@@ -45,6 +45,7 @@ PERMISSION_CATALOG: list[dict[str, object]] = [
     # exited employees
     {"key": "exited_employees.read", "description": "Read exited employees", "category": "exited_employees", "is_sensitive": False},
     {"key": "exited_employees.write", "description": "Create and edit exited employees", "category": "exited_employees", "is_sensitive": False},
+    {"key": "exited_employees.delete", "description": "Permanently delete exited employees", "category": "exited_employees", "is_sensitive": True},
     {"key": "exited_employees.export", "description": "Export exited employees", "category": "exited_employees", "is_sensitive": False},
     # evaluations / employment lifecycle
     {"key": "evaluations.read", "description": "Read employment lifecycle evaluations", "category": "evaluations", "is_sensitive": False},

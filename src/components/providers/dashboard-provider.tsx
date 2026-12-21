@@ -12,7 +12,7 @@ import type {
   ProjectManager,
 } from "@/types";
 import { DEFAULT_FILTERS, type DashboardModel } from "@/lib/services";
-import { apiFetch } from "@/lib/api/client";
+import { apiFetch, API_BASE, getAccessToken } from "@/lib/api/client";
 import { DASHBOARD_DATA_MUTATED, DASHBOARD_DATA_REFRESHED, isDashboardDataVersionKey, notifyDashboardDataChanged } from "@/lib/data-events";
 import { formatDateTime } from "@/lib/utils/date";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -162,38 +162,82 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   }, [authLoading, user, refresh]);
 
   // Cross-user/cross-instance realtime sync (DB-backed version, no in-memory bus).
-  // Polling is Vercel-safe; SSE endpoint also exists server-side.
+  // Primary: fetch-based SSE (/sync/stream) for ~2s updates (works with Bearer auth).
+  // Fallback: version polling (Vercel-safe) + focus/visibility checks.
   React.useEffect(() => {
     if (authLoading || !user) return;
     let cancelled = false;
     let lastVersion: number | null = null;
+    let esAbort: AbortController | null = null;
+    let reconnectTimer: number | null = null;
+
+    const applyVersion = (v: number) => {
+      if (cancelled || !Number.isFinite(v)) return;
+      if (lastVersion === null) { lastVersion = v; return; }
+      if (v !== lastVersion) { lastVersion = v; notifyDashboardDataChanged(); }
+    };
+
     const check = async () => {
       try {
         const res = await apiFetch<{ data: { version: number } }>("/sync/version");
-        const v = Number(res?.data?.version ?? 0);
-        if (cancelled || !Number.isFinite(v)) return;
-        if (lastVersion === null) {
-          lastVersion = v;
-          return;
-        }
-        if (v !== lastVersion) {
-          lastVersion = v;
-          notifyDashboardDataChanged();
+        applyVersion(Number(res?.data?.version ?? 0));
+      } catch { /* silent */ }
+    };
+
+    const startSse = async () => {
+      if (cancelled) return;
+      esAbort?.abort();
+      const ac = new AbortController();
+      esAbort = ac;
+      try {
+        const token = getAccessToken();
+        const res = await fetch(`${API_BASE}/sync/stream`, {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          credentials: "include",
+          signal: ac.signal,
+          cache: "no-store",
+        });
+        if (!res.ok || !res.body) throw new Error(`SSE ${res.status}`);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        while (!cancelled) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const parts = buf.split("\n\n");
+          buf = parts.pop() || "";
+          for (const part of parts) {
+            const line = part.split("\n").find((l) => l.startsWith("data:"));
+            if (!line) continue;
+            try {
+              const payload = JSON.parse(line.slice(5).trim());
+              applyVersion(Number(payload?.version ?? NaN));
+            } catch { /* ignore malformed */ }
+          }
         }
       } catch {
-        // silent: auth/network transient; next poll/focus retries
+        /* reconnect below */
+      } finally {
+        if (!cancelled) {
+          reconnectTimer = window.setTimeout(() => { void startSse(); }, 1500);
+        }
       }
     };
+
     void check();
+    void startSse();
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") void check();
-    }, 5000);
+    }, 10000); // fallback poll
     const onFocus = () => { void check(); };
-    const onVis = () => { if (document.visibilityState === "visible") void check(); };
+    const onVis = () => { if (document.visibilityState === "visible") { void check(); } };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVis);
     return () => {
       cancelled = true;
+      esAbort?.abort();
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
       window.clearInterval(id);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVis);

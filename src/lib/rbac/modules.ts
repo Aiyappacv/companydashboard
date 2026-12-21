@@ -125,6 +125,7 @@ export const RBAC_MODULES: ModuleDef[] = [
       { action: "view", label: "View", key: "exited_employees.read" },
       { action: "create", label: "Create", key: "exited_employees.write" },
       { action: "edit", label: "Edit", key: "exited_employees.write" },
+      { action: "delete", label: "Delete", key: "exited_employees.delete" },
       { action: "export", label: "Export", key: "exited_employees.export" },
     ],
   },

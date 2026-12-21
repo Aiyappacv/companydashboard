@@ -364,6 +364,9 @@ export default function EmploymentLifecyclePage() {
           improvementAreas: gradeMeta.improvementAreas || null,
           recommendations: gradeMeta.recommendations || null,
           confirmSubmitted: true,
+          // Superuser grading must be attributed to the manager whose scope is
+          // being viewed; otherwise the grade is saved under the wrong employee.
+          managerEmployeeId: isSuperuser && selectedManagerId !== "all" ? selectedManagerId : null,
         }),
       });
       toast.success("Evaluation submitted and locked.");

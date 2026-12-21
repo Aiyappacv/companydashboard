@@ -216,6 +216,9 @@ class ProjectHeadcountCustomColumn(Base, TimestampMixin):
     data_type: Mapped[str] = mapped_column(String(20), nullable=False, default="text")  # text|number|date|dropdown
     options_json: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Optional placement anchor for display order. Null => legacy append-after-system-columns.
+    anchor_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    anchor_placement: Mapped[str | None] = mapped_column(String(10), nullable=True)  # before|after
 
     values: Mapped[list["ProjectHeadcountCustomValue"]] = relationship(back_populates="column", cascade="all, delete-orphan")
 

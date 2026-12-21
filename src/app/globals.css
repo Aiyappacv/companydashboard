@@ -415,3 +415,286 @@
 .dark .chart-tooltip {
   border-color: oklch(0.9 0.02 150 / 12%);
 }
+
+
+
+/* -------------------------------------------------------------------------- */
+/* Login (claymorphism)                                                       */
+/* -------------------------------------------------------------------------- */
+.login-root {
+  background: #f6f3ee;
+  color: var(--foreground);
+}
+.dark .login-root {
+  background: #121a17;
+}
+
+.login-bg-base {
+  background:
+    radial-gradient(ellipse 70% 55% at 18% 10%, rgba(255, 250, 240, 0.95), transparent 62%),
+    radial-gradient(ellipse 55% 45% at 82% 18%, rgba(61, 107, 83, 0.10), transparent 60%),
+    radial-gradient(ellipse 60% 50% at 50% 100%, rgba(244, 235, 220, 0.9), transparent 65%),
+    linear-gradient(180deg, #faf7f2 0%, #f4f0e9 48%, #efeae2 100%);
+}
+.dark .login-bg-base {
+  background:
+    radial-gradient(ellipse 70% 55% at 18% 10%, rgba(52, 120, 90, 0.18), transparent 62%),
+    radial-gradient(ellipse 55% 45% at 82% 18%, rgba(180, 140, 80, 0.08), transparent 60%),
+    linear-gradient(180deg, #141c19 0%, #101816 100%);
+}
+
+.login-glow {
+  filter: blur(2px);
+}
+.login-glow-a {
+  background: radial-gradient(circle at 30% 30%, rgba(255, 252, 246, 0.95), rgba(95, 140, 115, 0.10) 60%, transparent 72%);
+}
+.login-glow-b {
+  background: radial-gradient(circle at 30% 30%, rgba(255, 250, 242, 0.9), rgba(226, 206, 170, 0.18) 58%, transparent 74%);
+}
+.login-glow-c {
+  background: radial-gradient(circle at 35% 35%, rgba(210, 228, 218, 0.45), rgba(210, 228, 218, 0.04) 62%, transparent 75%);
+}
+.dark .login-glow-a { background: radial-gradient(circle at 30% 30%, rgba(70, 140, 105, 0.18), transparent 72%); }
+.dark .login-glow-b { background: radial-gradient(circle at 30% 30%, rgba(170, 130, 70, 0.10), transparent 74%); }
+.dark .login-glow-c { background: radial-gradient(circle at 35% 35%, rgba(60, 120, 90, 0.14), transparent 75%); }
+
+.login-blob {
+  background: linear-gradient(145deg, #fffdf9, #f0ebe2);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.95),
+    0 14px 28px -16px rgba(58, 72, 62, 0.22),
+    0 4px 10px -6px rgba(58, 72, 62, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 -2px 6px rgba(58, 72, 62, 0.04);
+}
+.dark .login-blob {
+  background: linear-gradient(145deg, #24302b, #1b2522);
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 18px 32px -18px rgba(0, 0, 0, 0.5);
+}
+.login-blob-a { animation: login-float 14s ease-in-out infinite; }
+.login-blob-b { animation: login-float 16s ease-in-out infinite -3s; }
+.login-blob-c { animation: login-float 18s ease-in-out infinite -6s; }
+.login-blob-d { animation: login-float 15s ease-in-out infinite -9s; }
+
+.login-grid {
+  background-image:
+    linear-gradient(to right, rgba(58, 72, 62, 0.025) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(58, 72, 62, 0.025) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: radial-gradient(ellipse 70% 70% at 50% 45%, black 30%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 70% 70% at 50% 45%, black 30%, transparent 100%);
+}
+.dark .login-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+}
+
+/* Clay card - solid, visible surface */
+.clay-card {
+  position: relative;
+  background: #fbf8f3;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow:
+    0 1px 2px rgba(255, 255, 255, 1),
+    0 2px 4px rgba(72, 62, 48, 0.04),
+    0 10px 24px -8px rgba(58, 68, 58, 0.16),
+    0 24px 48px -20px rgba(58, 68, 58, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 1),
+    inset 0 -1px 0 rgba(72, 62, 48, 0.04);
+}
+.dark .clay-card {
+  background: #1e2825;
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.06),
+    0 20px 44px -20px rgba(0, 0, 0, 0.55),
+    0 8px 16px -10px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.2);
+}
+
+/* Clay input - visible, solid, tactile */
+.clay-input {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  background-color: #f2eee8;
+  border: 1px solid #d8d2c8;
+  box-shadow:
+    inset 0 2px 4px rgba(72, 62, 48, 0.06),
+    inset 0 1px 2px rgba(72, 62, 48, 0.04),
+    0 1px 0 rgba(255, 255, 255, 0.85);
+  color: #24312b;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.clay-input::placeholder {
+  color: #7a847d;
+}
+.clay-input:hover:not(:focus) {
+  border-color: #bfcabf;
+  background-color: #f4f1eb;
+}
+.clay-input:focus {
+  border-color: #4f7a63;
+  background-color: #fffdfb;
+  box-shadow:
+    inset 0 2px 4px rgba(72, 62, 48, 0.04),
+    0 0 0 4px rgba(63, 111, 86, 0.12),
+    0 1px 0 rgba(255, 255, 255, 0.9);
+}
+.clay-input[aria-invalid="true"] {
+  border-color: #c98a84;
+  box-shadow:
+    inset 0 2px 4px rgba(120, 60, 54, 0.05),
+    0 0 0 4px rgba(180, 90, 80, 0.08),
+    0 1px 0 rgba(255, 255, 255, 0.8);
+}
+.dark .clay-input {
+  background-color: #18211e;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #edf2ee;
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.28),
+    inset 0 1px 2px rgba(0, 0, 0, 0.2),
+    0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.dark .clay-input::placeholder {
+  color: #8a9690;
+}
+.dark .clay-input:hover:not(:focus) {
+  border-color: rgba(140, 190, 160, 0.28);
+  background-color: #1a2421;
+}
+.dark .clay-input:focus {
+  border-color: #6fa889;
+  background-color: #1c2724;
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.2),
+    0 0 0 4px rgba(111, 168, 137, 0.14),
+    0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+/* Clay button - solid forest green */
+.clay-button {
+  min-height: 48px;
+  background-color: #2f5a45;
+  background-image: linear-gradient(180deg, #3a6a52 0%, #2b5441 100%);
+  border: 1px solid #264a39;
+  color: #f7faf8;
+  box-shadow:
+    0 1px 2px rgba(24, 45, 36, 0.2),
+    0 6px 14px -4px rgba(36, 68, 53, 0.38),
+    0 14px 28px -10px rgba(36, 68, 53, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.08);
+  cursor: pointer;
+}
+.clay-button:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background-image: linear-gradient(180deg, #41755b 0%, #305d48 100%);
+  box-shadow:
+    0 2px 4px rgba(24, 45, 36, 0.22),
+    0 10px 20px -6px rgba(36, 68, 53, 0.4),
+    0 20px 36px -12px rgba(36, 68, 53, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.08);
+}
+.clay-button:active:not(:disabled) {
+  transform: translateY(0);
+  background-image: linear-gradient(180deg, #2f5e49 0%, #294f3f 100%);
+  box-shadow:
+    0 1px 2px rgba(24, 45, 36, 0.2),
+    0 4px 10px -4px rgba(36, 68, 53, 0.32),
+    inset 0 2px 4px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+.clay-button:disabled {
+  cursor: not-allowed;
+}
+.dark .clay-button {
+  background-color: #6ea88a;
+  background-image: linear-gradient(180deg, #7db897 0%, #61997c 100%);
+  color: #13241c;
+  border-color: rgba(160, 220, 185, 0.25);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.25),
+    0 8px 18px -6px rgba(0, 0, 0, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+.dark .clay-button:hover:not(:disabled) {
+  background-image: linear-gradient(180deg, #89c2a2 0%, #6ba585 100%);
+}
+
+.login-eye-toggle {
+  color: #6a746e;
+}
+.login-eye-toggle:hover {
+  color: #2f5a45;
+  background-color: rgba(47, 90, 69, 0.06);
+}
+.login-eye-toggle:active {
+  transform: translateY(-50%) scale(0.96);
+}
+.dark .login-eye-toggle {
+  color: #9aa5a0;
+}
+.dark .login-eye-toggle:hover {
+  color: #9fd3b8;
+  background-color: rgba(159, 211, 184, 0.08);
+}
+
+.login-error {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.dark .login-error {
+  background-color: rgba(180, 70, 60, 0.12);
+  border-color: rgba(220, 120, 110, 0.2);
+  color: #f2b8b2;
+}
+
+/* Animations */
+@keyframes login-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes login-fade {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes login-float {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  25% { transform: translate3d(4px, -8px, 0); }
+  50% { transform: translate3d(-2px, -14px, 0); }
+  75% { transform: translate3d(-5px, -6px, 0); }
+}
+.animate-login-rise {
+  animation: login-rise 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.animate-login-fade {
+  animation: login-fade 0.7s cubic-bezier(0.22, 1, 0.36, 1) 0.1s both;
+}
+
+@media (max-width: 640px) {
+  .clay-card {
+    box-shadow:
+      0 1px 2px rgba(255, 255, 255, 1),
+      0 10px 24px -10px rgba(58, 68, 58, 0.16),
+      0 20px 40px -20px rgba(58, 68, 58, 0.18),
+      inset 0 1px 0 rgba(255, 255, 255, 1),
+      inset 0 -1px 0 rgba(72, 62, 48, 0.04);
+  }
+  .login-blob { opacity: 0.7; }
+}

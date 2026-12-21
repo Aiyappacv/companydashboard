@@ -50,10 +50,10 @@ def _normalize_status(profile: ContractorProfile | None, emp: Employee, today: d
     if profile.extension_status == "EXTENDED":
         return "EXTENDED"
     if profile.extension_status in ("AWAITING_FIRST_DECISION", "AWAITING_SECOND_DECISION"):
-        return "CRITICAL" if _days_remaining(end, today) <= 7 else "EXPIRING_SOON"
+        return "HIGH" if _days_remaining(end, today) <= 7 else "EXPIRING_SOON"
     dr = _days_remaining(end, today)
     if dr <= 7:
-        return "CRITICAL"
+        return "HIGH"
     if dr <= 15:
         return "EXPIRING_SOON"
     if dr <= 30:
@@ -144,7 +144,7 @@ def list_contractors(
                 continue
             if cs == "EXPIRING_SOON" and status_label != "EXPIRING_SOON":
                 continue
-            if cs == "CRITICAL" and status_label != "CRITICAL":
+            if cs in {"CRITICAL","HIGH"} and status_label not in {"CRITICAL","HIGH"}:
                 continue
             if cs == "EXTENDED" and status_label not in ("EXTENDED",):
                 continue

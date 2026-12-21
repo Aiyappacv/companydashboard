@@ -100,21 +100,23 @@ export function SeverityBadge({
   className?: string;
   showLabel?: boolean;
 }) {
+  // Contract Alerts use only High/Medium/Low. Any legacy "critical" is displayed as High.
+  const normalized: Severity = severity === "critical" ? "high" : severity;
   const config: Record<Severity, { tone: Tone; icon: LucideIcon; label: string }> = {
-    critical: { tone: "danger", icon: OctagonAlert, label: "Critical" },
+    critical: { tone: "danger", icon: ShieldAlert, label: "High" },
     high: { tone: "danger", icon: ShieldAlert, label: "High" },
     medium: { tone: "warning", icon: TriangleAlert, label: "Medium" },
     low: { tone: "neutral", icon: CircleDot, label: "Low" },
   };
-  const entry = config[severity];
+  const entry = config[normalized];
   return (
     <BadgeShell
-      tone={severity === "critical" ? "danger" : entry.tone}
+      tone={entry.tone}
       icon={entry.icon}
-      className={cn(severity === "critical" && "bg-danger text-danger-foreground [&_svg]:text-danger-foreground", className)}
+      className={className}
       label={`Severity: ${entry.label}`}
     >
-      {showLabel ? entry.label : severity}
+      {showLabel ? entry.label : normalized}
     </BadgeShell>
   );
 }

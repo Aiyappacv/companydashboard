@@ -799,6 +799,17 @@ from app.models.project_workbook import ProjectHeadcountCustomColumn, ProjectHea
 
 PHC_CUSTOM_TYPES = {"text", "number", "date", "dropdown"}
 PHC_SYSTEM_LABELS = {"s.no", "sno", "s no", "project name", "head count", "start date", "end date", "stage", "action needed"}
+# Stable display-order keys for system columns (used for custom-column placement anchors).
+PHC_SYSTEM_COLUMN_KEYS = ["sno", "project_name", "head_count", "start_date", "end_date", "stage", "action_needed"]
+PHC_SYSTEM_COLUMN_LABELS = {
+    "sno": "S.No.",
+    "project_name": "Project Name",
+    "head_count": "Head Count",
+    "start_date": "Start Date",
+    "end_date": "End Date",
+    "stage": "Stage",
+    "action_needed": "Action Needed",
+}
 
 
 def _phc_norm_label(label: str) -> str:
@@ -838,12 +849,90 @@ def _phc_validate_value(data_type: str, value: Any, options: list[str] | None = 
     return raw
 
 
+def _phc_display_order(custom_columns: list[ProjectHeadcountCustomColumn]) -> list[ProjectHeadcountCustomColumn]:
+    """Resolve custom columns into actual display order using anchor_key/anchor_placement.
+
+    Backward compatible: columns with no anchor are treated as after 'action_needed'
+    (legacy append-at-end behavior), preserving existing order by position.
+    """
+    system = PHC_SYSTEM_COLUMN_KEYS
+    items: list[tuple[str, str]] = [("sys", k) for k in system]
+    by_id = {str(c.id): c for c in custom_columns}
+    cols_sorted = sorted(
+        custom_columns,
+        key=lambda c: (c.position if c.position is not None else 10**9, c.created_at or utcnow(), (c.label or "").lower()),
+    )
+    for col in cols_sorted:
+        cid = str(col.id)
+        anchor = (col.anchor_key or "").strip()
+        placement = (col.anchor_placement or "after").strip().lower()
+        if placement not in ("before", "after"):
+            placement = "after"
+        target_idx = None
+        if anchor in system:
+            for i, (t, k) in enumerate(items):
+                if t == "sys" and k == anchor:
+                    target_idx = i
+                    break
+        elif anchor:
+            for i, (t, k) in enumerate(items):
+                if t == "col" and k == anchor:
+                    target_idx = i
+                    break
+        if target_idx is None:
+            # Legacy/default: after action_needed
+            for i, (t, k) in enumerate(items):
+                if t == "sys" and k == "action_needed":
+                    target_idx = i
+                    break
+            if target_idx is None:
+                target_idx = len(items) - 1
+            placement = "after"
+        insert_at = target_idx + 1 if placement == "after" else target_idx
+        if insert_at < 0:
+            insert_at = 0
+        if insert_at > len(items):
+            insert_at = len(items)
+        items.insert(insert_at, ("col", cid))
+    ordered: list[ProjectHeadcountCustomColumn] = []
+    seen: set[str] = set()
+    for t, k in items:
+        if t == "col" and k in by_id and k not in seen:
+            ordered.append(by_id[k])
+            seen.add(k)
+    for c in cols_sorted:
+        cid = str(c.id)
+        if cid not in seen:
+            ordered.append(c)
+    return ordered
+
+
+def _phc_normalize_positions(db: Session) -> list[ProjectHeadcountCustomColumn]:
+    cols = db.execute(select(ProjectHeadcountCustomColumn)).scalars().all()
+    ordered = _phc_display_order(cols)
+    for idx, col in enumerate(ordered):
+        if col.position != idx:
+            col.position = idx
+            db.add(col)
+    return ordered
+
+
 def _phc_list_columns(db: Session) -> list[ProjectHeadcountCustomColumn]:
-    return db.execute(select(ProjectHeadcountCustomColumn).order_by(ProjectHeadcountCustomColumn.position.asc(), ProjectHeadcountCustomColumn.created_at.asc(), ProjectHeadcountCustomColumn.label.asc())).scalars().all()
+    cols = db.execute(select(ProjectHeadcountCustomColumn).order_by(ProjectHeadcountCustomColumn.position.asc(), ProjectHeadcountCustomColumn.created_at.asc(), ProjectHeadcountCustomColumn.label.asc())).scalars().all()
+    return _phc_display_order(cols)
 
 
 def _phc_serialize_column(col: ProjectHeadcountCustomColumn) -> dict[str, Any]:
-    return {"id": str(col.id), "key": col.key, "label": col.label, "dataType": col.data_type, "options": list(col.options_json or []), "position": col.position}
+    return {
+        "id": str(col.id),
+        "key": col.key,
+        "label": col.label,
+        "dataType": col.data_type,
+        "options": list(col.options_json or []),
+        "position": col.position,
+        "anchorKey": col.anchor_key,
+        "anchorPlacement": col.anchor_placement or "after",
+    }
 
 
 def _phc_values_for_columns(db: Session, columns: list[ProjectHeadcountCustomColumn]) -> dict[str, dict[str, str | None]]:
@@ -1256,56 +1345,104 @@ def export_project_headcount(db: Session = Depends(get_db), _user=Depends(requir
     overview = get_project_headcount_overview(db=db, _user=_user)
     items = overview["data"]["items"]
     custom_columns = overview["data"].get("customColumns") or []
+    # Display order matches dashboard (system columns interleaved with custom columns by anchor).
+    system_cols = [
+        {"kind": "system", "key": "sno", "label": "S.No."},
+        {"kind": "system", "key": "project_name", "label": "Project Name"},
+        {"kind": "system", "key": "head_count", "label": "Head Count (Employee Directory)"},
+        {"kind": "system", "key": "start_date", "label": "Start Date"},
+        {"kind": "system", "key": "end_date", "label": "End Date"},
+        {"kind": "system", "key": "stage", "label": "Stage"},
+        {"kind": "system", "key": "action_needed", "label": "Action Needed"},
+    ]
+    render_cols: list[dict[str, Any]] = list(system_cols)
+    cols_sorted = sorted(custom_columns, key=lambda c: (int(c.get("position") or 0), str(c.get("label") or "")))
+    system_keys = [c["key"] for c in system_cols]
+    for col in cols_sorted:
+        anchor = str(col.get("anchorKey") or "").strip()
+        placement = str(col.get("anchorPlacement") or "after").strip().lower()
+        if placement not in ("before", "after"):
+            placement = "after"
+        target_idx = next((i for i, it in enumerate(render_cols) if it.get("kind") == "system" and it.get("key") == anchor), None)
+        if target_idx is None and anchor:
+            target_idx = next((i for i, it in enumerate(render_cols) if it.get("kind") == "custom" and str(it.get("id")) == anchor), None)
+        if target_idx is None:
+            target_idx = next((i for i, it in enumerate(render_cols) if it.get("kind") == "system" and it.get("key") == "action_needed"), len(render_cols) - 1)
+            placement = "after"
+        insert_at = target_idx + 1 if placement == "after" else target_idx
+        render_cols.insert(max(0, min(len(render_cols), insert_at)), {"kind": "custom", "id": col.get("id"), "key": col.get("key"), "label": col.get("label"), "dataType": col.get("dataType")})
+
     wb = Workbook()
     ws = wb.active
     ws.title = "Project Headcount"
-    base_headers = ["Project Name", "Head Count (Employee Directory)", "Start Date", "End Date", "Stage", "Action Needed"]
-    headers = base_headers + [str(c.get("label") or c.get("key") or "Custom") for c in custom_columns]
+    headers = [str(c.get("label") or c.get("key") or "Column") for c in render_cols]
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
     total_headcount = 0
-    for r in items:
+    for idx_row, r in enumerate(items, start=1):
         head_count = int(r.get("headCount") or 0)
         total_headcount += head_count
-        row_vals = [
-            r.get("projectName"),
-            r.get("headCount"),
-            r.get("startDate"),
-            r.get("endDate"),
-            r.get("stage") or "",
-            r.get("actionNeeded") or "",
-        ]
         custom = r.get("customFields") or {}
-        for c in custom_columns:
-            key = str(c.get("key") or "")
-            dtype = str(c.get("dataType") or "text")
-            raw = custom.get(key)
-            if raw in (None, ""):
-                row_vals.append("")
-            elif dtype == "number":
-                try:
-                    row_vals.append(float(str(raw).replace(",", "")))
-                except Exception:
-                    row_vals.append(str(raw))
-            elif dtype == "date":
-                try:
-                    row_vals.append(date.fromisoformat(str(raw)[:10]))
-                except Exception:
-                    row_vals.append(str(raw))
+        row_vals: list[Any] = []
+        for c in render_cols:
+            if c.get("kind") == "system":
+                k = c.get("key")
+                if k == "sno":
+                    row_vals.append(r.get("sno") or idx_row)
+                elif k == "project_name":
+                    row_vals.append(r.get("projectName"))
+                elif k == "head_count":
+                    row_vals.append(r.get("headCount"))
+                elif k == "start_date":
+                    row_vals.append(r.get("startDate"))
+                elif k == "end_date":
+                    row_vals.append(r.get("endDate"))
+                elif k == "stage":
+                    row_vals.append(r.get("stage") or "")
+                elif k == "action_needed":
+                    row_vals.append(r.get("actionNeeded") or "")
+                else:
+                    row_vals.append("")
             else:
-                row_vals.append(str(raw))
+                key = str(c.get("key") or "")
+                dtype = str(c.get("dataType") or "text")
+                raw = custom.get(key)
+                if raw in (None, ""):
+                    row_vals.append("")
+                elif dtype == "number":
+                    try:
+                        row_vals.append(float(str(raw).replace(",", "")))
+                    except Exception:
+                        row_vals.append(str(raw))
+                elif dtype == "date":
+                    try:
+                        row_vals.append(date.fromisoformat(str(raw)[:10]))
+                    except Exception:
+                        row_vals.append(str(raw))
+                else:
+                    row_vals.append(str(raw))
         ws.append(row_vals)
     total_row_index = len(items) + 2
-    total_row = ["Total", total_headcount, "", "", "", ""] + ([""] * len(custom_columns))
+    total_row: list[Any] = []
+    for c in render_cols:
+        if c.get("kind") == "system" and c.get("key") == "project_name":
+            total_row.append("Total")
+        elif c.get("kind") == "system" and c.get("key") == "head_count":
+            total_row.append(total_headcount)
+        else:
+            total_row.append("")
     ws.append(total_row)
     for cell in ws[total_row_index]:
         cell.font = Font(bold=True)
-    ws.cell(row=total_row_index, column=2).number_format = "#,##0"
-    # widths
-    widths = {1: 28, 2: 16, 3: 12, 4: 12, 5: 24, 6: 52}
-    for i, _c in enumerate(custom_columns, start=7):
-        widths[i] = 20
+
+    widths: dict[int, int] = {}
+    for idx, c in enumerate(render_cols, start=1):
+        if c.get("kind") == "system":
+            k = c.get("key")
+            widths[idx] = {"sno": 8, "project_name": 28, "head_count": 18, "start_date": 12, "end_date": 12, "stage": 24, "action_needed": 52}.get(k, 14)
+        else:
+            widths[idx] = 20
     for col, width in widths.items():
         ws.column_dimensions[get_column_letter(col)].width = width
     ws.freeze_panes = "A2"
@@ -1315,25 +1452,36 @@ def export_project_headcount(db: Session = Depends(get_db), _user=Depends(requir
         tab = Table(displayName="ProjectHeadcount", ref=f"A1:{last_col}{len(items) + 1}")
         tab.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=True)
         ws.add_table(tab)
-    # date format (best-effort) for Start/End and custom date columns
-    for row in ws.iter_rows(min_row=2, min_col=3, max_col=4, max_row=len(items) + 1):
-        for cell in row:
-            if cell.value not in (None, ""):
-                cell.number_format = "yyyy-mm-dd"
-    for idx, c in enumerate(custom_columns, start=7):
-        if str(c.get("dataType")) != "date":
+    headcount_col_idx = next((i + 1 for i, c in enumerate(render_cols) if c.get("kind") == "system" and c.get("key") == "head_count"), None)
+    if headcount_col_idx:
+        ws.cell(row=total_row_index, column=headcount_col_idx).number_format = "#,##0"
+        for row in ws.iter_rows(min_row=2, min_col=headcount_col_idx, max_col=headcount_col_idx, max_row=len(items) + 1):
+            for cell in row:
+                if isinstance(cell.value, (int, float)):
+                    cell.number_format = "#,##0"
+    start_col_idx = next((i + 1 for i, c in enumerate(render_cols) if c.get("kind") == "system" and c.get("key") == "start_date"), None)
+    end_col_idx = next((i + 1 for i, c in enumerate(render_cols) if c.get("kind") == "system" and c.get("key") == "end_date"), None)
+    for cidx in [start_col_idx, end_col_idx]:
+        if not cidx:
             continue
-        for row in ws.iter_rows(min_row=2, min_col=idx, max_col=idx, max_row=len(items) + 1):
+        for row in ws.iter_rows(min_row=2, min_col=cidx, max_col=cidx, max_row=len(items) + 1):
             for cell in row:
                 if cell.value not in (None, ""):
                     cell.number_format = "yyyy-mm-dd"
-    for idx, c in enumerate(custom_columns, start=7):
-        if str(c.get("dataType")) != "number":
+    for idx, c in enumerate(render_cols, start=1):
+        if c.get("kind") != "custom":
             continue
-        for row in ws.iter_rows(min_row=2, min_col=idx, max_col=idx, max_row=len(items) + 1):
-            for cell in row:
-                if isinstance(cell.value, (int, float)):
-                    cell.number_format = "0.##"
+        dtype = str(c.get("dataType"))
+        if dtype == "date":
+            for row in ws.iter_rows(min_row=2, min_col=idx, max_col=idx, max_row=len(items) + 1):
+                for cell in row:
+                    if cell.value not in (None, ""):
+                        cell.number_format = "yyyy-mm-dd"
+        if dtype == "number":
+            for row in ws.iter_rows(min_row=2, min_col=idx, max_col=idx, max_row=len(items) + 1):
+                for cell in row:
+                    if isinstance(cell.value, (int, float)):
+                        cell.number_format = "0.##"
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -1345,8 +1493,6 @@ def export_project_headcount(db: Session = Depends(get_db), _user=Depends(requir
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
-
-@router.post("/workforce/project-headcount/import/preview")
 async def preview_project_headcount_import(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -1423,6 +1569,10 @@ class ProjectHeadcountColumnCreateIn(BaseModel):
     label: str
     dataType: Literal["text", "number", "date", "dropdown"] = "text"
     options: list[str] = []
+    # Placement: anchorKey can be a system column key (sno, project_name, head_count, start_date, end_date, stage, action_needed)
+    # or a custom column id. anchorPlacement is "before" or "after". Defaults keep legacy append-at-end behavior.
+    anchorKey: str | None = None
+    anchorPlacement: Literal["before", "after"] = "after"
 
 
 class ProjectHeadcountCustomValueItem(BaseModel):
@@ -1487,15 +1637,52 @@ def create_project_headcount_column(
         key = f"{base_key[: max(1, 60 - len(suffix))]}{suffix}"
         n += 1
 
-    next_pos = (max((c.position for c in existing), default=-1) + 1)
-    col = ProjectHeadcountCustomColumn(
+    # Resolve anchor (system column key or existing custom column id)
+    anchor_key = (payload.anchorKey or "").strip() or None
+    anchor_placement = (payload.anchorPlacement or "after").strip().lower()
+    if anchor_placement not in ("before", "after"):
+        raise HTTPException(status_code=422, detail="anchorPlacement must be 'before' or 'after'")
+    existing_ids = {str(c.id) for c in existing}
+    if anchor_key is not None and anchor_key not in PHC_SYSTEM_COLUMN_KEYS and anchor_key not in existing_ids:
+        raise HTTPException(status_code=422, detail="Selected anchor column was not found")
+    # Default legacy behavior: append at end (after action_needed)
+    if anchor_key is None:
+        anchor_key = "action_needed"
+        anchor_placement = "after"
+
+    # Compute insertion position among current display-ordered custom columns.
+    ordered_existing = _phc_display_order(existing)
+    next_pos = len(ordered_existing)  # fallback append
+    # Build full display list to find insertion index among custom columns only.
+    system = PHC_SYSTEM_COLUMN_KEYS
+    items: list[tuple[str, str]] = [("sys", k) for k in system]
+    for c in ordered_existing:
+        # place c using its own anchor (resolver already did this; we need final index)
+        pass
+    # Use resolver by temporarily including the new column.
+    temp = ProjectHeadcountCustomColumn(
         id=uuid.uuid4(),
         key=key,
         label=label,
         data_type=data_type,
         options_json=options,
-        position=next_pos,
+        position=10**9,
+        anchor_key=anchor_key,
+        anchor_placement=anchor_placement,
     )
+    new_order = _phc_display_order([*existing, temp])
+    for idx, c in enumerate(new_order):
+        # set position for existing; temp will be set below
+        if str(c.id) == str(temp.id):
+            next_pos = idx
+        else:
+            match = next((x for x in existing if str(x.id) == str(c.id)), None)
+            if match and match.position != idx:
+                match.position = idx
+                db.add(match)
+
+    temp.position = next_pos
+    col = temp
     db.add(col)
     db.add(AuditLog(
         actor_user_id=current.id,
@@ -1503,7 +1690,7 @@ def create_project_headcount_column(
         action=AuditAction.CREATE,
         entity_type="project_headcount_custom_column",
         entity_id=str(col.id),
-        new_values={"label": label, "key": key, "dataType": data_type, "options": options},
+        new_values={"label": label, "key": key, "dataType": data_type, "options": options, "anchorKey": anchor_key, "anchorPlacement": anchor_placement, "position": next_pos},
         created_at=utcnow(),
         ip_address=request.client.host if request and request.client else None,
         user_agent=request.headers.get("user-agent") if request else None,
@@ -1532,7 +1719,7 @@ def delete_project_headcount_column(
         action=AuditAction.DELETE,
         entity_type="project_headcount_custom_column",
         entity_id=str(column_id),
-        old_values=payload,
+        previous_values=payload,
         created_at=utcnow(),
         ip_address=request.client.host if request and request.client else None,
         user_agent=request.headers.get("user-agent") if request else None,

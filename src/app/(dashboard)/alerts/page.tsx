@@ -89,24 +89,24 @@ import type {
 } from "@/types";
 
 type AlertSortColumn = "severity" | "title" | "project" | "detected" | "status";
-type NoticeCategory = "critical" | "warning" | "normal";
+type NoticeCategory = "high" | "warning" | "normal";
 
 const SEVERITY_ORDER: Record<Severity, number> = {
-  critical: 0,
-  high: 1,
-  medium: 2,
-  low: 3,
+  critical: 0, // legacy fallback -> treated as High
+  high: 0,
+  medium: 1,
+  low: 2,
 };
 
 const NOTICE_CATEGORY_LABELS: Record<NoticeCategory, string> = {
-  critical: "Critical (≤ 7 days)",
+  high: "High (≤ 7 days)",
   warning: "Warning (8–14 days)",
   normal: "Sufficient (15+ days)",
 };
 
 const NOTICE_CATEGORY_OPTIONS: { value: NoticeCategory | "all"; label: string }[] = [
   { value: "all", label: "All notice categories" },
-  { value: "critical", label: "Critical (≤ 7 days)" },
+  { value: "high", label: "High (≤ 7 days)" },
   { value: "warning", label: "Warning (8–14 days)" },
   { value: "normal", label: "Sufficient (15+ days)" },
 ];
@@ -117,11 +117,12 @@ function noticeCategoryOf(alert: Alert): NoticeCategory | null {
   // Prefer actual remaining-days classification when available so UI labels/ranges stay truthful.
   const d = typeof a.daysRemaining === "number" ? a.daysRemaining : null;
   if (d != null && d >= 0) {
-    if (d <= 7) return "critical";
+    if (d <= 7) return "high";
     if (d <= 14) return "warning";
     return "normal";
   }
-  if (a.noticeCategory === "critical" || a.noticeCategory === "warning" || a.noticeCategory === "normal") return a.noticeCategory;
+  const raw = a.noticeCategory === "critical" ? "high" : a.noticeCategory;
+  if (raw === "high" || raw === "warning" || raw === "normal") return raw;
   return null;
 }
 
@@ -132,7 +133,7 @@ const STATUS_ORDER: Record<AlertStatus, number> = {
 };
 
 const SEVERITY_LABELS: Record<Severity, string> = {
-  critical: "Critical",
+  critical: "High",
   high: "High",
   medium: "Medium",
   low: "Low",
@@ -147,7 +148,6 @@ const FREQUENCY_LABELS: Record<NotificationFrequency, string> = {
 
 const SEVERITY_OPTIONS: { value: Severity | "all"; label: string }[] = [
   { value: "all", label: "All severities" },
-  { value: "critical", label: "Critical" },
   { value: "high", label: "High" },
   { value: "medium", label: "Medium" },
   { value: "low", label: "Low" },
@@ -259,7 +259,7 @@ function AlertDetailSheet({
   const employeeId = (alert as unknown as { employeeId?: string })?.employeeId;
   const isEmployeeAlert = Boolean(employeeId || (alert as unknown as { sourceType?: string })?.sourceType === "notice_expiry");
   const noticeCat = alert ? noticeCategoryOf(alert) : null;
-  const noticeLabel = noticeCat ? (noticeCat === "critical" ? "Critical – Notice Ending Soon (≤ 7 days)" : noticeCat === "warning" ? "Notice Period Approaching (8–14 days)" : "Not Critical – Sufficient Notice Period (15+ days)") : null;
+  const noticeLabel = noticeCat ? (noticeCat === "high" ? "High – Notice Ending Soon (≤ 7 days)" : noticeCat === "warning" ? "Notice Period Approaching (8–14 days)" : "Not High – Sufficient Notice Period (15+ days)") : null;
   const [employeeDetail, setEmployeeDetail] = React.useState<Record<string, unknown> | null>(null);
   const [employeeLoading, setEmployeeLoading] = React.useState(false);
 
@@ -486,7 +486,7 @@ function AlertDetailSheet({
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <span className={cn(
                       "inline-flex items-center rounded-full px-2.5 py-1 text-[10.5px] font-semibold ring-1",
-                      noticeCat === "critical" ? "bg-danger/10 text-danger ring-danger/25" :
+                      noticeCat === "high" ? "bg-danger/10 text-danger ring-danger/25" :
                       noticeCat === "warning" ? "bg-warning/15 text-foreground ring-warning/35" :
                       "bg-success/12 text-success ring-success/25"
                     )}>{noticeLabel}</span>
@@ -878,10 +878,10 @@ function NotificationSettingsPanel() {
           <div className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/45 px-2.5 py-2">
             <div className="min-w-0">
               <Label htmlFor="send-critical-immediately" className="text-[10.5px] font-medium">
-                Send critical immediately
+                Send high-severity immediately
               </Label>
               <p className="mt-0.5 text-[9px] text-muted-foreground">
-                Bypass digest frequency for critical signals.
+                Bypass digest frequency for high-severity signals.
               </p>
             </div>
             <Switch
@@ -899,7 +899,7 @@ function NotificationSettingsPanel() {
                   Quiet hours
                 </Label>
                 <p className="mt-0.5 text-[9px] text-muted-foreground">
-                  Suppress non-critical notifications overnight.
+                  Suppress non-high notifications overnight.
                 </p>
               </div>
               <Switch
@@ -1039,7 +1039,7 @@ function EmailPreviewPanel({ asOf }: { asOf: string }) {
     <Panel className="flex flex-col p-4 xl:col-span-7">
       <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border/60 pb-3">
         <SectionHeading
-          title="Critical email preview"
+          title="High-severity email preview"
           description="Most severe open signal selected by default. Refresh to regenerate the timestamp."
         />
         <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
@@ -1209,7 +1209,7 @@ function AlertsView() {
 
 
   const noticeCounts = React.useMemo(() => {
-    const counts = { critical: 0, warning: 0, normal: 0, total: 0 };
+    const counts = { high: 0, warning: 0, normal: 0, total: 0 };
     for (const alert of alerts) {
       const cat = noticeCategoryOf(alert);
       if (!cat) continue;
@@ -1337,7 +1337,7 @@ function AlertsView() {
         const emp = (alert as unknown as { employee?: Record<string, unknown> }).employee;
         const isEmp = Boolean(emp || (alert as unknown as { sourceType?: string }).sourceType === "notice_expiry");
         const ncat = noticeCategoryOf(alert);
-        const noticeLabel = ncat ? (ncat === "critical" ? "Critical (≤ 7 days)" : ncat === "warning" ? "Warning (8–14 days)" : "Sufficient (15+ days)") : "—";
+        const noticeLabel = ncat ? (ncat === "high" ? "High (≤ 7 days)" : ncat === "warning" ? "Warning (8–14 days)" : "Sufficient (15+ days)") : "—";
         const v = (val: unknown) => { const s = String(val ?? "").trim(); return s && s !== "-" && s !== "null" && s !== "undefined" ? s : "—"; };
         return {
           "S.NO": idx + 1,
@@ -1421,7 +1421,7 @@ function AlertsView() {
       <PageHeader
         eyebrow="Signal centre · Contract alerts"
         title="Contract Alerts"
-        description="A deterministic demo snapshot of every delivery, capacity, productivity and operational signal. Critical signals surface first; open a row to inspect the metric, recommended action, ownership and full history."
+        description="A deterministic demo snapshot of every delivery, capacity, productivity and operational signal. High-severity signals surface first; open a row to inspect the metric, recommended action, ownership and full history."
         actions={
           <>
             <Button variant="outline" size="sm" onClick={resetScope}>
@@ -1467,7 +1467,7 @@ function AlertsView() {
             aria-label="Signal counts by severity and status"
             className="grid grid-cols-3 gap-1.5"
           >
-            <PostureTile label="Critical (≤ 7 days)" value={noticeCounts.critical} tone="danger" showLabel={false} rangeLabel="≤ 7 days" />
+            <PostureTile label="High (≤ 7 days)" value={noticeCounts.high} tone="danger" showLabel={false} rangeLabel="≤ 7 days" />
             <PostureTile label="Warning (8–14 days)" value={noticeCounts.warning} tone="warning" showLabel={false} rangeLabel="8–14 days" />
             <PostureTile label="Sufficient (15+ days)" value={noticeCounts.normal} tone="success" showLabel={false} rangeLabel="15+ days" />
           </div>
@@ -1478,7 +1478,7 @@ function AlertsView() {
         <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border/60 px-3.5 py-3 sm:px-4">
           <SectionHeading
             title="Signal register"
-            description={`${sorted.length} of ${alerts.length} signals match the current view. Critical severity is sorted first by default.`}
+            description={`${sorted.length} of ${alerts.length} signals match the current view. High severity is sorted first by default.`}
           />
           <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
             <SearchInput
@@ -1646,7 +1646,7 @@ function AlertsView() {
                   const emp = (alert as unknown as { employee?: Record<string, unknown> }).employee;
                   const isEmp = Boolean(emp || (alert as unknown as { sourceType?: string }).sourceType === "notice_expiry");
                   const ncat = noticeCategoryOf(alert);
-                  const noticeLabel = ncat ? (ncat === "critical" ? "Critical (≤ 7 days)" : ncat === "warning" ? "Warning (8–14 days)" : "Sufficient (15+ days)") : "—";
+                  const noticeLabel = ncat ? (ncat === "high" ? "High (≤ 7 days)" : ncat === "warning" ? "Warning (8–14 days)" : "Sufficient (15+ days)") : "—";
                   const v = (val: unknown) => { const s = String(val ?? "").trim(); return s && s !== "-" && s !== "null" && s !== "undefined" ? s : "—"; };
                   const row = {
                     "S.NO": (safePage - 1) * table.pageSize + idx + 1,
@@ -1684,13 +1684,13 @@ function AlertsView() {
                             <div className="flex items-center gap-2 min-w-[72px]">
                               <span className="text-[10px] text-muted-foreground tabular-nums">{String(row[h])}</span>
                               <span title={`${ncat ? NOTICE_CATEGORY_LABELS[ncat] : SEVERITY_LABELS[alert.severity]} · ${alert.status}`} className="inline-flex items-center gap-1">
-                                <span className={cn("size-2 rounded-full", ncat === "critical" ? "bg-danger" : ncat === "warning" ? "bg-warning" : ncat === "normal" ? "bg-success" : alert.severity === "critical" ? "bg-danger" : alert.severity === "high" ? "bg-danger/70" : alert.severity === "medium" ? "bg-warning" : "bg-muted-foreground/50")} />
+                                <span className={cn("size-2 rounded-full", ncat === "high" ? "bg-danger" : ncat === "warning" ? "bg-warning" : ncat === "normal" ? "bg-success" : alert.severity === "critical" || alert.severity === "high" ? "bg-danger/70" : alert.severity === "medium" ? "bg-warning" : "bg-muted-foreground/50")} />
                                 <span className="sr-only">{ncat ?? alert.severity} {alert.status}</span>
                               </span>
                             </div>
                           ) : h === "NOTICE CATEGORY" ? (
                             <span className={cn("inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset",
-                              ncat === "critical" ? "bg-danger/10 text-danger ring-danger/25" :
+                              ncat === "high" ? "bg-danger/10 text-danger ring-danger/25" :
                               ncat === "warning" ? "bg-warning/15 text-foreground ring-warning/35" :
                               ncat === "normal" ? "bg-success/12 text-success ring-success/25" :
                               "bg-muted/60 text-muted-foreground ring-border"
@@ -1733,7 +1733,7 @@ function AlertsView() {
           },
           {
             title: "Escalation policy",
-            body: "Critical signals bypass digest frequency when immediate delivery is enabled. Quiet hours suppress non-critical notifications only.",
+            body: "High-severity signals bypass digest frequency when immediate delivery is enabled. Quiet hours suppress non-high notifications only.",
             icon: ShieldAlert,
           },
           {

@@ -80,7 +80,7 @@ function statusBadge(status: string) {
   const s = status.toUpperCase();
   if (s === "ACTIVE") return <Badge className="bg-emerald-100 text-emerald-800">Active</Badge>;
   if (s === "EXPIRING_SOON") return <Badge className="bg-amber-100 text-amber-800">Expiring Soon</Badge>;
-  if (s === "CRITICAL") return <Badge className="bg-red-100 text-red-800">Critical</Badge>;
+  if (s === "CRITICAL" || s === "HIGH") return <Badge className="bg-red-100 text-red-800">High</Badge>;
   if (s === "EXTENDED") return <Badge className="bg-blue-100 text-blue-800">Extended</Badge>;
   if (s === "EXPIRED") return <Badge className="bg-gray-100 text-gray-800">Expired</Badge>;
   if (s === "INACTIVE") return <Badge className="bg-gray-100 text-gray-800">Inactive</Badge>;
@@ -193,7 +193,7 @@ export default function ContractorsPage() {
           <KpiCard icon={UserCheck} label="Active Contractors" value={String(summary.activeContractors)} hint="Currently active" tone="success" />
           <KpiCard icon={UserX} label="Inactive Contractors" value={String(summary.inactiveContractors)} hint="Exited / inactive" />
           <KpiCard icon={Clock} label="Expiring ≤15 Days" value={String(summary.expiringIn15Days)} hint="Needs attention" tone="warning" />
-          <KpiCard icon={AlertTriangle} label="Expiring ≤7 Days" value={String(summary.expiringIn7Days)} hint="Critical window" tone="warning" />
+          <KpiCard icon={AlertTriangle} label="Expiring ≤7 Days" value={String(summary.expiringIn7Days)} hint="High-risk window" tone="warning" />
           <KpiCard icon={BadgeCheck} label="Awaiting Decision" value={String(summary.awaitingExtensionDecision)} hint="Extension pending" />
           <KpiCard icon={BadgeCheck} label="Extended" value={String(summary.extendedContractors)} hint="Extended contracts" tone="info" />
           <KpiCard icon={Copy} label="Duplicate Assignments" value={String(summary.duplicateProjectAssignments)} hint="Overlapping projects" />
@@ -218,7 +218,7 @@ export default function ContractorsPage() {
             <option value="all">All statuses</option>
             <option value="ACTIVE">Active</option>
             <option value="EXPIRING_SOON">Expiring Soon</option>
-            <option value="CRITICAL">Critical</option>
+            <option value="HIGH">High</option>
             <option value="EXTENDED">Extended</option>
             <option value="EXPIRED">Expired</option>
             <option value="INACTIVE">Inactive</option>

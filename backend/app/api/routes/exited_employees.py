@@ -5,11 +5,11 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
-from sqlalchemy import String, cast, distinct, func, or_, select
+from pydantic import BaseModel, Field
+from sqlalchemy import String, cast, distinct, func, or_, select, text
 from sqlalchemy.orm import Session
 
-from app.api.deps import CurrentUser, require_permissions
+from app.api.deps import CurrentUser, require_permissions, require_superuser
 from app.core.time import utcnow
 from app.db.session import get_db
 from app.services.sync import touch_sync_state
@@ -109,6 +109,81 @@ def _ordered_query(conditions: list[Any], sort_by: str, sort_direction: str):
     column = SORT_COLUMNS.get(sort_by, ExitedEmployee.end_date)
     direction = column.asc() if sort_direction == "asc" else column.desc()
     return select(ExitedEmployee).where(*conditions).order_by(direction, ExitedEmployee.emp_id.asc())
+
+
+def require_exit_superuser(
+    current: CurrentUser = Depends(require_superuser()),
+) -> CurrentUser:
+    """Permanent delete is restricted to SUPERUSER only."""
+    return current
+
+
+def _permanent_delete_audit_action(db: Session) -> AuditAction:
+    """Ensure PERMANENT_DELETE exists in the database audit enum.
+
+    Migration 0017 adds this value, but local/dev databases may not have been
+    upgraded yet. PostgreSQL enum additions must run outside a transaction, so
+    this uses an autocommit connection and fails with clear guidance if the
+    database cannot be updated.
+    """
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return AuditAction.PERMANENT_DELETE
+
+    check_sql = text(
+        """
+        SELECT 1
+        FROM pg_enum e
+        JOIN pg_type t ON t.oid = e.enumtypid
+        WHERE t.typname = 'audit_action' AND e.enumlabel = 'PERMANENT_DELETE'
+        """
+    )
+
+    def _exists() -> bool:
+        try:
+            with bind.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                return bool(conn.execute(check_sql).scalar())
+        except Exception:
+            return False
+
+    if _exists():
+        return AuditAction.PERMANENT_DELETE
+
+    # ALTER TYPE ... ADD VALUE cannot run inside a transaction block.
+    try:
+        with bind.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.execute(text("ALTER TYPE audit_action ADD VALUE IF NOT EXISTS 'PERMANENT_DELETE'"))
+    except Exception:
+        try:
+            with bind.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                conn.execute(text("ALTER TYPE audit_action ADD VALUE 'PERMANENT_DELETE'"))
+        except Exception as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Database audit enum is missing PERMANENT_DELETE. Run "
+                    "`alembic upgrade head` (migration 0017_exited_employee_permanent_delete) "
+                    "or grant ALTER TYPE permission and retry. No records were deleted."
+                ),
+            ) from exc
+
+    # Reset session state after autocommit DDL so the next transaction sees it.
+    try:
+        db.rollback()
+    except Exception:
+        pass
+
+    if not _exists():
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Database audit enum is missing PERMANENT_DELETE. Run "
+                "`alembic upgrade head` (migration 0017_exited_employee_permanent_delete) "
+                "and retry. No records were deleted."
+            ),
+        )
+
+    return AuditAction.PERMANENT_DELETE
 
 
 def _facets(db: Session) -> dict[str, list[str]]:
@@ -364,6 +439,23 @@ class ExitedEmployeePatch(BaseModel):
     noticeStatus: str | None = None
 
 
+class ExitedEmployeeBulkDelete(BaseModel):
+    mode: Literal["ids", "filtered"] = "ids"
+    empIds: list[str] = Field(default_factory=list)
+    confirmation: str
+    # filters used when mode == "filtered" (same semantics as list endpoint)
+    search: str | None = None
+    manager: str | None = None
+    project: str | None = None
+    role: str | None = None
+    designation: str | None = None
+    workLocation: str | None = None
+    exitDateFrom: str | None = None
+    exitDateTo: str | None = None
+    # Optional safety check from UI: expected number of records to delete.
+    expectedCount: int | None = Field(default=None, ge=0)
+
+
 @router.patch("/{emp_id}")
 def patch_exited_employee(
     emp_id: str,
@@ -412,6 +504,136 @@ def patch_exited_employee(
     db.refresh(row)
     return {"data": serialize_exited_employee(row)}
 
+
+
+@router.delete("")
+def permanently_delete_exited_employees(
+    payload: ExitedEmployeeBulkDelete,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_exit_superuser),
+):
+    confirmation = (payload.confirmation or "").strip()
+    if confirmation != "DELETE":
+        raise HTTPException(status_code=400, detail="Confirmation value must be DELETE")
+
+    # Ensure audit action is compatible with the DB enum (migration 0017 may
+    # not have been applied yet in local/dev environments).
+    audit_action = _permanent_delete_audit_action(db)
+
+    try:
+        if payload.mode == "filtered":
+            # Delete all records matching the provided filters. This is only used
+            # after explicit UI confirmation and expected-count verification.
+            conditions = _string_filters(
+                payload.search,
+                payload.manager,
+                payload.project,
+                payload.role,
+                payload.designation,
+                payload.workLocation,
+                payload.exitDateFrom,
+                payload.exitDateTo,
+            )
+            rows = db.execute(
+                select(ExitedEmployee).where(*conditions).order_by(ExitedEmployee.emp_id.asc()).with_for_update()
+            ).scalars().all()
+            if payload.expectedCount is not None and len(rows) != payload.expectedCount:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Selected record count changed (expected {payload.expectedCount}, found {len(rows)}). "
+                        "Refresh the list and try again."
+                    ),
+                )
+            if not rows:
+                raise HTTPException(status_code=400, detail="No exited employee records matched the selected filters")
+        else:
+            # Normalize, preserve order, remove empties/duplicates.
+            normalized: list[str] = []
+            seen: set[str] = set()
+            for raw in payload.empIds:
+                emp_id = str(raw or "").strip().upper()
+                if not emp_id or emp_id in seen:
+                    continue
+                seen.add(emp_id)
+                normalized.append(emp_id)
+            if not normalized:
+                raise HTTPException(status_code=400, detail="No valid employee IDs were provided")
+
+            rows = db.execute(
+                select(ExitedEmployee)
+                .where(func.upper(ExitedEmployee.emp_id).in_(normalized))
+                .with_for_update()
+            ).scalars().all()
+
+            found_by_emp_id = {str(row.emp_id).strip().upper(): row for row in rows}
+            missing = [emp_id for emp_id in normalized if emp_id not in found_by_emp_id]
+            if missing:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Selected record(s) no longer exist: {', '.join(missing[:10])}{'...' if len(missing) > 10 else ''}",
+                )
+            # Preserve deterministic ordering for audit payload.
+            row_by_id = {str(row.emp_id).strip().upper(): row for row in rows}
+            rows = [row_by_id[emp_id] for emp_id in normalized]
+
+        deleted_emp_ids = [str(row.emp_id).strip().upper() for row in rows]
+        deleted_internal_ids = [str(row.id) for row in rows]
+        deleted_count = len(rows)
+        if deleted_count <= 0:
+            raise HTTPException(status_code=400, detail="No exited employee records were selected for deletion")
+
+        for row in rows:
+            db.delete(row)
+
+        db.flush()  # surface FK/constraint issues before audit commit
+
+        db.add(AuditLog(
+            actor_user_id=current.id,
+            actor_email=current.email,
+            action=audit_action,
+            entity_type="exited_employee",
+            entity_id=",".join(deleted_emp_ids[:50]) if deleted_emp_ids else None,
+            previous_values=None,
+            new_values={
+                "module": "EXITED_EMPLOYEES",
+                "action": "PERMANENT_DELETE",
+                "deletedCount": deleted_count,
+                "deletedEmpIds": deleted_emp_ids,
+                "selectionMode": payload.mode,
+            },
+            changed_fields=["deletedCount", "deletedEmpIds", "selectionMode"],
+            request_id=None,
+            ip_address=request.client.host if request.client else None,
+            user_agent=request.headers.get("user-agent"),
+            created_at=utcnow(),
+        ))
+
+        touch_sync_state(db)
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception as exc:
+        db.rollback()
+        message = str(exc).strip() or "database constraint error"
+        if "invalid input value for enum audit_action" in message and "PERMANENT_DELETE" in message:
+            message = (
+                "Database is missing audit_action value PERMANENT_DELETE. "
+                "Run `alembic upgrade head` (migration 0017_exited_employee_permanent_delete) and retry."
+            )
+        raise HTTPException(status_code=409, detail=f"Could not permanently delete selected records: {message}") from exc
+
+    return {
+        "data": {
+            "deletedCount": deleted_count,
+            "deletedEmpIds": deleted_emp_ids,
+            "deletedIds": deleted_internal_ids,
+            "module": "EXITED_EMPLOYEES",
+            "action": "PERMANENT_DELETE",
+        }
+    }
 
 @router.get("/{emp_id}")
 def get_exited_employee(

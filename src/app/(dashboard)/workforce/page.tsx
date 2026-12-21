@@ -13,7 +13,6 @@ import {
   Languages,
   Timer,
   Users,
-  UserCheck,
   Download,
 } from "lucide-react";
 import { useSearchParams } from "next/navigation";
@@ -43,7 +42,37 @@ import { cn } from "@/lib/utils";
 import type { EmploymentType } from "@/types";
 
 
-type ProjectHeadcountColumn = { id: string; key: string; label: string; dataType: "text" | "number" | "date" | "dropdown"; options: string[]; position: number };
+type ProjectHeadcountColumn = { id: string; key: string; label: string; dataType: "text" | "number" | "date" | "dropdown"; options: string[]; position: number; anchorKey?: string | null; anchorPlacement?: "before" | "after" };
+const PH_SYSTEM_COLUMNS = [
+  { key: "sno", label: "S.No." },
+  { key: "project_name", label: "Project Name" },
+  { key: "head_count", label: "Head Count" },
+  { key: "start_date", label: "Start Date" },
+  { key: "end_date", label: "End Date" },
+  { key: "stage", label: "Stage" },
+  { key: "action_needed", label: "Action Needed" },
+] as const;
+type PhSystemKey = typeof PH_SYSTEM_COLUMNS[number]["key"];
+type PhRenderCol = { kind: "system"; key: PhSystemKey; label: string } | { kind: "custom"; col: ProjectHeadcountColumn };
+function resolvePhRenderColumns(customColumns: ProjectHeadcountColumn[]): PhRenderCol[] {
+  const systemKeys = PH_SYSTEM_COLUMNS.map((c) => c.key) as string[];
+  const items: Array<{ kind: "system" | "custom"; key: string; col?: ProjectHeadcountColumn }> = PH_SYSTEM_COLUMNS.map((c) => ({ kind: "system" as const, key: c.key }));
+  const colsSorted = [...customColumns].sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.label.localeCompare(b.label));
+  for (const col of colsSorted) {
+    const anchor = (col.anchorKey || "").trim();
+    const placement = col.anchorPlacement === "before" ? "before" : "after";
+    let targetIdx = -1;
+    if (systemKeys.includes(anchor)) targetIdx = items.findIndex((it) => it.kind === "system" && it.key === anchor);
+    else if (anchor) targetIdx = items.findIndex((it) => it.kind === "custom" && it.col?.id === anchor);
+    if (targetIdx === -1) targetIdx = items.findIndex((it) => it.kind === "system" && it.key === "action_needed");
+    if (targetIdx === -1) targetIdx = items.length - 1;
+    const insertAt = placement === "after" ? targetIdx + 1 : targetIdx;
+    items.splice(Math.max(0, Math.min(items.length, insertAt)), 0, { kind: "custom", key: col.id, col });
+  }
+  return items.map((it) => it.kind === "system"
+    ? ({ kind: "system", key: it.key as PhSystemKey, label: PH_SYSTEM_COLUMNS.find((s) => s.key === it.key)?.label || it.key })
+    : ({ kind: "custom", col: it.col as ProjectHeadcountColumn }));
+}
 
 export default function WorkforcePage() {
   const { model, projectsById, resetFilters, refresh, loading: dashboardLoading, error: dashboardError } = useDashboard();
@@ -281,6 +310,8 @@ export default function WorkforcePage() {
   const [phAddColName, setPhAddColName] = React.useState("");
   const [phAddColType, setPhAddColType] = React.useState<ProjectHeadcountColumn["dataType"]>("text");
   const [phAddColOptions, setPhAddColOptions] = React.useState("");
+  const [phAddColAnchorKey, setPhAddColAnchorKey] = React.useState<string>("action_needed");
+  const [phAddColPlacement, setPhAddColPlacement] = React.useState<"before" | "after">("after");
   const [phAddColSaving, setPhAddColSaving] = React.useState(false);
   const [phDeleteColOpen, setPhDeleteColOpen] = React.useState(false);
   const [phDeleteColId, setPhDeleteColId] = React.useState("");
@@ -423,6 +454,7 @@ export default function WorkforcePage() {
   }, [phRows, phSearch, phStage, phSort]);
   const projectHeadcountTotal = React.useMemo(() => phRows.reduce((sum, r) => sum + (r.headCount ?? 0), 0), [phRows]);
   const projectHeadcountStages = React.useMemo(() => Array.from(new Set(phRows.map((r) => (r.stage || "").trim()).filter(Boolean))).sort(), [phRows]);
+  const phRenderCols = React.useMemo(() => resolvePhRenderColumns(phColumns), [phColumns]);
 
   async function importProjectHeadcount(file: File) {
     setPhImporting(true);
@@ -554,13 +586,21 @@ export default function WorkforcePage() {
     try {
       await apiFetch("/workforce/project-headcount/columns", {
         method: "POST",
-        body: JSON.stringify({ label, dataType: phAddColType, options }),
+        body: JSON.stringify({
+          label,
+          dataType: phAddColType,
+          options,
+          anchorKey: phAddColAnchorKey === "__beginning__" ? "sno" : (phAddColAnchorKey || "action_needed"),
+          anchorPlacement: phAddColAnchorKey === "__beginning__" ? "before" : (phAddColPlacement || "after"),
+        }),
       });
       toast.success("Column added", { description: `"${label}" is now available in Project Headcount Overview.` });
       setPhAddColOpen(false);
       setPhAddColName("");
       setPhAddColType("text");
       setPhAddColOptions("");
+      setPhAddColAnchorKey("action_needed");
+      setPhAddColPlacement("after");
       await loadProjectHeadcount();
       notifyDashboardDataChanged();
     } catch (err: unknown) {
@@ -991,47 +1031,6 @@ export default function WorkforcePage() {
     return () => window.clearTimeout(t);
   }, [noticeOpen, noticePage, noticeSearch, noticeManager, noticeProject, noticeDesignation, noticeWorkMode, noticeCategoryFilter, model.asOf, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType]);
 
-  const openStatusPanel = React.useCallback(() => {
-    setStatusPanelOpen(true);
-    setStatusPage(1);
-    setStatusSearch("");
-    setStatusDesignation("all");
-    setStatusEmploymentType("all");
-    setStatusProjectId("all");
-    setStatusSort("name_asc");
-    // Pull the freshest workforce data as soon as the card is opened.
-    void refresh({ silent: true });
-  }, [refresh]);
-
-  // Same live dashboard workforce scope that produces the KPI count. No separate
-  // unfiltered query, so global filters and refreshes keep the KPI and list in lockstep.
-  const statusEmployees = model.employees;
-
-  const statusFilteredEmployees = React.useMemo(() => {
-    const q = statusSearch.trim().toLowerCase();
-    const rows = statusEmployees.filter((e) => {
-      if (statusDesignation !== "all" && (e.designation || "") !== statusDesignation) return false;
-      if (statusEmploymentType !== "all" && (e.employmentType || "") !== statusEmploymentType) return false;
-      if (statusProjectId !== "all" && (e.currentProjectId || "") !== statusProjectId) return false;
-      if (q && !(String(e.name || "").toLowerCase().includes(q) || String(e.email || "").toLowerCase().includes(q) || String(e.id || "").toLowerCase().includes(q) || String(e.officialEmail || "").toLowerCase().includes(q))) return false;
-      return true;
-    });
-    const sorted = [...rows];
-    if (statusSort === "name_desc") sorted.sort((a, b) => String(b.name || "").localeCompare(String(a.name || "")));
-    else if (statusSort === "designation_asc") sorted.sort((a, b) => String(a.designation || "").localeCompare(String(b.designation || "")));
-    else if (statusSort === "designation_desc") sorted.sort((a, b) => String(b.designation || "").localeCompare(String(a.designation || "")));
-    else if (statusSort === "joinedOn_asc") sorted.sort((a, b) => String(a.joinedOn || "").localeCompare(String(b.joinedOn || "")));
-    else if (statusSort === "joinedOn_desc") sorted.sort((a, b) => String(b.joinedOn || "").localeCompare(String(a.joinedOn || "")));
-    else sorted.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
-    return sorted;
-  }, [statusEmployees, statusSearch, statusDesignation, statusEmploymentType, statusProjectId, statusSort]);
-
-  const statusPageCount = Math.max(1, Math.ceil(statusFilteredEmployees.length / STATUS_PAGE_SIZE));
-  const statusSafePage = Math.min(statusPage, statusPageCount);
-  const statusPageRows = React.useMemo(
-    () => statusFilteredEmployees.slice((statusSafePage - 1) * STATUS_PAGE_SIZE, statusSafePage * STATUS_PAGE_SIZE),
-    [statusFilteredEmployees, statusSafePage],
-  );
 
   const available = model.employees.filter(
     (employee) => employee.allocationPercent === 0,
@@ -1041,18 +1040,11 @@ export default function WorkforcePage() {
     0,
   );
 
-
-
   const kpiDisplayValue = (value: number | undefined) => {
     if (dashboardLoading) return "…";
     if (dashboardError) return "—";
     return formatNumber(value ?? 0);
   };
-  const activeHint = dashboardLoading
-    ? "Loading workforce data…"
-    : dashboardError
-      ? "Unable to load workforce data"
-      : `${model.projects.length} projects in scope`;
 
   return (
     <div className="space-y-4">
@@ -1129,7 +1121,7 @@ export default function WorkforcePage() {
         </div>
       </PageHeader>
 
-      <section aria-label="Workforce indicators" className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-7">
+      <section aria-label="Workforce indicators" className="grid grid-cols-2 gap-2.5 md:grid-cols-3 xl:grid-cols-6">
         <KpiCard
           label="Total workforce"
           value={kpiDisplayValue(summary.totalWorkforce)}
@@ -1165,16 +1157,6 @@ export default function WorkforcePage() {
           onClick={() => openEmploymentGroup("SupportStaff" as EmploymentType)}
           tone="info"
           meta={<span className="text-[9.5px] text-muted-foreground">support</span>}
-        />
-        <KpiCard
-          label="Active Employees"
-          value={kpiDisplayValue(summary.totalWorkforce)}
-          hint={activeHint}
-          icon={UserCheck}
-          tone="success"
-          meta={<span className="text-[9.5px] font-semibold text-success">Active</span>}
-          onClick={openStatusPanel}
-          action={<span className="text-[9px] text-muted-foreground">Click to view</span>}
         />
         <KpiCard
           label="Notice"
@@ -1282,7 +1264,7 @@ export default function WorkforcePage() {
                     </label>
                   ) : null}
                   {canEditProjectHeadcount ? (
-                    <Button size="sm" variant="outline" onClick={() => { setPhAddColName(""); setPhAddColType("text"); setPhAddColOptions(""); setPhAddColOpen(true); }}>
+                    <Button size="sm" variant="outline" onClick={() => { setPhAddColName(""); setPhAddColType("text"); setPhAddColOptions(""); setPhAddColAnchorKey("action_needed"); setPhAddColPlacement("after"); setPhAddColOpen(true); }}>
                       Add Column
                     </Button>
                   ) : null}
@@ -1333,16 +1315,18 @@ export default function WorkforcePage() {
                 <table className="w-full text-xs" style={{ minWidth: `${860 + phColumns.length * 170}px` }}>
                   <thead>
                     <tr className="border-y border-border/60 bg-muted/20 text-left text-[10px] uppercase tracking-wide text-muted-foreground">
-                      <th className="px-3 py-2 w-14">S.No.</th>
-                      <th className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "projectName", dir: s.key === "projectName" && s.dir === "asc" ? "desc" : "asc" }))}>Project Name</th>
-                      <th className="px-3 py-2 text-right cursor-pointer" onClick={() => setPhSort((s) => ({ key: "headCount", dir: s.key === "headCount" && s.dir === "desc" ? "asc" : "desc" }))}>Head Count</th>
-                      <th className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "startDate", dir: s.key === "startDate" && s.dir === "asc" ? "desc" : "asc" }))}>Start Date</th>
-                      <th className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "endDate", dir: s.key === "endDate" && s.dir === "asc" ? "desc" : "asc" }))}>End Date</th>
-                      <th className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "stage", dir: s.key === "stage" && s.dir === "asc" ? "desc" : "asc" }))}>Stage</th>
-                      <th className="px-3 py-2">Action Needed</th>
-                      {phColumns.map((col) => (
-                        <th key={col.id} className="px-3 py-2 min-w-[150px]">{col.label}</th>
-                      ))}
+                      {phRenderCols.map((c) => {
+                        if (c.kind === "system") {
+                          if (c.key === "sno") return <th key="sno" className="px-3 py-2 w-14">S.No.</th>;
+                          if (c.key === "project_name") return <th key="project_name" className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "projectName", dir: s.key === "projectName" && s.dir === "asc" ? "desc" : "asc" }))}>Project Name</th>;
+                          if (c.key === "head_count") return <th key="head_count" className="px-3 py-2 text-right cursor-pointer" onClick={() => setPhSort((s) => ({ key: "headCount", dir: s.key === "headCount" && s.dir === "desc" ? "asc" : "desc" }))}>Head Count</th>;
+                          if (c.key === "start_date") return <th key="start_date" className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "startDate", dir: s.key === "startDate" && s.dir === "asc" ? "desc" : "asc" }))}>Start Date</th>;
+                          if (c.key === "end_date") return <th key="end_date" className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "endDate", dir: s.key === "endDate" && s.dir === "asc" ? "desc" : "asc" }))}>End Date</th>;
+                          if (c.key === "stage") return <th key="stage" className="px-3 py-2 cursor-pointer" onClick={() => setPhSort((s) => ({ key: "stage", dir: s.key === "stage" && s.dir === "asc" ? "desc" : "asc" }))}>Stage</th>;
+                          return <th key="action_needed" className="px-3 py-2">Action Needed</th>;
+                        }
+                        return <th key={c.col.id} className="px-3 py-2 min-w-[150px]">{c.col.label}</th>;
+                      })}
                     </tr>
                   </thead>
                   <tbody>
@@ -1351,42 +1335,46 @@ export default function WorkforcePage() {
                       const v = { ...r, ...d };
                       return (
                         <tr key={r.id} className="border-b border-border/40 align-top">
-                          <td className="px-3 py-2 text-muted-foreground tabular-nums">{r.sno}</td>
-                          <td className="px-3 py-2 font-medium text-foreground min-w-[180px]">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex min-w-0 items-center gap-2">
-                                <span className="min-w-0 truncate" title={r.projectName}>{r.projectName}</span>
-                                {r.duplicateAllocationCount ? <span className="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-medium text-amber-700" title="Employees in this project also appear in other project history slots">dup alloc: {r.duplicateAllocationCount}</span> : null}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={(e) => { e.stopPropagation(); openProjectEmployees(r); }}
-                                className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground/60 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                                title={`View employees for ${r.projectName}`}
-                                aria-label={`View employee breakdown for ${r.projectName}`}
-                                aria-haspopup="dialog"
-                                aria-expanded={pbOpen && pbProject?.id === r.id}
-                              >
-                                <ArrowUpRight className="size-3.5" aria-hidden="true" />
-                              </button>
-                            </div>
-                          </td>
-                          <td className="px-3 py-2 text-right font-semibold tabular-nums min-w-[100px]" title="Derived from Workforce Dump (Current Project). Edit employee assignments to change.">
-                            {(r.headCount ?? 0)}
-                          </td>
-                          <td className="px-3 py-2 text-muted-foreground min-w-[130px]">
-                            {phEditing ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.startDate ?? ""} onChange={(e) => updatePhDraft(r.id, { startDate: e.target.value || null })} /> : (r.startDate ?? "—")}
-                          </td>
-                          <td className="px-3 py-2 text-muted-foreground min-w-[130px]">
-                            {phEditing ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.endDate ?? ""} onChange={(e) => updatePhDraft(r.id, { endDate: e.target.value || null })} /> : (r.endDate ?? "—")}
-                          </td>
-                          <td className="px-3 py-2 text-muted-foreground min-w-[150px]">
-                            {phEditing ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.stage ?? ""} maxLength={120} onChange={(e) => updatePhDraft(r.id, { stage: e.target.value })} /> : (r.stage || "—")}
-                          </td>
-                          <td className="px-3 py-2 text-muted-foreground min-w-[260px]">
-                            {phEditing ? <input className="h-8 w-full min-w-[240px] rounded-md border border-input bg-background px-2 text-xs" value={v.actionNeeded ?? ""} onChange={(e) => updatePhDraft(r.id, { actionNeeded: e.target.value })} /> : <span className="block whitespace-normal break-words" title={r.actionNeeded || ""}>{r.actionNeeded || "—"}</span>}
-                          </td>
-                          {phColumns.map((col) => {
+                          {phRenderCols.map((c) => {
+                            if (c.kind === "system") {
+                              switch (c.key) {
+                                case "sno":
+                                  return <td key="sno" className="px-3 py-2 text-muted-foreground tabular-nums">{r.sno}</td>;
+                                case "project_name":
+                                  return (
+                                    <td key="project_name" className="px-3 py-2 font-medium text-foreground min-w-[180px]">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <div className="flex min-w-0 items-center gap-2">
+                                          <span className="min-w-0 truncate" title={r.projectName}>{r.projectName}</span>
+                                          {r.duplicateAllocationCount ? <span className="shrink-0 rounded bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-medium text-amber-700" title="Employees in this project also appear in other project history slots">dup alloc: {r.duplicateAllocationCount}</span> : null}
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => { e.stopPropagation(); openProjectEmployees(r); }}
+                                          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground/60 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                          title={`View employees for ${r.projectName}`}
+                                          aria-label={`View employee breakdown for ${r.projectName}`}
+                                          aria-haspopup="dialog"
+                                          aria-expanded={pbOpen && pbProject?.id === r.id}
+                                        >
+                                          <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  );
+                                case "head_count":
+                                  return <td key="head_count" className="px-3 py-2 text-right font-semibold tabular-nums min-w-[100px]" title="Derived from Workforce Dump (Current Project). Edit employee assignments to change.">{(r.headCount ?? 0)}</td>;
+                                case "start_date":
+                                  return <td key="start_date" className="px-3 py-2 text-muted-foreground min-w-[130px]">{phEditing ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.startDate ?? ""} onChange={(e) => updatePhDraft(r.id, { startDate: e.target.value || null })} /> : (r.startDate ?? "—")}</td>;
+                                case "end_date":
+                                  return <td key="end_date" className="px-3 py-2 text-muted-foreground min-w-[130px]">{phEditing ? <input type="date" className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.endDate ?? ""} onChange={(e) => updatePhDraft(r.id, { endDate: e.target.value || null })} /> : (r.endDate ?? "—")}</td>;
+                                case "stage":
+                                  return <td key="stage" className="px-3 py-2 text-muted-foreground min-w-[150px]">{phEditing ? <input className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs" value={v.stage ?? ""} maxLength={120} onChange={(e) => updatePhDraft(r.id, { stage: e.target.value })} /> : (r.stage || "—")}</td>;
+                                case "action_needed":
+                                  return <td key="action_needed" className="px-3 py-2 text-muted-foreground min-w-[260px]">{phEditing ? <input className="h-8 w-full min-w-[240px] rounded-md border border-input bg-background px-2 text-xs" value={v.actionNeeded ?? ""} onChange={(e) => updatePhDraft(r.id, { actionNeeded: e.target.value })} /> : <span className="block whitespace-normal break-words" title={r.actionNeeded || ""}>{r.actionNeeded || "—"}</span>}</td>;
+                              }
+                            }
+                            const col = c.col;
                             const saved = r.customFields?.[col.key] ?? "";
                             const draftVal = phCustomDraft[r.id]?.[col.key];
                             const val = draftVal !== undefined ? draftVal : (saved ?? "");
@@ -1420,14 +1408,15 @@ export default function WorkforcePage() {
                       );
                     })}
                     <tr className="bg-muted/30 font-semibold">
-                      <td className="px-3 py-2">—</td>
-                      <td className="px-3 py-2">Total</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{projectHeadcountTotal}</td>
-                      <td className="px-3 py-2">—</td>
-                      <td className="px-3 py-2">—</td>
-                      <td className="px-3 py-2">—</td>
-                      <td className="px-3 py-2">—</td>
-                      {phColumns.map((col) => <td key={col.id} className="px-3 py-2">—</td>)}
+                      {phRenderCols.map((c) => {
+                        if (c.kind === "system") {
+                          if (c.key === "sno") return <td key="sno" className="px-3 py-2">—</td>;
+                          if (c.key === "project_name") return <td key="project_name" className="px-3 py-2">Total</td>;
+                          if (c.key === "head_count") return <td key="head_count" className="px-3 py-2 text-right tabular-nums">{projectHeadcountTotal}</td>;
+                          return <td key={c.key} className="px-3 py-2">—</td>;
+                        }
+                        return <td key={c.col.id} className="px-3 py-2">—</td>;
+                      })}
                     </tr>
                   </tbody>
                 </table>
@@ -1438,16 +1427,44 @@ export default function WorkforcePage() {
         </Panel>
       </div>
 
-      <Dialog open={phAddColOpen} onOpenChange={(o) => { if (!phAddColSaving) { setPhAddColOpen(o); if (!o) { setPhAddColName(""); setPhAddColType("text"); setPhAddColOptions(""); } } }}>
-        <DialogContent className="max-w-md">
+      <Dialog open={phAddColOpen} onOpenChange={(o) => { if (!phAddColSaving) { setPhAddColOpen(o); if (!o) { setPhAddColName(""); setPhAddColType("text"); setPhAddColOptions(""); setPhAddColAnchorKey("action_needed"); setPhAddColPlacement("after"); } } }}>
+        <DialogContent className="max-w-lg rounded-2xl">
           <DialogHeader>
             <DialogTitle>Add Column</DialogTitle>
           </DialogHeader>
-          <div className="space-y-3">
+          <div className="space-y-4">
             <div className="space-y-1.5">
               <Label htmlFor="ph-col-name" className="text-xs">Column name</Label>
               <Input id="ph-col-name" value={phAddColName} onChange={(e) => setPhAddColName(e.target.value)} placeholder="e.g. Project Manager" maxLength={120} />
-              <p className="text-[10px] text-muted-foreground">Letters, numbers, spaces and common symbols (- _ / ( ) . # & % +). Must be unique.</p>
+              <p className="text-[10px] text-muted-foreground">Letters, numbers, spaces and common symbols (- _ / ( ) . # &amp; % +). Must be unique.</p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label className="text-xs">Insert position (relative to)</Label>
+                <Select value={phAddColAnchorKey} onValueChange={(v) => setPhAddColAnchorKey(v || "action_needed")}>
+                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__beginning__">At the beginning</SelectItem>
+                    {PH_SYSTEM_COLUMNS.map((c) => (
+                      <SelectItem key={c.key} value={c.key}>After {c.label}</SelectItem>
+                    ))}
+                    {resolvePhRenderColumns(phColumns).filter((c) => c.kind === "custom").map((c) => c.kind === "custom" ? (
+                      <SelectItem key={c.col.id} value={c.col.id}>After {c.col.label} (custom)</SelectItem>
+                    ) : null)}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs">Insert before / after</Label>
+                <Select value={phAddColAnchorKey === "__beginning__" ? "before" : phAddColPlacement} onValueChange={(v) => setPhAddColPlacement((v as "before"|"after") || "after")} disabled={phAddColAnchorKey === "__beginning__"}>
+                  <SelectTrigger className="h-9 text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="before">Before selected column</SelectItem>
+                    <SelectItem value="after">After selected column</SelectItem>
+                  </SelectContent>
+                </Select>
+                {phAddColAnchorKey === "__beginning__" ? <p className="text-[10px] text-muted-foreground">Will be placed at the beginning.</p> : null}
+              </div>
             </div>
             <div className="space-y-1.5">
               <Label className="text-xs">Data type</Label>
@@ -1468,9 +1485,30 @@ export default function WorkforcePage() {
                 <p className="text-[10px] text-muted-foreground">Users can only select these values for this column.</p>
               </div>
             ) : null}
+            <div className="rounded-xl border border-border/70 bg-muted/20 p-3">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">Live position preview</p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {(() => {
+                  const previewName = phAddColName.trim() || "New Column";
+                  const anchorKey = phAddColAnchorKey === "__beginning__" ? "sno" : (phAddColAnchorKey || "action_needed");
+                  const placement = phAddColAnchorKey === "__beginning__" ? "before" : (phAddColPlacement || "after");
+                  const temp: ProjectHeadcountColumn = { id: "__preview__", key: "__preview__", label: previewName, dataType: phAddColType, options: [], position: 999999, anchorKey, anchorPlacement: placement };
+                  const cols = resolvePhRenderColumns([...phColumns, temp]);
+                  return cols.map((c, idx) => {
+                    const isNew = c.kind === "custom" && c.col.id === "__preview__";
+                    const label = c.kind === "system" ? c.label : c.col.label;
+                    return (
+                      <span key={`${c.kind}-${c.kind === "system" ? c.key : c.col.id}-${idx}`} className={isNew ? "rounded-md border border-primary/40 bg-primary/10 px-2 py-1 text-[10px] font-semibold text-primary" : "rounded-md border border-border/70 bg-background px-2 py-1 text-[10px] text-muted-foreground"}>
+                        {label}
+                      </span>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
             <div className="flex justify-end gap-2 pt-1">
               <Button type="button" variant="outline" size="sm" onClick={() => setPhAddColOpen(false)} disabled={phAddColSaving}>Cancel</Button>
-              <Button type="button" size="sm" onClick={() => void addProjectHeadcountColumn()} disabled={phAddColSaving}>{phAddColSaving ? "Adding…" : "Add Column"}</Button>
+              <Button type="button" size="sm" onClick={() => void addProjectHeadcountColumn()} disabled={phAddColSaving || !phAddColName.trim()}>{phAddColSaving ? "Adding…" : "Add Column"}</Button>
             </div>
           </div>
         </DialogContent>
@@ -1599,150 +1637,6 @@ export default function WorkforcePage() {
             total={employmentGroupEmployees.length}
             onPageChange={setEmploymentGroupPage}
           />
-        </DialogContent>
-      </Dialog>
-
-      {/* Employee list panel */}
-      <Dialog open={statusPanelOpen} onOpenChange={setStatusPanelOpen}>
-        <DialogContent className="max-w-[96vw] sm:max-w-[96vw] w-[96vw] h-[90vh] flex flex-col">
-          <DialogHeader>
-            <DialogTitle>Active Employees</DialogTitle>
-          </DialogHeader>
-          <div className="flex flex-wrap items-center gap-2 pb-3">
-            <SearchInput value={statusSearch} onChange={(v) => { setStatusSearch(v); setStatusPage(1); }} placeholder="Search name, ID, email" label="Search employees" />
-            <Select value={statusDesignation} onValueChange={(v) => { setStatusDesignation(v ?? "all"); setStatusPage(1); }}>
-              <SelectTrigger className="h-8 w-44 text-xs"><SelectValue placeholder="Designation" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All designations</SelectItem>
-                {Array.from(new Set(statusEmployees.map((e) => e.designation).filter(Boolean))).sort().map((d) => (
-                  <SelectItem key={d} value={d}>{d}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={statusEmploymentType} onValueChange={(v) => { setStatusEmploymentType(v ?? "all"); setStatusPage(1); }}>
-              <SelectTrigger className="h-8 w-40 text-xs"><SelectValue placeholder="Employment" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All types</SelectItem>
-                <SelectItem value="FTE">FTE</SelectItem>
-                <SelectItem value="Contract">Freelancers</SelectItem>
-                <SelectItem value="SupportStaff">Support Staff</SelectItem>
-                <SelectItem value="Other">Other</SelectItem>
-              </SelectContent>
-            </Select>
-            <Select value={statusProjectId} onValueChange={(v) => { setStatusProjectId(v ?? "all"); setStatusPage(1); }}>
-              <SelectTrigger className="h-8 w-48 text-xs"><SelectValue placeholder="Project/Client" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All projects</SelectItem>
-                {model.projects.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={statusSort} onValueChange={(v) => { setStatusSort(v ?? "name_asc"); setStatusPage(1); }}>
-              <SelectTrigger className="h-8 w-44 text-xs"><SelectValue placeholder="Sort" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="name_asc">Name A–Z</SelectItem>
-                <SelectItem value="name_desc">Name Z–A</SelectItem>
-                <SelectItem value="designation_asc">Designation A–Z</SelectItem>
-                <SelectItem value="designation_desc">Designation Z–A</SelectItem>
-                <SelectItem value="joinedOn_asc">Joined oldest</SelectItem>
-                <SelectItem value="joinedOn_desc">Joined newest</SelectItem>
-              </SelectContent>
-            </Select>
-            <span className="ml-auto text-[10.5px] text-muted-foreground">
-              {statusFilteredEmployees.length === statusEmployees.length
-                ? `${formatNumber(statusEmployees.length)} total`
-                : `${formatNumber(statusFilteredEmployees.length)} of ${formatNumber(statusEmployees.length)}`}
-            </span>
-            <button
-              type="button"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted"
-              onClick={() => {
-                void (async () => {
-                  if (statusFilteredEmployees.length === 0) {
-                    toast.error("Nothing to export", { description: "There are no employees in this list." });
-                    return;
-                  }
-                  try {
-                    const codes = statusFilteredEmployees.map((e) => String(e.id || "").trim()).filter(Boolean);
-                    const { blob, filename } = await apiFetchBlob(`/employees/export?ids=${encodeURIComponent(codes.join(","))}`);
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement("a");
-                    a.href = url;
-                    a.download = filename || `han-digital-active-employees-${new Date().toISOString().slice(0, 10)}.xlsx`;
-                    document.body.appendChild(a); a.click(); a.remove();
-                    URL.revokeObjectURL(url);
-                    toast.success("Export ready", { description: `${codes.length} employee(s) exported.` });
-                  } catch (err: unknown) {
-                    toast.error("Export failed", { description: err instanceof Error ? err.message : String(err) });
-                  }
-                })();
-              }}
-            >
-              <Download className="size-3.5" /> Export Excel
-            </button>
-          </div>
-          <div className="flex-1 min-h-0 overflow-auto rounded border border-border/60">
-            {dashboardLoading ? (
-              <div className="p-6 text-center text-[11px] text-muted-foreground">Loading…</div>
-            ) : (
-              <table className="w-full min-w-[2200px] text-xs">
-                <thead>
-                  <tr className="bg-muted/20">
-                    {["S.No","EMP ID","Name","Manager","Current Project","Role","Official Email ID","Designation","Work Mode","Work Location","Start Date","End date","SAP Status","1st LWD","2nd LWD","3rd LWD","Project 1","Project 2","Project 3","Project 4","Project 5","Language","Ops Comments","ACTIONS"].map((h) => (
-                      <th key={h} className="px-3 py-2 text-left text-[9px] font-semibold tracking-[0.1em] text-muted-foreground uppercase">{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {statusPageRows.length === 0 ? (
-                    <tr><td colSpan={24} className="px-3 py-6 text-center text-muted-foreground">No employees found.</td></tr>
-                  ) : statusPageRows.map((e, idx) => {
-                    const slot = (n: number) => e.projectHistory?.find((h) => h.slot === n)?.projectName || "—";
-                    const cell = (v: unknown) => { const s = String(v ?? "").trim(); return s && s !== "-" ? s : "—"; };
-                    return (
-                    <tr key={e.id} className="cursor-pointer border-t border-border/40 hover:bg-muted/20" onClick={() => { setSelectedEmployee(e.id); setDrawerOpen(true); }}>
-                      <td className="px-3 py-2 text-muted-foreground">{(statusSafePage - 1) * STATUS_PAGE_SIZE + idx + 1}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.sourceEmployeeId || e.id)}</td>
-                      <td className="px-3 py-2 font-medium text-foreground">{cell(e.name)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.managerName)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.lob || (e.currentProjectId ? projectsById.get(e.currentProjectId)?.name : ""))}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.employmentCategory)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.officialEmail || e.email)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.designation)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.workMode)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.normalizedLocation || e.location)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.joinedOn)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.employmentEndDate)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.sapStatus)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.firstLwd || e.firstLwdRaw)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.secondLwd || e.secondLwdRaw)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.thirdLwd || e.thirdLwdRaw)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{slot(1)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{slot(2)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{slot(3)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{slot(4)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{slot(5)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.language)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">{cell(e.opsComments)}</td>
-                      <td className="px-3 py-2 text-muted-foreground">—</td>
-                    </tr>
-                  );})}
-                </tbody>
-              </table>
-            )}
-          </div>
-          <div className="flex items-center justify-between pt-2 text-[11px] text-muted-foreground">
-            <span>
-              Showing {statusPageRows.length === 0 ? 0 : (statusSafePage - 1) * STATUS_PAGE_SIZE + 1}–{(statusSafePage - 1) * STATUS_PAGE_SIZE + statusPageRows.length} of {formatNumber(statusFilteredEmployees.length)}
-              {statusFilteredEmployees.length === statusEmployees.length ? "" : ` (filtered from ${formatNumber(statusEmployees.length)})`}
-            </span>
-            <div className="flex items-center gap-2">
-              <span>Page {statusSafePage} of {statusPageCount}</span>
-              <button type="button" className="rounded border border-border px-2 py-1 disabled:opacity-50" disabled={statusSafePage<=1} onClick={()=>setStatusPage(p=>Math.max(1,p-1))}>Prev</button>
-              <button type="button" className="rounded border border-border px-2 py-1 disabled:opacity-50" disabled={statusSafePage>=statusPageCount} onClick={()=>setStatusPage(p=>Math.min(statusPageCount,p+1))}>Next</button>
-            </div>
-          </div>
         </DialogContent>
       </Dialog>
 

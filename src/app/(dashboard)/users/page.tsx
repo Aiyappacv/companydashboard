@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { toast } from "sonner";
-import { Plus, RefreshCw, Save, Shield, ShieldAlert, Trash2 } from "lucide-react";
+import { Eye, EyeOff, Plus, RefreshCw, Save, Shield, ShieldAlert, Trash2 } from "lucide-react";
 import { PageHeader, Panel, SectionHeading } from "@/components/dashboard/page-header";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -84,6 +84,8 @@ export default function UsersPage() {
 
   // user form
   const [form, setForm] = React.useState({ email: "", password: "", fullName: "", role: "VIEWER", employeeId: "" });
+  const [showCreatePassword, setShowCreatePassword] = React.useState(false);
+  const [showEditPassword, setShowEditPassword] = React.useState(false);
   const [creating, setCreating] = React.useState(false);
 
   // role create
@@ -407,7 +409,18 @@ export default function UsersPage() {
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-[11px]">Temporary password</Label>
-                  <Input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required minLength={8} />
+                  <div className="relative">
+                    <Input type={showCreatePassword ? "text" : "password"} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required minLength={8} className="pr-10" />
+                    <button
+                      type="button"
+                      onClick={() => setShowCreatePassword((v) => !v)}
+                      className="absolute inset-y-0 right-0 inline-flex w-10 items-center justify-center text-muted-foreground hover:text-foreground"
+                      aria-label={showCreatePassword ? "Hide password" : "Show password"}
+                      title={showCreatePassword ? "Hide password" : "Show password"}
+                    >
+                      {showCreatePassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                    </button>
+                  </div>
                 </div>
                 <div className="space-y-1.5">
                   <Label className="text-[11px]">Role</Label>
@@ -870,7 +883,21 @@ export default function UsersPage() {
               </Select>
             </div>
             <div className="space-y-1.5"><Label>Employee code (optional)</Label><Input value={editForm.employeeId} onChange={(e) => setEditForm({ ...editForm, employeeId: e.target.value })} placeholder="e.g. FKL-001" /></div>
-            <div className="space-y-1.5"><Label>Reset password (optional)</Label><Input type="password" value={editForm.password} onChange={(e) => setEditForm({ ...editForm, password: e.target.value })} placeholder="Leave blank to keep current password" /></div>
+            <div className="space-y-1.5">
+              <Label>Reset password (optional)</Label>
+              <div className="relative">
+                <Input type={showEditPassword ? "text" : "password"} value={editForm.password} onChange={(e) => setEditForm({ ...editForm, password: e.target.value })} placeholder="Leave blank to keep current password" className="pr-10" />
+                <button
+                  type="button"
+                  onClick={() => setShowEditPassword((v) => !v)}
+                  className="absolute inset-y-0 right-0 inline-flex w-10 items-center justify-center text-muted-foreground hover:text-foreground"
+                  aria-label={showEditPassword ? "Hide password" : "Show password"}
+                  title={showEditPassword ? "Hide password" : "Show password"}
+                >
+                  {showEditPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+              </div>
+            </div>
             <label className="flex items-center gap-2 text-sm">
               <Checkbox checked={editForm.isActive} onCheckedChange={(v) => setEditForm({ ...editForm, isActive: !!v })} disabled={editUser?.id === me?.id} />
               <span>Active account {editUser?.id === me?.id ? <span className="text-muted-foreground">(you cannot deactivate yourself)</span> : null}</span>

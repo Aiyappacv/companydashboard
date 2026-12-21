@@ -167,7 +167,7 @@ def compute_project_metrics(
             {
                 "id": "eta",
                 "label": f"ETA forecast +{completion['delayDays']}d",
-                "severity": "critical" if completion["delayDays"] >= 10 else "high",
+                "severity": "high" if completion["delayDays"] >= 10 else "high",
             }
         )
     if productivity_variance > assumptions["ahtTolerance"]:
@@ -183,7 +183,7 @@ def compute_project_metrics(
             {
                 "id": "variance",
                 "label": f"{(schedule_variance * 100):.1f}% behind schedule",
-                "severity": "critical" if schedule_variance < -0.1 else "medium",
+                "severity": "high" if schedule_variance < -0.1 else "medium",
             }
         )
     missed_milestones = [m for m in project.get("milestones", []) if m.get("status") == "missed"]
@@ -197,7 +197,7 @@ def compute_project_metrics(
             }
         )
     if len(team) == 0:
-        risk_indicators.append({"id": "staffing", "label": "No production staffing", "severity": "critical"})
+        risk_indicators.append({"id": "staffing", "label": "No production staffing", "severity": "high"})
 
     return {
         "projectId": project["id"],
@@ -636,7 +636,7 @@ def compute_alerts(
                 {
                     "id": f"alert-eta-{project['id']}",
                     "projectId": project["id"],
-                    "severity": "critical" if critical else "high",
+                    "severity": "high" if critical else "high",
                     "category": "eta_risk",
                     "title": f"{project['code']} ETA is forecast {metric['delayDays']} days late",
                     "description": f"At the current run rate the project completes {format_date(metric['projectedCompletion'])} against an ETA of {format_date(project['eta'])}. Actual progress is {(metric['actualProgress'] * 100):.0f}% versus {(metric['plannedProgress'] * 100):.0f}% planned.",
@@ -657,7 +657,7 @@ def compute_alerts(
                 {
                     "id": f"alert-cap-{project['id']}",
                     "projectId": project["id"],
-                    "severity": "critical" if plan["capacityGap"] >= 5 else "high",
+                    "severity": "high" if plan["capacityGap"] >= 5 else "high",
                     "category": "headcount_shortage",
                     "title": f"{project['code']} needs {math.ceil(plan['capacityGap'])} more FTE",
                     "description": f"{format_hours(plan['requiredHours'])} of remaining effort across {plan['workingDaysLeft']} working days requires {plan['requiredFte']:.1f} FTE; {plan['allocatedFte']:.1f} are allocated.",

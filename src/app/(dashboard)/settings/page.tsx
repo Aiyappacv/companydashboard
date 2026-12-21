@@ -93,7 +93,7 @@ const SEVERITY_OPTIONS: {
 }[] = [
   {
     value: "critical",
-    label: "Critical",
+    label: "High",
     description: "Immediate escalation, with an optional bypass for quiet hours.",
   },
   {
@@ -114,7 +114,7 @@ const SEVERITY_OPTIONS: {
 ];
 
 const SEVERITY_LABELS: Record<Severity, string> = {
-  critical: "Critical",
+  critical: "High",
   high: "High",
   medium: "Medium",
   low: "Low",
@@ -669,7 +669,7 @@ export default function SettingsPage() {
         value: notificationSettings.includeProjectDetails ? "Yes" : "No",
       },
       {
-        setting: "Send critical immediately",
+        setting: "Send high-severity immediately",
         value: notificationSettings.sendCriticalImmediately ? "Yes" : "No",
       },
       {
@@ -1168,15 +1168,15 @@ export default function SettingsPage() {
               />
               <ToggleRow
                 id="send-critical-immediately"
-                label="Send critical immediately"
-                description="Critical signals bypass digest batching and quiet hours when this is on."
+                label="Send high-severity immediately"
+                description="High-severity signals bypass digest batching and quiet hours when this is on."
                 checked={notificationSettings.sendCriticalImmediately}
                 onCheckedChange={(checked) =>
                   updateNotificationSettings({ sendCriticalImmediately: checked })
                 }
                 badge={
                   <span className="rounded-full border border-danger/25 bg-danger/8 px-1.5 py-0.5 text-[8.5px] font-semibold tracking-wide text-danger uppercase">
-                    Critical path
+                    High-severity path
                   </span>
                 }
               />
@@ -1234,8 +1234,8 @@ export default function SettingsPage() {
                   ? `Quiet from ${notificationSettings.quietHoursStart} to ${notificationSettings.quietHoursEnd}.`
                   : "Quiet hours are currently off."}{" "}
                 {notificationSettings.sendCriticalImmediately
-                  ? "Critical signals can still bypass the quiet window."
-                  : "Critical signals follow the same quiet window while the bypass is off."}
+                  ? "High-severity signals can still bypass the quiet window."
+                  : "High-severity signals follow the same quiet window while the bypass is off."}
               </p>
             </div>
 

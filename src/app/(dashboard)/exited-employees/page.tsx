@@ -11,6 +11,7 @@ import {
   History,
   RefreshCw,
   SearchX,
+  Trash2,
   UserMinus,
   Users,
 } from "lucide-react";
@@ -172,10 +173,11 @@ function latestLwd(row: ExitedEmployee): string | null {
 }
 
 export default function ExitedEmployeesPage() {
-  const { hasPermission } = useAuth();
+  const { user, hasPermission } = useAuth();
   const canImport = hasPermission("imports.write") && hasPermission("employees.write");
   const canExport = hasPermission("employees.export") || hasPermission("employees.read");
   const canEdit = hasPermission("employees.write");
+  const isSuperuser = (user?.role || "").toUpperCase() === "SUPERUSER";
 
   const table = useTableState<SortKey>("endDate");
   const [search, setSearch] = React.useState("");
@@ -220,6 +222,19 @@ export default function ExitedEmployeesPage() {
   const [history, setHistory] = React.useState<ImportBatch[]>([]);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [historyDetail, setHistoryDetail] = React.useState<ImportBatch | null>(null);
+
+  // Permanent delete (SUPERUSER only)
+  const [selectedEmpIds, setSelectedEmpIds] = React.useState<Set<string>>(new Set());
+  const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [deleteMode, setDeleteMode] = React.useState<"ids" | "filtered">("ids");
+  const [deleteConfirmText, setDeleteConfirmText] = React.useState("");
+  const [deleting, setDeleting] = React.useState(false);
+
+  const clearSelection = React.useCallback(() => setSelectedEmpIds(new Set()), []);
+  const resetPageAndClearSelection = React.useCallback(() => {
+    table.resetPage();
+    setSelectedEmpIds(new Set());
+  }, [table]);
 
   const buildParams = React.useCallback(() => {
     const params = new URLSearchParams();
@@ -278,6 +293,102 @@ export default function ExitedEmployeesPage() {
   const hasFilters = !!(search.trim() || manager !== "all" || project !== "all" || role !== "all" || designation !== "all" || workLocation !== "all" || exitDateFrom || exitDateTo);
   const pageCount = Math.max(1, Math.ceil(total / table.pageSize));
   const safePage = Math.min(table.page, pageCount);
+
+  const selectedOnPageCount = rows.filter((r) => selectedEmpIds.has(r.empId)).length;
+  const allOnPageSelected = rows.length > 0 && selectedOnPageCount === rows.length;
+  const someOnPageSelected = selectedOnPageCount > 0 && !allOnPageSelected;
+  const selectedCount = selectedEmpIds.size;
+  const canDelete = isSuperuser && hasPermission("exited_employees.delete") && hasPermission("employees.delete");
+
+  function toggleRowSelection(empId: string, checked: boolean) {
+    setSelectedEmpIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(empId);
+      else next.delete(empId);
+      return next;
+    });
+  }
+
+  function toggleSelectAllOnPage(checked: boolean) {
+    setSelectedEmpIds((prev) => {
+      const next = new Set(prev);
+      for (const row of rows) {
+        if (checked) next.add(row.empId);
+        else next.delete(row.empId);
+      }
+      return next;
+    });
+  }
+
+  function openDeleteDialog(mode: "ids" | "filtered") {
+    if (!canDelete) return;
+    if (mode === "ids" && selectedEmpIds.size === 0) {
+      toast.error("Select at least one exited employee record to delete.");
+      return;
+    }
+    if (mode === "filtered" && total <= 0) {
+      toast.error("No records match the current filters.");
+      return;
+    }
+    setDeleteMode(mode);
+    setDeleteConfirmText("");
+    setDeleteOpen(true);
+  }
+
+  async function confirmPermanentDelete() {
+    if (!canDelete) return;
+    if (deleteConfirmText.trim() !== "DELETE") {
+      toast.error("Type DELETE to confirm permanent deletion.");
+      return;
+    }
+    const expectedCount = deleteMode === "filtered" ? total : selectedEmpIds.size;
+    if (expectedCount <= 0) {
+      toast.error("No records selected for deletion.");
+      return;
+    }
+    setDeleting(true);
+    try {
+      const payload = deleteMode === "filtered"
+        ? {
+            mode: "filtered" as const,
+            confirmation: "DELETE",
+            expectedCount,
+            search: search.trim() || undefined,
+            manager: manager !== "all" ? manager : undefined,
+            project: project !== "all" ? project : undefined,
+            role: role !== "all" ? role : undefined,
+            designation: designation !== "all" ? designation : undefined,
+            workLocation: workLocation !== "all" ? workLocation : undefined,
+            exitDateFrom: exitDateFrom || undefined,
+            exitDateTo: exitDateTo || undefined,
+          }
+        : {
+            mode: "ids" as const,
+            confirmation: "DELETE",
+            empIds: Array.from(selectedEmpIds),
+          };
+      const res = await apiFetch<{ data: { deletedCount: number; deletedEmpIds: string[] } }>("/exited-employees", {
+        method: "DELETE",
+        body: JSON.stringify(payload),
+      });
+      const count = res.data?.deletedCount ?? 0;
+      toast.success("Exited employee records permanently deleted", {
+        description: `${count} record${count === 1 ? "" : "s"} removed from the database.`,
+      });
+      setDeleteOpen(false);
+      setDeleteConfirmText("");
+      setSelectedEmpIds(new Set());
+      // Refresh data; reset to first page for filtered deletions to avoid empty pages.
+      if (deleteMode === "filtered") {
+        table.setPage(1);
+      }
+      await Promise.all([load(), loadHistory()]);
+    } catch (err) {
+      toast.error("Permanent deletion failed", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   async function openDetail(row: ExitedEmployee) {
     try {
@@ -426,6 +537,17 @@ export default function ExitedEmployeesPage() {
                 <FileUp className="size-3.5" /> Import Excel
               </Button>
             ) : null}
+            {canDelete ? (
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={() => openDeleteDialog("ids")}
+                disabled={selectedCount === 0 || deleting}
+                title={selectedCount === 0 ? "Select records to delete" : "Permanently delete selected records"}
+              >
+                <Trash2 className="size-3.5" /> Delete Data
+              </Button>
+            ) : null}
           </div>
         }
       />
@@ -452,7 +574,7 @@ export default function ExitedEmployeesPage() {
               <button
                 key={item.project}
                 type="button"
-                onClick={() => { setProject(item.project); table.resetPage(); }}
+                onClick={() => { setProject(item.project); resetPageAndClearSelection(); }}
                 className="rounded-full border border-border/70 bg-card px-2.5 py-1 text-[10.5px] text-muted-foreground hover:text-foreground"
               >
                 {item.project} <span className="font-semibold text-foreground">{item.count}</span>
@@ -466,32 +588,39 @@ export default function ExitedEmployeesPage() {
         <div className="flex flex-wrap items-end justify-between gap-2 border-b border-border/60 px-3.5 py-3 sm:px-4">
           <div>
             <div className="text-sm font-semibold">Exited employee records</div>
-            <div className="text-[11px] text-muted-foreground">{formatNumber(total)} record{total === 1 ? "" : "s"}{hasFilters ? " (filtered)" : ""}</div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+              <span>{formatNumber(total)} record{total === 1 ? "" : "s"}{hasFilters ? " (filtered)" : ""}</span>
+              {canDelete && selectedCount > 0 ? (
+                <span className="inline-flex items-center rounded-full border border-danger/20 bg-danger/5 px-2 py-0.5 font-medium text-danger">
+                  {formatNumber(selectedCount)} selected
+                </span>
+              ) : null}
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <SearchInput value={search} onChange={(v) => { setSearch(v); table.resetPage(); }} placeholder="Search EMP ID, name, email…" label="Search exited employees" />
-            <Select value={manager} onValueChange={(v) => { setManager(v ?? "all"); table.resetPage(); }}>
+            <SearchInput value={search} onChange={(v) => { setSearch(v); resetPageAndClearSelection(); }} placeholder="Search EMP ID, name, email…" label="Search exited employees" />
+            <Select value={manager} onValueChange={(v) => { setManager(v ?? "all"); resetPageAndClearSelection(); }}>
               <SelectTrigger size="sm" className="bg-card/60 w-[150px]"><SelectValue placeholder="Manager" /></SelectTrigger>
               <SelectContent align="end"><SelectItem value="all">All managers</SelectItem>{facets.managers.map((v) => <SelectItem key={v} value={v}>{v}</SelectItem>)}</SelectContent>
             </Select>
-            <Select value={project} onValueChange={(v) => { setProject(v ?? "all"); table.resetPage(); }}>
+            <Select value={project} onValueChange={(v) => { setProject(v ?? "all"); resetPageAndClearSelection(); }}>
               <SelectTrigger size="sm" className="bg-card/60 w-[150px]"><SelectValue placeholder="Project" /></SelectTrigger>
               <SelectContent align="end"><SelectItem value="all">All projects</SelectItem>{facets.projects.map((v) => <SelectItem key={v} value={v}>{v}</SelectItem>)}</SelectContent>
             </Select>
-            <Select value={role} onValueChange={(v) => { setRole(v ?? "all"); table.resetPage(); }}>
+            <Select value={role} onValueChange={(v) => { setRole(v ?? "all"); resetPageAndClearSelection(); }}>
               <SelectTrigger size="sm" className="bg-card/60 w-[130px]"><SelectValue placeholder="Role" /></SelectTrigger>
               <SelectContent align="end"><SelectItem value="all">All roles</SelectItem>{facets.roles.map((v) => <SelectItem key={v} value={v}>{v}</SelectItem>)}</SelectContent>
             </Select>
-            <Select value={designation} onValueChange={(v) => { setDesignation(v ?? "all"); table.resetPage(); }}>
+            <Select value={designation} onValueChange={(v) => { setDesignation(v ?? "all"); resetPageAndClearSelection(); }}>
               <SelectTrigger size="sm" className="bg-card/60 w-[140px]"><SelectValue placeholder="Designation" /></SelectTrigger>
               <SelectContent align="end"><SelectItem value="all">All designations</SelectItem>{facets.designations.map((v) => <SelectItem key={v} value={v}>{v}</SelectItem>)}</SelectContent>
             </Select>
-            <Select value={workLocation} onValueChange={(v) => { setWorkLocation(v ?? "all"); table.resetPage(); }}>
+            <Select value={workLocation} onValueChange={(v) => { setWorkLocation(v ?? "all"); resetPageAndClearSelection(); }}>
               <SelectTrigger size="sm" className="bg-card/60 w-[140px]"><SelectValue placeholder="Location" /></SelectTrigger>
               <SelectContent align="end"><SelectItem value="all">All locations</SelectItem>{facets.workLocations.map((v) => <SelectItem key={v} value={v}>{v}</SelectItem>)}</SelectContent>
             </Select>
-            <Input type="date" value={exitDateFrom} onChange={(e) => { setExitDateFrom(e.target.value); table.resetPage(); }} className="h-8 w-[135px] bg-card/60 text-xs" aria-label="Exit date from" />
-            <Input type="date" value={exitDateTo} onChange={(e) => { setExitDateTo(e.target.value); table.resetPage(); }} className="h-8 w-[135px] bg-card/60 text-xs" aria-label="Exit date to" />
+            <Input type="date" value={exitDateFrom} onChange={(e) => { setExitDateFrom(e.target.value); resetPageAndClearSelection(); }} className="h-8 w-[135px] bg-card/60 text-xs" aria-label="Exit date from" />
+            <Input type="date" value={exitDateTo} onChange={(e) => { setExitDateTo(e.target.value); resetPageAndClearSelection(); }} className="h-8 w-[135px] bg-card/60 text-xs" aria-label="Exit date to" />
             <DropdownMenu>
               <DropdownMenuTrigger render={<Button variant="outline" size="sm" className="bg-card/60" />}>Columns</DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-52">
@@ -504,7 +633,7 @@ export default function ExitedEmployeesPage() {
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button variant="ghost" size="sm" onClick={resetFilters} disabled={!hasFilters} className="text-muted-foreground">
+            <Button variant="ghost" size="sm" onClick={() => { resetFilters(); clearSelection(); }} disabled={!hasFilters} className="text-muted-foreground">
               <Filter className="size-3.5" /> Clear
             </Button>
           </div>
@@ -518,19 +647,78 @@ export default function ExitedEmployeesPage() {
           </div>
         ) : (
           <>
+            {canDelete ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/20 px-3.5 py-2.5 sm:px-4">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                  <label className="inline-flex items-center gap-2 rounded-md px-1 py-1 text-foreground">
+                    <input
+                      type="checkbox"
+                      className="size-4 rounded border-border accent-[var(--primary)]"
+                      checked={allOnPageSelected}
+                      ref={(el) => { if (el) el.indeterminate = someOnPageSelected; }}
+                      onChange={(e) => toggleSelectAllOnPage(e.target.checked)}
+                      aria-label="Select all records on this page"
+                    />
+                    <span className="font-medium">Select page</span>
+                  </label>
+                  <span>{formatNumber(selectedOnPageCount)} on this page selected</span>
+                  {hasFilters ? <span className="text-muted-foreground/80">Filtered total: {formatNumber(total)}</span> : null}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedCount > 0 ? (
+                    <Button variant="ghost" size="sm" onClick={() => setSelectedEmpIds(new Set())} disabled={deleting}>
+                      Clear selection
+                    </Button>
+                  ) : null}
+                  {hasFilters && total > rows.length ? (
+                    <Button variant="outline" size="sm" onClick={() => openDeleteDialog("filtered")} disabled={deleting || total === 0}>
+                      Select all filtered ({formatNumber(total)})
+                    </Button>
+                  ) : null}
+                  <Button variant="destructive" size="sm" onClick={() => openDeleteDialog("ids")} disabled={selectedCount === 0 || deleting}>
+                    <Trash2 className="size-3.5" /> Delete selected ({formatNumber(selectedCount)})
+                  </Button>
+                </div>
+              </div>
+            ) : null}
             <Table className="min-w-[1700px] text-xs">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
+                  {canDelete ? (
+                    <TableHead className="w-10">
+                      <input
+                        type="checkbox"
+                        className="size-4 rounded border-border accent-[var(--primary)]"
+                        checked={allOnPageSelected}
+                        ref={(el) => { if (el) el.indeterminate = someOnPageSelected; }}
+                        onChange={(e) => toggleSelectAllOnPage(e.target.checked)}
+                        aria-label="Select all records on this page"
+                      />
+                    </TableHead>
+                  ) : null}
                   {visibleCols.map((col) => col.sortKey ? (
-                    <SortHeader key={String(col.key)} column={col.sortKey} label={col.label} active={table.sort.column === col.sortKey} direction={table.sort.direction} onSort={table.onSort} />
+                    <SortHeader key={String(col.key)} column={col.sortKey} label={col.label} active={table.sort.column === col.sortKey} direction={table.sort.direction} onSort={(col) => { table.onSort(col as SortKey); clearSelection(); }} />
                   ) : (
                     <TableHead key={String(col.key)}>{col.label}</TableHead>
                   ))}
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((row) => (
-                  <TableRow key={row.id} className="group cursor-pointer" onClick={() => void openDetail(row)}>
+                {rows.map((row) => {
+                  const checked = selectedEmpIds.has(row.empId);
+                  return (
+                  <TableRow key={row.id} className={cn("group cursor-pointer", checked && "bg-danger/[0.03]")} onClick={() => void openDetail(row)}>
+                    {canDelete ? (
+                      <TableCell className="w-10" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          className="size-4 rounded border-border accent-[var(--primary)]"
+                          checked={checked}
+                          onChange={(e) => toggleRowSelection(row.empId, e.target.checked)}
+                          aria-label={`Select exited employee ${row.empId}`}
+                        />
+                      </TableCell>
+                    ) : null}
                     {visibleCols.map((col) => {
                       if (col.key === "actions") {
                         return (
@@ -571,11 +759,12 @@ export default function ExitedEmployeesPage() {
                       return <TableCell key={String(col.key)} className="max-w-[220px] truncate text-muted-foreground" title={typeof value === "string" ? value : undefined}>{display(value)}</TableCell>;
                     })}
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
             <div className="border-t border-border/60">
-              <Pagination page={safePage} pageSize={table.pageSize} total={total} onPageChange={table.setPage} onPageSizeChange={table.setPageSize} pageSizeOptions={[10, 25, 50, 100]} />
+              <Pagination page={safePage} pageSize={table.pageSize} total={total} onPageChange={(p) => { table.setPage(p); clearSelection(); }} onPageSizeChange={(s) => { table.setPageSize(s); clearSelection(); }} pageSizeOptions={[10, 25, 50, 100]} />
             </div>
           </>
         )}
@@ -875,6 +1064,87 @@ export default function ExitedEmployeesPage() {
               </div>
             ) : null}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Permanent delete confirmation (SUPERUSER only) */}
+      <Dialog
+        open={deleteOpen}
+        onOpenChange={(o) => {
+          if (deleting) return;
+          setDeleteOpen(o);
+          if (!o) setDeleteConfirmText("");
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Permanently Delete Employee Records?</DialogTitle>
+            <DialogDescription>
+              This action permanently removes exited employee records from the database. It cannot be undone from the application.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 text-sm">
+            <div className="rounded-xl border border-danger/20 bg-danger/[0.04] px-4 py-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-danger/80">Selected for permanent deletion</div>
+              <div className="mt-1 text-2xl font-semibold tabular-nums text-danger">
+                {formatNumber(deleteMode === "filtered" ? total : selectedCount)}
+                <span className="ml-2 text-sm font-medium text-danger/80">
+                  record{(deleteMode === "filtered" ? total : selectedCount) === 1 ? "" : "s"}
+                </span>
+              </div>
+              <div className="mt-2 text-[12px] leading-relaxed text-muted-foreground">
+                {deleteMode === "filtered"
+                  ? "All records matching the current filters will be deleted."
+                  : "Only the records you explicitly selected will be deleted."}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-border/70 bg-muted/20 px-4 py-3 text-[12px] leading-relaxed text-foreground/90">
+              <p className="font-medium text-foreground">Warning: permanent database deletion</p>
+              <p className="mt-1 text-muted-foreground">
+                These records will be permanently deleted from the database and cannot be recovered through the application.
+              </p>
+              <ul className="mt-2 list-disc space-y-1 pl-4 text-muted-foreground">
+                <li>Only exited employee records are affected.</li>
+                <li>Active Workforce / Employee Directory records are not deleted.</li>
+                <li>This action will be recorded in the Audit Log.</li>
+              </ul>
+            </div>
+
+            <div className="space-y-2">
+              <label htmlFor="delete-confirm-input" className="block text-[12px] font-medium text-foreground">
+                Type <span className="font-mono font-semibold text-danger">DELETE</span> to confirm
+              </label>
+              <Input
+                id="delete-confirm-input"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="DELETE"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={deleting}
+                className="font-mono"
+                aria-describedby="delete-confirm-help"
+              />
+              <p id="delete-confirm-help" className="text-[11px] text-muted-foreground">
+                The Permanently Delete button is enabled only after typing DELETE exactly.
+              </p>
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2 sm:justify-end">
+            <Button variant="outline" onClick={() => setDeleteOpen(false)} disabled={deleting}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => void confirmPermanentDelete()}
+              disabled={deleting || deleteConfirmText.trim() !== "DELETE" || (deleteMode === "filtered" ? total <= 0 : selectedCount <= 0)}
+            >
+              {deleting ? "Deleting…" : "Permanently Delete"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

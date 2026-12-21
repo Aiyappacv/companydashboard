@@ -56,7 +56,8 @@ def export_report(report_id: str, request: Request, format: str = Query("csv"), 
             rows.append({"employee": e["name"], "role": e["designation"], "project": e.get("currentProjectId") or "Bench", "status": e["status"], "alloc": e["allocationPercent"], "actualAHT": e["actualAHT"]})
     elif report_id == "alerts-governance-register":
         for a in model["alerts"]:
-            rows.append({"detected": a["detectedAt"], "severity": a["severity"], "status": a["status"], "project": a["projectId"], "owner": a["owner"], "alert": a["title"]})
+            sev = a.get("severity"); sev = "high" if sev == "critical" else sev
+            rows.append({"detected": a.get("detectedAt"), "severity": sev, "status": a.get("status"), "project": a.get("projectId"), "owner": a.get("owner"), "alert": a.get("title")})
     else:
         # generic fallback
         rows = [{"project": p["name"], "code": p["code"], "client": p["client"]} for p in model["projects"]]
