@@ -1791,6 +1791,7 @@ def _consolidated_grade_history_rows(db: Session) -> list[dict[str, Any]]:
                 "employeeUuid": emp_key,
                 "employeeId": emp.employee_code,
                 "employeeName": emp.full_name,
+                "email": (emp.official_email or "").strip() or None,
                 "managerId": mgr.employee_code if mgr else (emp.manager.employee_code if emp.manager else None),
                 "managerUuid": str(mgr.id) if mgr else (str(emp.manager_id) if emp.manager_id else None),
                 "managerName": mgr.full_name if mgr else (emp.manager.full_name if emp.manager else emp.manager_name),
@@ -1862,19 +1863,24 @@ def _consolidated_grade_history_rows(db: Session) -> list[dict[str, Any]]:
 
         grades = row["grades"]
         avg_grade = round(sum(grades) / len(grades), 2) if grades else None
+        overall_grade = f"{avg_grade:.2f}" if avg_grade is not None else ""
         perf_rating = _grade_label(avg_grade) if avg_grade is not None else ""
-        # If only one grade, keep its exact label semantics; avg of one is same.
+        # Rehire: Yes if ANY submitted project grade is 4 or 5. No otherwise (including no grades).
+        rehire = "Yes" if any((g is not None and float(g) >= 4) for g in grades) else "No"
         status = "Corrected" if row["hasCorrection"] else "Submitted"
 
         rec: dict[str, Any] = {
             "employeeId": row.get("employeeId"),
             "employeeUuid": row.get("employeeUuid"),
             "employeeName": row.get("employeeName"),
+            "email": row.get("email"),
             "managerId": row.get("managerId"),
             "managerUuid": row.get("managerUuid"),
             "managerName": row.get("managerName"),
             "performanceRating": perf_rating,
             "averageGrade": avg_grade,
+            "overallGrade": overall_grade,
+            "rehire": rehire,
             "gradingDate": row.get("latestDateIso"),
             "status": status,
         }
@@ -1892,10 +1898,10 @@ def _consolidated_grade_history_rows(db: Session) -> list[dict[str, Any]]:
     return out
 
 
-def _history_match(r: dict[str, Any], *, search: str | None, managerId: str | None, projectId: str | None, grade: int | None, performanceRating: str | None, status: str | None, dateFrom: str | None, dateTo: str | None) -> bool:
+def _history_match(r: dict[str, Any], *, search: str | None, managerId: str | None, projectId: str | None, grade: int | None, performanceRating: str | None, status: str | None, dateFrom: str | None, dateTo: str | None, rehire: str | None = None, overallGrade: str | None = None) -> bool:
     q = (search or "").strip().lower()
     if q:
-        hay = f"{r.get('employeeName','')} {r.get('employeeId','')} {r.get('managerName','')}".lower()
+        hay = f"{r.get('employeeName','')} {r.get('employeeId','')} {r.get('managerName','')} {r.get('email','')}".lower()
         # also allow searching by project names in slots
         for i in range(1, 6):
             hay += f" {r.get(f'project{i}Name','')}"
@@ -1929,6 +1935,18 @@ def _history_match(r: dict[str, Any], *, search: str | None, managerId: str | No
     if status:
         if (r.get("status") or "").lower() != status.strip().lower():
             return False
+    if rehire:
+        if (r.get("rehire") or "").strip().lower() != rehire.strip().lower():
+            return False
+    if overallGrade:
+        og = str(r.get("overallGrade") or "").strip()
+        # accept exact "4.00" or numeric compare
+        try:
+            if abs(float(og) - float(overallGrade)) > 0.001:
+                return False
+        except Exception:
+            if og != overallGrade.strip():
+                return False
     if dateFrom:
         if str(r.get("gradingDate") or "")[:10] < dateFrom:
             return False
@@ -1945,6 +1963,8 @@ def admin_grade_history(
     projectId: str | None = None,
     grade: int | None = Query(None, ge=1, le=5),
     performanceRating: str | None = None,
+    overallGrade: str | None = None,
+    rehire: str | None = None,
     status: str | None = None,
     dateFrom: str | None = None,
     dateTo: str | None = None,
@@ -1954,7 +1974,7 @@ def admin_grade_history(
     _current: CurrentUser = Depends(require_superuser()),
 ):
     rows = _consolidated_grade_history_rows(db)
-    filtered = [r for r in rows if _history_match(r, search=search, managerId=managerId, projectId=projectId, grade=grade, performanceRating=performanceRating, status=status, dateFrom=dateFrom, dateTo=dateTo)]
+    filtered = [r for r in rows if _history_match(r, search=search, managerId=managerId, projectId=projectId, grade=grade, performanceRating=performanceRating, status=status, dateFrom=dateFrom, dateTo=dateTo, rehire=rehire, overallGrade=overallGrade)]
     total = len(filtered)
     start = (page - 1) * pageSize
     paged = filtered[start:start + pageSize]
@@ -1988,6 +2008,7 @@ def admin_grade_history(
             if pid and pname:
                 projects[pid] = pname
 
+    overall_grades = sorted({str(r.get("overallGrade")) for r in rows if r.get("overallGrade")}, key=lambda x: float(x))
     return {
         "data": paged,
         "total": total,
@@ -2005,6 +2026,8 @@ def admin_grade_history(
             "statuses": ["Submitted", "Corrected"],
             "grades": [1,2,3,4,5],
             "performanceRatings": ["Outstanding", "Exceeds Expectations", "Meets Expectations", "Needs Improvement", "Poor"],
+            "overallGrades": overall_grades,
+            "rehireOptions": ["Yes", "No"],
         },
     }
 
@@ -2016,6 +2039,8 @@ def admin_grade_history_export(
     projectId: str | None = None,
     grade: int | None = Query(None, ge=1, le=5),
     performanceRating: str | None = None,
+    overallGrade: str | None = None,
+    rehire: str | None = None,
     status: str | None = None,
     dateFrom: str | None = None,
     dateTo: str | None = None,
@@ -2027,15 +2052,15 @@ def admin_grade_history_export(
     from openpyxl.utils import get_column_letter
 
     rows = _consolidated_grade_history_rows(db)
-    filtered = [r for r in rows if _history_match(r, search=search, managerId=managerId, projectId=projectId, grade=grade, performanceRating=performanceRating, status=status, dateFrom=dateFrom, dateTo=dateTo)]
+    filtered = [r for r in rows if _history_match(r, search=search, managerId=managerId, projectId=projectId, grade=grade, performanceRating=performanceRating, status=status, dateFrom=dateFrom, dateTo=dateTo, rehire=rehire, overallGrade=overallGrade)]
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Grade History"
     headers = [
-        "S.No.", "EMP ID", "Employee Name", "Manager",
-        "Project 1", "Grade", "Project 2", "Grade", "Project 3", "Grade", "Project 4", "Grade", "Project 5", "Grade",
-        "Performance Rating", "Grading Date",
+        "S.No.", "EMP ID", "Employee Name", "Email", "Manager",
+        "Project 1", "Project 1 Grade", "Project 2", "Project 2 Grade", "Project 3", "Project 3 Grade", "Project 4", "Project 4 Grade", "Project 5", "Project 5 Grade",
+        "Overall Grade", "Rehire",
     ]
     ws.append(headers)
     header_font = Font(bold=True, color="FFFFFF")
@@ -2043,31 +2068,32 @@ def admin_grade_history_export(
     for cell in ws[1]:
         cell.font = header_font
         cell.fill = header_fill
-        cell.alignment = Alignment(vertical="top")
+        cell.alignment = Alignment(vertical="top", wrap_text=True)
     for i, r in enumerate(filtered, start=1):
         ws.append([
             i,
             r.get("employeeId") or "",
             r.get("employeeName") or "",
+            r.get("email") or "",
             r.get("managerName") or "",
-            r.get("project1Name") or "",
-            r.get("project1Grade") or "",
-            r.get("project2Name") or "",
-            r.get("project2Grade") or "",
-            r.get("project3Name") or "",
-            r.get("project3Grade") or "",
-            r.get("project4Name") or "",
-            r.get("project4Grade") or "",
-            r.get("project5Name") or "",
-            r.get("project5Grade") or "",
-            r.get("performanceRating") or "",
-            (r.get("gradingDate") or "")[:19].replace("T", " ") if r.get("gradingDate") else "",
+            r.get("project1Name") or "—",
+            r.get("project1Grade") or "—",
+            r.get("project2Name") or "—",
+            r.get("project2Grade") or "—",
+            r.get("project3Name") or "—",
+            r.get("project3Grade") or "—",
+            r.get("project4Name") or "—",
+            r.get("project4Grade") or "—",
+            r.get("project5Name") or "—",
+            r.get("project5Grade") or "—",
+            r.get("overallGrade") or "—",
+            r.get("rehire") or "No",
         ])
 
     widths = {
-        "A": 7, "B": 12, "C": 24, "D": 24,
-        "E": 24, "F": 10, "G": 24, "H": 10, "I": 24, "J": 10, "K": 24, "L": 10, "M": 24, "N": 10,
-        "O": 22, "P": 20,
+        "A": 7, "B": 12, "C": 24, "D": 34, "E": 22,
+        "F": 24, "G": 14, "H": 24, "I": 14, "J": 24, "K": 14, "L": 24, "M": 14, "N": 24, "O": 14,
+        "P": 14, "Q": 10,
     }
     for col, w in widths.items():
         ws.column_dimensions[col].width = w

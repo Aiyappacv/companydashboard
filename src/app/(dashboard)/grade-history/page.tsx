@@ -13,13 +13,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
 
 type HistoryRow = {
   sNo: number;
   employeeId?: string | null;
   employeeUuid?: string | null;
   employeeName?: string | null;
+  email?: string | null;
   managerId?: string | null;
   managerUuid?: string | null;
   managerName?: string | null;
@@ -28,8 +28,9 @@ type HistoryRow = {
   project3Name?: string | null; project3Grade?: string | null;
   project4Name?: string | null; project4Grade?: string | null;
   project5Name?: string | null; project5Grade?: string | null;
-  performanceRating?: string | null;
+  overallGrade?: string | null;
   averageGrade?: number | null;
+  rehire?: string | null;
   gradingDate?: string | null;
   status?: string | null;
 };
@@ -40,19 +41,12 @@ type ApiResp = {
   page: number;
   pageSize: number;
   summary: { totalRecords: number; totalEmployeesGraded: number; totalManagersSubmitted: number; averageGrade: number | null };
-  filters: { managers: {id:string;name:string}[]; projects: {id:string;name:string}[]; statuses: string[]; grades: number[]; performanceRatings?: string[] };
+  filters: { managers: {id:string;name:string}[]; projects: {id:string;name:string}[]; statuses: string[]; grades: number[]; overallGrades?: string[]; rehireOptions?: string[] };
 };
-
-function fmtDateTime(v?: string | null) {
-  if (!v) return "—";
-  const d = new Date(v);
-  if (Number.isNaN(d.getTime())) return v;
-  return d.toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-}
 
 function gradeTone(grade?: string | null) {
   const g = (grade || "").trim();
-  if (!g) return "text-muted-foreground";
+  if (!g || g === "—") return "text-muted-foreground";
   const n = Number(g.split("/")[0]);
   if (n >= 4) return "text-emerald-700 bg-emerald-50 border-emerald-200";
   if (n === 3) return "text-amber-700 bg-amber-50 border-amber-200";
@@ -61,8 +55,20 @@ function gradeTone(grade?: string | null) {
 }
 
 function GradePill({ value }: { value?: string | null }) {
-  if (!value) return <span className="text-muted-foreground">—</span>;
+  if (!value || value === "—") return <span className="text-muted-foreground">—</span>;
   return <span className={cn("inline-flex min-w-[42px] items-center justify-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums", gradeTone(value))}>{value}</span>;
+}
+
+function RehireBadge({ value }: { value?: string | null }) {
+  const yes = (value || "").trim().toLowerCase() === "yes";
+  return (
+    <span className={cn(
+      "inline-flex min-w-[48px] items-center justify-center rounded-full border px-2 py-0.5 text-[11px] font-semibold",
+      yes ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-100 text-slate-600"
+    )}>
+      {yes ? "Yes" : "No"}
+    </span>
+  );
 }
 
 export default function GradeHistoryPage() {
@@ -75,13 +81,14 @@ export default function GradeHistoryPage() {
   const [loading, setLoading] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
   const [summary, setSummary] = React.useState<ApiResp["summary"]>({ totalRecords: 0, totalEmployeesGraded: 0, totalManagersSubmitted: 0, averageGrade: null });
-  const [filterOptions, setFilterOptions] = React.useState<ApiResp["filters"]>({ managers: [], projects: [], statuses: ["Submitted","Corrected"], grades: [1,2,3,4,5], performanceRatings: ["Outstanding","Exceeds Expectations","Meets Expectations","Needs Improvement","Poor"] });
+  const [filterOptions, setFilterOptions] = React.useState<ApiResp["filters"]>({ managers: [], projects: [], statuses: ["Submitted","Corrected"], grades: [1,2,3,4,5], overallGrades: [], rehireOptions: ["Yes","No"] });
 
   const [search, setSearch] = React.useState("");
   const [managerId, setManagerId] = React.useState("all");
   const [projectId, setProjectId] = React.useState("all");
   const [grade, setGrade] = React.useState("all");
-  const [performanceRating, setPerformanceRating] = React.useState("all");
+  const [overallGrade, setOverallGrade] = React.useState("all");
+  const [rehire, setRehire] = React.useState("all");
   const [status, setStatus] = React.useState("all");
   const [dateFrom, setDateFrom] = React.useState("");
   const [dateTo, setDateTo] = React.useState("");
@@ -100,7 +107,8 @@ export default function GradeHistoryPage() {
       if (managerId !== "all") params.set("managerId", managerId);
       if (projectId !== "all") params.set("projectId", projectId);
       if (grade !== "all") params.set("grade", grade);
-      if (performanceRating !== "all") params.set("performanceRating", performanceRating);
+      if (overallGrade !== "all") params.set("overallGrade", overallGrade);
+      if (rehire !== "all") params.set("rehire", rehire);
       if (status !== "all") params.set("status", status);
       if (dateFrom) params.set("dateFrom", dateFrom);
       if (dateTo) params.set("dateTo", dateTo);
@@ -108,7 +116,7 @@ export default function GradeHistoryPage() {
       setRows(res.data || []);
       setTotal(res.total || 0);
       setSummary(res.summary || { totalRecords: 0, totalEmployeesGraded: 0, totalManagersSubmitted: 0, averageGrade: null });
-      setFilterOptions(res.filters || { managers: [], projects: [], statuses: ["Submitted","Corrected"], grades: [1,2,3,4,5], performanceRatings: ["Outstanding","Exceeds Expectations","Meets Expectations","Needs Improvement","Poor"] });
+      setFilterOptions(res.filters || { managers: [], projects: [], statuses: ["Submitted","Corrected"], grades: [1,2,3,4,5], overallGrades: [], rehireOptions: ["Yes","No"] });
     } catch (e: unknown) {
       if (!silent) {
         toast.error("Failed to load grade history", { description: e instanceof Error ? e.message : String(e) });
@@ -118,7 +126,7 @@ export default function GradeHistoryPage() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [isSuperuser, page, search, managerId, projectId, grade, performanceRating, status, dateFrom, dateTo]);
+  }, [isSuperuser, page, search, managerId, projectId, grade, overallGrade, rehire, status, dateFrom, dateTo]);
 
   React.useEffect(() => { void load(); }, [load]);
 
@@ -149,7 +157,8 @@ export default function GradeHistoryPage() {
       if (managerId !== "all") params.set("managerId", managerId);
       if (projectId !== "all") params.set("projectId", projectId);
       if (grade !== "all") params.set("grade", grade);
-      if (performanceRating !== "all") params.set("performanceRating", performanceRating);
+      if (overallGrade !== "all") params.set("overallGrade", overallGrade);
+      if (rehire !== "all") params.set("rehire", rehire);
       if (status !== "all") params.set("status", status);
       if (dateFrom) params.set("dateFrom", dateFrom);
       if (dateTo) params.set("dateTo", dateTo);
@@ -201,111 +210,145 @@ export default function GradeHistoryPage() {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <Input placeholder="Search employee name / EMP ID" value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} />
-            <Select value={managerId} onValueChange={(v) => { setPage(1); setManagerId(v || "all"); }}>
-              <SelectTrigger><SelectValue placeholder="Manager" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All managers</SelectItem>
-                {filterOptions.managers.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={projectId} onValueChange={(v) => { setPage(1); setProjectId(v || "all"); }}>
-              <SelectTrigger><SelectValue placeholder="Project" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All projects</SelectItem>
-                {filterOptions.projects.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={grade} onValueChange={(v) => { setPage(1); setGrade(v || "all"); }}>
-              <SelectTrigger><SelectValue placeholder="Grade" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All grades</SelectItem>
-                {[1,2,3,4,5].map((g) => <SelectItem key={g} value={String(g)}>{g}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={performanceRating} onValueChange={(v) => { setPage(1); setPerformanceRating(v || "all"); }}>
-              <SelectTrigger><SelectValue placeholder="Performance rating" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All performance ratings</SelectItem>
-                {(filterOptions.performanceRatings || ["Outstanding","Exceeds Expectations","Meets Expectations","Needs Improvement","Poor"]).map((r) => <SelectItem key={r} value={r}>{r}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={status} onValueChange={(v) => { setPage(1); setStatus(v || "all"); }}>
-              <SelectTrigger><SelectValue placeholder="Status" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All statuses</SelectItem>
-                <SelectItem value="Submitted">Submitted</SelectItem>
-                <SelectItem value="Corrected">Corrected</SelectItem>
-              </SelectContent>
-            </Select>
-            <Input type="date" value={dateFrom} onChange={(e) => { setPage(1); setDateFrom(e.target.value); }} />
-            <Input type="date" value={dateTo} onChange={(e) => { setPage(1); setDateTo(e.target.value); }} />
-            <Button variant="outline" onClick={() => { setSearch(""); setManagerId("all"); setProjectId("all"); setGrade("all"); setPerformanceRating("all"); setStatus("all"); setDateFrom(""); setDateTo(""); setPage(1); }}>Clear filters</Button>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Search</label>
+              <Input placeholder="EMP ID / name / email" value={search} onChange={(e) => { setPage(1); setSearch(e.target.value); }} />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Manager</label>
+              <Select value={managerId} onValueChange={(v) => { setPage(1); setManagerId(v || "all"); }}>
+                <SelectTrigger><SelectValue placeholder="All managers" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All managers</SelectItem>
+                  {filterOptions.managers.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Project</label>
+              <Select value={projectId} onValueChange={(v) => { setPage(1); setProjectId(v || "all"); }}>
+                <SelectTrigger><SelectValue placeholder="All projects" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All projects</SelectItem>
+                  {filterOptions.projects.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Project Grade</label>
+              <Select value={grade} onValueChange={(v) => { setPage(1); setGrade(v || "all"); }}>
+                <SelectTrigger><SelectValue placeholder="All project grades" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All project grades</SelectItem>
+                  {[1,2,3,4,5].map((g) => <SelectItem key={g} value={String(g)}>{g}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Overall Grade</label>
+              <Select value={overallGrade} onValueChange={(v) => { setPage(1); setOverallGrade(v || "all"); }}>
+                <SelectTrigger><SelectValue placeholder="All overall grades" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All overall grades</SelectItem>
+                  {(filterOptions.overallGrades || []).map((g) => <SelectItem key={g} value={g}>{g}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Rehire</label>
+              <Select value={rehire} onValueChange={(v) => { setPage(1); setRehire(v || "all"); }}>
+                <SelectTrigger><SelectValue placeholder="All rehire" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All rehire</SelectItem>
+                  <SelectItem value="Yes">Yes</SelectItem>
+                  <SelectItem value="No">No</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Status</label>
+              <Select value={status} onValueChange={(v) => { setPage(1); setStatus(v || "all"); }}>
+                <SelectTrigger><SelectValue placeholder="All statuses" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All statuses</SelectItem>
+                  <SelectItem value="Submitted">Submitted</SelectItem>
+                  <SelectItem value="Corrected">Corrected</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Date From</label>
+              <Input type="date" value={dateFrom} onChange={(e) => { setPage(1); setDateFrom(e.target.value); }} />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Date To</label>
+              <Input type="date" value={dateTo} onChange={(e) => { setPage(1); setDateTo(e.target.value); }} />
+            </div>
+            <div className="flex items-end">
+              <Button variant="outline" className="w-full" onClick={() => { setSearch(""); setManagerId("all"); setProjectId("all"); setGrade("all"); setOverallGrade("all"); setRehire("all"); setStatus("all"); setDateFrom(""); setDateTo(""); setPage(1); }}>Clear filters</Button>
+            </div>
           </div>
 
           <div className="max-h-[68vh] overflow-auto rounded-xl border border-border/70 bg-background/60">
-            <Table className="min-w-[1800px] text-[12px]">
+            <Table className="min-w-[2050px] text-[12px]">
               <TableHeader className="sticky top-0 z-20">
                 <TableRow className="bg-muted/40 hover:bg-muted/40">
                   <TableHead className="sticky left-0 z-30 w-[64px] min-w-[64px] bg-muted/40">S.No.</TableHead>
                   <TableHead className="sticky left-[64px] z-30 w-[110px] min-w-[110px] bg-muted/40">EMP ID</TableHead>
                   <TableHead className="sticky left-[174px] z-30 min-w-[180px] bg-muted/40">Employee Name</TableHead>
-                  <TableHead className="min-w-[170px]">Manager</TableHead>
+                  <TableHead className="min-w-[260px]">Email</TableHead>
+                  <TableHead className="min-w-[180px]">Manager</TableHead>
                   <TableHead className="min-w-[180px]">Project 1</TableHead>
-                  <TableHead className="min-w-[90px]">Grade</TableHead>
+                  <TableHead className="min-w-[120px]">Project 1 Grade</TableHead>
                   <TableHead className="min-w-[180px]">Project 2</TableHead>
-                  <TableHead className="min-w-[90px]">Grade</TableHead>
+                  <TableHead className="min-w-[120px]">Project 2 Grade</TableHead>
                   <TableHead className="min-w-[180px]">Project 3</TableHead>
-                  <TableHead className="min-w-[90px]">Grade</TableHead>
+                  <TableHead className="min-w-[120px]">Project 3 Grade</TableHead>
                   <TableHead className="min-w-[180px]">Project 4</TableHead>
-                  <TableHead className="min-w-[90px]">Grade</TableHead>
+                  <TableHead className="min-w-[120px]">Project 4 Grade</TableHead>
                   <TableHead className="min-w-[180px]">Project 5</TableHead>
-                  <TableHead className="min-w-[90px]">Grade</TableHead>
-                  <TableHead className="min-w-[170px]">Performance Rating</TableHead>
-                  <TableHead className="min-w-[170px]">Grading Date</TableHead>
+                  <TableHead className="min-w-[120px]">Project 5 Grade</TableHead>
+                  <TableHead className="min-w-[120px]">Overall Grade</TableHead>
+                  <TableHead className="min-w-[100px]">Rehire</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {loading ? (
-                  <TableRow><TableCell colSpan={16} className="py-10 text-center text-muted-foreground">Loading grade history...</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={17} className="py-10 text-center text-muted-foreground">Loading grade history...</TableCell></TableRow>
                 ) : rows.length === 0 ? (
-                  <TableRow><TableCell colSpan={16} className="py-10 text-center text-muted-foreground">No grading records found.</TableCell></TableRow>
-                ) : rows.map((r) => (
-                  <TableRow key={r.employeeUuid || String(r.sNo)} className="hover:bg-muted/20">
-                    <TableCell className="sticky left-0 z-10 bg-background">{r.sNo}</TableCell>
+                  <TableRow><TableCell colSpan={17} className="py-10 text-center text-muted-foreground">No grading records found.</TableCell></TableRow>
+                ) : rows.map((r, idx) => (
+                  <TableRow key={`${r.employeeUuid || r.employeeId || idx}`} className="hover:bg-muted/20">
+                    <TableCell className="sticky left-0 z-10 bg-background font-medium">{r.sNo}</TableCell>
                     <TableCell className="sticky left-[64px] z-10 bg-background font-medium">{r.employeeId || "—"}</TableCell>
                     <TableCell className="sticky left-[174px] z-10 bg-background">{r.employeeName || "—"}</TableCell>
-                    <TableCell className="max-w-[220px] truncate" title={r.managerName || undefined}>{r.managerName || "—"}</TableCell>
-                    <TableCell className="max-w-[220px] truncate" title={r.project1Name || undefined}>{r.project1Name || <span className="text-muted-foreground">—</span>}</TableCell>
-                    <TableCell><GradePill value={r.project1Grade} /></TableCell>
-                    <TableCell className="max-w-[220px] truncate" title={r.project2Name || undefined}>{r.project2Name || <span className="text-muted-foreground">—</span>}</TableCell>
-                    <TableCell><GradePill value={r.project2Grade} /></TableCell>
-                    <TableCell className="max-w-[220px] truncate" title={r.project3Name || undefined}>{r.project3Name || <span className="text-muted-foreground">—</span>}</TableCell>
-                    <TableCell><GradePill value={r.project3Grade} /></TableCell>
-                    <TableCell className="max-w-[220px] truncate" title={r.project4Name || undefined}>{r.project4Name || <span className="text-muted-foreground">—</span>}</TableCell>
-                    <TableCell><GradePill value={r.project4Grade} /></TableCell>
-                    <TableCell className="max-w-[220px] truncate" title={r.project5Name || undefined}>{r.project5Name || <span className="text-muted-foreground">—</span>}</TableCell>
-                    <TableCell><GradePill value={r.project5Grade} /></TableCell>
-                    <TableCell>
-                      {r.performanceRating ? (
-                        <div className="space-y-1">
-                          <div className="text-[12px] font-medium">{r.performanceRating}</div>
-                          {r.status === "Corrected" ? <Badge variant="outline" className="border-violet-200 bg-violet-50 text-violet-800">Corrected</Badge> : null}
-                        </div>
-                      ) : <span className="text-muted-foreground">—</span>}
+                    <TableCell className="min-w-[260px] text-foreground/90">
+                      <span className="block max-w-[320px] truncate" title={r.email || undefined}>{r.email || "—"}</span>
                     </TableCell>
-                    <TableCell className="whitespace-nowrap">{fmtDateTime(r.gradingDate)}</TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.managerName || undefined}>{r.managerName || "—"}</TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.project1Name || undefined}>{r.project1Name || "—"}</TableCell>
+                    <TableCell><GradePill value={r.project1Grade || "—"} /></TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.project2Name || undefined}>{r.project2Name || "—"}</TableCell>
+                    <TableCell><GradePill value={r.project2Grade || "—"} /></TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.project3Name || undefined}>{r.project3Name || "—"}</TableCell>
+                    <TableCell><GradePill value={r.project3Grade || "—"} /></TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.project4Name || undefined}>{r.project4Name || "—"}</TableCell>
+                    <TableCell><GradePill value={r.project4Grade || "—"} /></TableCell>
+                    <TableCell className="max-w-[220px] truncate" title={r.project5Name || undefined}>{r.project5Name || "—"}</TableCell>
+                    <TableCell><GradePill value={r.project5Grade || "—"} /></TableCell>
+                    <TableCell className="font-semibold tabular-nums">{r.overallGrade || "—"}</TableCell>
+                    <TableCell><RehireBadge value={r.rehire} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
           </div>
 
-          <div className="flex items-center justify-between gap-2 text-sm text-muted-foreground">
-            <span>Showing {rows.length} of {total} record(s)</span>
-            <div className="flex gap-2">
+          <div className="flex items-center justify-between gap-3 text-sm">
+            <div className="text-muted-foreground">Showing {rows.length ? ((page - 1) * pageSize + 1) : 0}-{(page - 1) * pageSize + rows.length} of {total}</div>
+            <div className="flex items-center gap-2">
               <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</Button>
-              <span className="self-center text-xs">Page {page} / {totalPages}</span>
+              <div className="text-muted-foreground">Page {page} / {totalPages}</div>
               <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>Next</Button>
             </div>
           </div>
