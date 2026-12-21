@@ -513,22 +513,24 @@ def _headcount_end_date_for_project(project: Project) -> "date | None":
     if db is None:
         return None
     try:
-        from app.models import ProjectHeadcountRow
-        row = db.execute(
-            select(ProjectHeadcountRow.end_date)
-            .where(ProjectHeadcountRow.project_name_normalized == key)
-            .order_by(ProjectHeadcountRow.updated_at.desc(), ProjectHeadcountRow.created_at.desc())
-            .limit(1)
-        ).first()
-        if row and row[0]:
-            return row[0]
-        # fallback: normalized equality against raw names
-        rows = db.execute(select(ProjectHeadcountRow.project_name, ProjectHeadcountRow.end_date)).all()
+        # Savepoint protects the outer transaction if prod schema is missing/mismatched.
+        with db.begin_nested():
+            from app.models import ProjectHeadcountRow
+            row = db.execute(
+                select(ProjectHeadcountRow.end_date)
+                .where(ProjectHeadcountRow.project_name_normalized == key)
+                .order_by(ProjectHeadcountRow.updated_at.desc(), ProjectHeadcountRow.created_at.desc())
+                .limit(1)
+            ).first()
+            if row and row[0]:
+                return row[0]
+            rows = db.execute(select(ProjectHeadcountRow.project_name, ProjectHeadcountRow.end_date)).all()
         for nm, ed in rows:
             if ed is not None and _norm_project_key(nm) == key:
                 return ed
         return None
     except Exception:
+        # Savepoint auto-rolls back; do not rollback the whole request session.
         return None
 
 
