@@ -34,7 +34,10 @@ from app.models import (
     EmployeeProductivitySnapshot,
     EmployeeProjectHistory,
     EmployeeSkill,
+    EmploymentMovementEvent,
     Location,
+    PerformanceEvaluation,
+    PerformanceEvaluationAudit,
     Project,
     ProjectAssignment,
 )
