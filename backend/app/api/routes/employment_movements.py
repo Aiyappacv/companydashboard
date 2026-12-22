@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import CurrentUser, require_permissions
 from app.core.time import utcnow
 from app.db.session import get_db
-from app.models import AuditLog, Employee
+from app.models import AppUser, AuditLog, Employee
 from app.models.enums import AuditAction
 from app.models.employment_movement import EmploymentMovementEvent
 from app.services.employment_movement_service import (

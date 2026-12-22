@@ -265,6 +265,9 @@ def permanently_delete_employees(
     db.execute(update(Employee).where(Employee.manager_id.in_(emp_ids)).values(manager_id=None))
     db.execute(update(EmployeeMovement).where(EmployeeMovement.approved_by_employee_id.in_(emp_ids)).values(approved_by_employee_id=None))
 
+    db.execute(update(EmploymentMovementEvent).where(EmploymentMovementEvent.previous_manager_id.in_(emp_ids)).values(previous_manager_id=None))
+    db.execute(update(EmploymentMovementEvent).where(EmploymentMovementEvent.new_manager_id.in_(emp_ids)).values(new_manager_id=None))
+
     # Employee-owned / employee-referencing rows that must not block hard delete.
     if profile_ids:
         db.execute(delete(ContractorExtensionEvent).where(ContractorExtensionEvent.profile_id.in_(profile_ids)))
@@ -279,7 +282,17 @@ def permanently_delete_employees(
     db.execute(delete(EmployeeSkill).where(EmployeeSkill.employee_id.in_(emp_ids)))
     db.execute(delete(ProjectAssignment).where(ProjectAssignment.employee_id.in_(emp_ids)))
     db.execute(delete(EmployeeMovement).where(EmployeeMovement.employee_id.in_(emp_ids)))
+    db.execute(delete(EmploymentMovementEvent).where(EmploymentMovementEvent.employee_id.in_(emp_ids)))
     db.execute(delete(EmployeeProductivitySnapshot).where(EmployeeProductivitySnapshot.employee_id.in_(emp_ids)))
+    # Performance evaluations reference employees as employee and/or manager (RESTRICT).
+    db.execute(delete(PerformanceEvaluationAudit).where(or_(
+        PerformanceEvaluationAudit.employee_id.in_(emp_ids),
+        PerformanceEvaluationAudit.manager_id.in_(emp_ids),
+    )))
+    db.execute(delete(PerformanceEvaluation).where(or_(
+        PerformanceEvaluation.employee_id.in_(emp_ids),
+        PerformanceEvaluation.manager_id.in_(emp_ids),
+    )))
 
     # Finally hard-delete employees.
     result = db.execute(delete(Employee).where(Employee.id.in_(emp_ids)))
