@@ -18,6 +18,7 @@ from app.db.session import get_db
 from app.models import AuditLog, Designation, Employee, EmployeeMovement, EmployeeProjectHistory, Project, ProjectAssignment
 from sqlalchemy.orm import aliased, joinedload
 from app.models.enums import AuditAction, EmploymentType, MovementType
+from app.services.employment_movement_service import record_employee_movement, resolve_manager
 from app.services.calculations import (
     employee_status_counts,
     is_critical_notice_expiry,
@@ -87,6 +88,38 @@ def create_movement(payload: MovementIn, request: Request, db: Session = Depends
     approver = db.execute(select(Employee).where(Employee.full_name == payload.approvedBy)).scalar_one_or_none() if payload.approvedBy else None
     m = EmployeeMovement(id=uuid.uuid4(), legacy_id=f"mov-{uuid.uuid4().hex[:8]}", employee_id=emp.id, movement_type=MovementType(payload.movementType), previous_project_id=prev_proj.id if prev_proj else None, new_project_id=new_proj.id if new_proj else None, previous_designation_id=prev_des.id, new_designation_id=new_des.id, effective_date=date.fromisoformat(payload.effectiveDate), allocation_before=Decimal(str(payload.allocationBefore)), allocation_after=Decimal(str(payload.allocationAfter)), reason=payload.reason, approved_by_employee_id=approver.id if approver else None, created_by_user_id=current.id, created_at=utcnow())
     db.add(m)
+
+    # Also record a manager/project Employment Movement event when the assignment
+    # change reflects a real project movement (append-only history for the new module).
+    prev_project_name = prev_proj.name if prev_proj else None
+    new_project_name = new_proj.name if new_proj else None
+    prev_manager_name = (emp.manager.full_name if emp.manager else None) or emp.manager_name
+    prev_manager_id = emp.manager_id
+    from app.models import AppUser as _AppUser
+    actor = db.get(_AppUser, current.id)
+    # allocation movements do not carry manager changes; keep manager same.
+    record_employee_movement(
+        db,
+        employee=emp,
+        previous_manager_name=prev_manager_name,
+        previous_manager_id=prev_manager_id,
+        new_manager_name=prev_manager_name,
+        new_manager_id=prev_manager_id,
+        previous_project_name=prev_project_name,
+        new_project_name=new_project_name,
+        effective_date=date.fromisoformat(payload.effectiveDate),
+        reason=payload.reason,
+        actor=actor,
+        source="workforce",
+        dedupe_key=f"legacy-movement:{m.legacy_id}",
+    )
+
+    # Apply the actual project reassignment when a new project is specified.
+    if new_project_name and new_project_name != (emp.lob or None):
+        emp.lob = new_project_name
+        emp.updated_by_user_id = current.id
+        emp.updated_at = utcnow()
+
     db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.CREATE, entity_type="movement", entity_id=m.legacy_id, new_values=payload.model_dump(), created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
     touch_sync_state(db)
     db.commit()

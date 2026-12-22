@@ -103,6 +103,40 @@ def _ensure_runtime_schema_compat(db) -> None:
         VALUES ('dashboard', 1, now())
         ON CONFLICT (key) DO NOTHING
         """,
+        # 0019_employment_movement_events (additive/idempotent)
+        """
+        CREATE TABLE IF NOT EXISTS employment_movement_events (
+            id uuid PRIMARY KEY,
+            employee_id uuid NOT NULL REFERENCES employees(id) ON DELETE RESTRICT,
+            employee_code_snapshot varchar(64) NOT NULL,
+            employee_name_snapshot varchar(255) NOT NULL,
+            official_email_snapshot varchar(255) NULL,
+            previous_manager_id uuid NULL REFERENCES employees(id) ON DELETE SET NULL,
+            previous_manager_name varchar(255) NULL,
+            new_manager_id uuid NULL REFERENCES employees(id) ON DELETE SET NULL,
+            new_manager_name varchar(255) NULL,
+            previous_project_name varchar(255) NULL,
+            new_project_name varchar(255) NULL,
+            movement_type varchar(40) NOT NULL,
+            effective_date date NOT NULL,
+            reason text NULL,
+            updated_by_user_id uuid NULL REFERENCES app_users(id) ON DELETE SET NULL,
+            updated_by_name_snapshot varchar(255) NULL,
+            updated_by_email_snapshot varchar(255) NULL,
+            source varchar(40) NOT NULL DEFAULT 'manual',
+            dedupe_key varchar(255) NULL,
+            created_at timestamptz NOT NULL DEFAULT now()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_employment_movement_events_employee_effective ON employment_movement_events (employee_id, effective_date)",
+        "CREATE INDEX IF NOT EXISTS ix_employment_movement_events_prev_manager ON employment_movement_events (previous_manager_id)",
+        "CREATE INDEX IF NOT EXISTS ix_employment_movement_events_new_manager ON employment_movement_events (new_manager_id)",
+        "CREATE INDEX IF NOT EXISTS ix_employment_movement_events_prev_project ON employment_movement_events (previous_project_name)",
+        "CREATE INDEX IF NOT EXISTS ix_employment_movement_events_new_project ON employment_movement_events (new_project_name)",
+        "CREATE INDEX IF NOT EXISTS ix_employment_movement_events_type ON employment_movement_events (movement_type)",
+        "CREATE INDEX IF NOT EXISTS ix_employment_movement_events_created_at ON employment_movement_events (created_at)",
+        "CREATE INDEX IF NOT EXISTS ix_employment_movement_events_employee_created ON employment_movement_events (employee_id, created_at)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_employment_movement_events_dedupe_key ON employment_movement_events (dedupe_key) WHERE dedupe_key IS NOT NULL",
     ]
     for stmt in stmts:
         try:
@@ -182,6 +216,7 @@ from app.api.routes.users import router as users_router  # noqa: E402
 from app.api.routes.reports import router as reports_router  # noqa: E402
 from app.api.routes.imports import router as imports_router  # noqa: E402
 from app.api.routes.workforce import router as workforce_router  # noqa: E402
+from app.api.routes.employment_movements import router as employment_movements_router  # noqa: E402
 from app.api.routes.contractors import router as contractors_router  # noqa: E402
 from app.api.routes.exited_employees import router as exited_employees_router  # noqa: E402
 from app.api.routes.evaluations import router as evaluations_router  # noqa: E402
@@ -200,6 +235,7 @@ app.include_router(users_router, prefix="/api/v1")
 app.include_router(reports_router, prefix="/api/v1")
 app.include_router(imports_router, prefix="/api/v1")
 app.include_router(workforce_router, prefix="/api/v1")
+app.include_router(employment_movements_router, prefix="/api/v1")
 app.include_router(contractors_router, prefix="/api/v1")
 app.include_router(exited_employees_router, prefix="/api/v1")
 app.include_router(evaluations_router, prefix="/api/v1")

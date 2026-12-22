@@ -36,6 +36,7 @@ from app.models.project_workbook import (
 from app.models.reference import BusinessUnit, Client, Designation, Location, Skill
 from app.models.register import ProjectRegisterColumn, ProjectRegisterValue
 from app.models.reporting import ReportDefinition, ReportDefinitionFormat, ReportRun
+from app.models.employment_movement import EmploymentMovementEvent
 from app.models.workforce import (
     ContractorClosure,
     ContractorDuplicateWarning,
@@ -79,6 +80,7 @@ __all__ = [
     "EmployeeCustomField",
     "EmployeeCustomFieldValue",
     "EmployeeMovement",
+    "EmploymentMovementEvent",
     "EmployeeProductivitySnapshot",
     "EmployeeProjectHistory",
     "EmployeeSkill",

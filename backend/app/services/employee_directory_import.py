@@ -34,7 +34,7 @@ def _safe_load_workbook(content: bytes):
             except Exception:
                 pass
         raise
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.time import utcnow
@@ -57,6 +57,7 @@ from app.models.enums import (
     ImportStatus,
 )
 from app.services.employment import lifecycle_for_dates
+from app.services.employment_movement_service import record_employee_movement
 
 DIRECTORY_SHEET = "Dashboard_Template"
 MARK_HC_SHEET = "Mark_HC_Split"
@@ -1381,19 +1382,77 @@ def commit_employee_directory(
                     existing = email_match
                     matched_by = "email"
 
-            # No overwriting: if employee already exists (matched by EMP ID/email), skip it.
+            # Existing employee: do not duplicate. Update only manager/project when changed
+            # so movement detection works for Excel imports/commits (append-only history).
             if existing is not None:
-                conflict = {
-                    "empId": emp_id,
-                    "email": email,
-                    "name": normalized.get("employee_name"),
-                    "row": normalized.get("source_row_number"),
-                    "reason": f"Existing employee record conflict (matched by {'EMP ID' if matched_by == 'emp_id' else 'official email'}; no overwrite, no duplicate).",
-                    "existingEmployeeCode": existing.employee_code,
-                }
-                conflicts.append(conflict)
-                skipped_rows.append({**conflict, "action": "skipped_conflict"})
-                skipped += 1
+                prev_manager_name = (existing.manager.full_name if existing.manager else None) or existing.manager_name
+                prev_manager_id = existing.manager_id
+                prev_project = existing.lob
+                new_manager_name = normalized.get("manager_name") or prev_manager_name
+                new_project_name = normalized.get("current_project") or prev_project
+
+                # Resolve manager id by name when possible (no fabrication of names).
+                new_manager_id = prev_manager_id
+                if normalized.get("manager_name"):
+                    mgr_match = db.execute(select(Employee).where(Employee.deleted_at.is_(None), func.lower(Employee.full_name) == str(normalized.get("manager_name")).strip().lower())).scalars().all()
+                    if len(mgr_match) == 1:
+                        new_manager_id = mgr_match[0].id
+                        new_manager_name = mgr_match[0].full_name
+                    else:
+                        # keep snapshot name only
+                        new_manager_id = None
+
+                manager_changed = _norm_project_name(prev_manager_name) != _norm_project_name(new_manager_name) if (normalized.get("manager_name") is not None) else False
+                project_changed = _norm_project_name(prev_project) != _norm_project_name(new_project_name) if (normalized.get("current_project") is not None) else False
+                if manager_changed or project_changed:
+                    from app.models import AppUser as _AppUser
+                    actor = db.get(_AppUser, actor_user_id) if actor_user_id else None
+                    ev = record_employee_movement(
+                        db,
+                        employee=existing,
+                        previous_manager_name=prev_manager_name,
+                        previous_manager_id=prev_manager_id,
+                        new_manager_name=new_manager_name,
+                        new_manager_id=new_manager_id,
+                        previous_project_name=prev_project,
+                        new_project_name=new_project_name,
+                        effective_date=utcnow().date(),
+                        reason="Updated via employee directory import",
+                        actor=actor,
+                        source="directory_import",
+                        dedupe_key=f"import:{batch.id}:{existing.id}:{(prev_manager_name or '').lower()}->{(new_manager_name or '').lower()}:{(prev_project or '').lower()}->{(new_project_name or '').lower()}",
+                    )
+                    if normalized.get("manager_name") is not None:
+                        existing.manager_name = normalized.get("manager_name")
+                        existing.manager_id = new_manager_id
+                    if normalized.get("current_project") is not None:
+                        existing.lob = normalized.get("current_project")
+                    existing.updated_by_user_id = actor_user_id
+                    existing.updated_at = utcnow()
+                    db.flush()
+                    updated += 1
+                    updated_rows.append({
+                        "empId": existing.source_employee_id or existing.employee_code,
+                        "employeeCode": existing.employee_code,
+                        "name": existing.full_name,
+                        "email": existing.email,
+                        "currentProject": existing.lob,
+                        "manager": existing.manager_name,
+                        "row": normalized.get("source_row_number"),
+                        "action": "updated_manager_project",
+                        "movementRecorded": bool(ev),
+                    })
+                else:
+                    skipped_rows.append({
+                        "empId": emp_id,
+                        "email": email,
+                        "name": normalized.get("employee_name"),
+                        "row": normalized.get("source_row_number"),
+                        "reason": "Existing employee unchanged (no manager/project change detected)",
+                        "existingEmployeeCode": existing.employee_code,
+                        "action": "skipped_unchanged",
+                    })
+                    skipped += 1
                 continue
             designation, designation_created = _get_or_create_designation(db, normalized.get("designation_name"))
             if designation_created and designation:
@@ -1456,6 +1515,7 @@ def commit_employee_directory(
                 payload["employment_type"] = employment_type
 
             # No overwriting / no duplicates: insert only genuinely new employee records.
+            # (Movement events are not fabricated for brand-new inserts because there is no prior state.)
             employee = Employee(
                 id=uuid.uuid4(),
                 employee_code=_unique_employee_code(

@@ -43,6 +43,7 @@ from app.services.employee_directory_admin import (
     _slugify_key,
 )
 from app.services.employment import lifecycle_for_orm_employee
+from app.services.employment_movement_service import record_employee_movement, resolve_manager
 from app.services.sync import touch_sync_state
 
 router = APIRouter(prefix="/employees", tags=["employees"])
@@ -319,7 +320,6 @@ def _apply_employee_payload(emp: Employee, payload: EmployeeIn, db: Session) -> 
     des = _resolve_designation(db, payload.designation)
     loc_name = payload.workLocation or payload.location
     loc = _resolve_location(db, loc_name)
-    mgr = db.execute(select(Employee).where(Employee.employee_code == payload.managerId, Employee.deleted_at.is_(None))).scalar_one_or_none() if payload.managerId else None
     if des is not None:
         emp.designation_id = des.id
     if loc is not None:
@@ -331,8 +331,21 @@ def _apply_employee_payload(emp: Employee, payload: EmployeeIn, db: Session) -> 
     emp.official_email = (payload.officialEmail or payload.email).strip().lower()
     emp.employment_type = EmploymentType[payload.employmentType.upper()] if payload.employmentType.upper() in EmploymentType.__members__ else (emp.employment_type or EmploymentType.OTHER)
     emp.employment_category = payload.employmentCategory or emp.employment_category
-    emp.manager_id = mgr.id if mgr else emp.manager_id
-    emp.manager_name = payload.managerName if payload.managerName is not None else emp.manager_name
+    # Manager assignment: explicit managerId wins; explicit managerName updates snapshot.
+    if payload.managerId is not None:
+        if payload.managerId.strip():
+            mgr = db.execute(select(Employee).where(Employee.employee_code == payload.managerId.strip(), Employee.deleted_at.is_(None))).scalar_one_or_none()
+            emp.manager_id = mgr.id if mgr else emp.manager_id
+            if mgr:
+                emp.manager_name = mgr.full_name
+        else:
+            emp.manager_id = None
+            emp.manager_name = None
+    if payload.managerName is not None:
+        emp.manager_name = payload.managerName.strip() or None
+        # If manager name cleared, also clear FK.
+        if not emp.manager_name:
+            emp.manager_id = None
     if payload.joinedOn:
         emp.joined_on = _parse_optional_date(payload.joinedOn)
     emp.weekly_capacity_hours = Decimal(str(payload.weeklyCapacityHours))
@@ -509,6 +522,9 @@ def update_employee(employee_code: str, payload: EmployeeIn, request: Request, d
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     prev = {"name": emp.full_name, "email": emp.email}
+    prev_manager_name = (emp.manager.full_name if emp.manager else None) or emp.manager_name
+    prev_manager_id = emp.manager_id
+    prev_project = emp.lob
     email = payload.email.strip().lower()
     if not email or "@" not in email:
         raise HTTPException(status_code=422, detail="Valid email is required")
@@ -523,6 +539,29 @@ def update_employee(employee_code: str, payload: EmployeeIn, request: Request, d
 
     _apply_employee_payload(emp, payload, db)
     emp.updated_by_user_id = current.id
+
+    # Auto-record manager/project movement when changed via employee directory update.
+    new_manager_name = (emp.manager.full_name if emp.manager else None) or emp.manager_name
+    new_manager_id = emp.manager_id
+    new_project = emp.lob
+    from app.models import AppUser as _AppUser
+    actor = db.get(_AppUser, current.id)
+    record_employee_movement(
+        db,
+        employee=emp,
+        previous_manager_name=prev_manager_name,
+        previous_manager_id=prev_manager_id,
+        new_manager_name=new_manager_name,
+        new_manager_id=new_manager_id,
+        previous_project_name=prev_project,
+        new_project_name=new_project,
+        effective_date=utcnow().date(),
+        reason="Updated via employee directory",
+        actor=actor,
+        source="employee_update",
+        dedupe_key=f"employee-update:{emp.id}:{utcnow().date().isoformat()}:{(prev_manager_name or '').lower()}->{(new_manager_name or '').lower()}:{(prev_project or '').lower()}->{(new_project or '').lower()}",
+    )
+
     db.execute(EmployeeSkill.__table__.delete().where(EmployeeSkill.employee_id == emp.id))
     for sname in payload.skills:
         sk = db.execute(select(Skill).where(Skill.name == sname)).scalar_one_or_none()
@@ -530,7 +569,7 @@ def update_employee(employee_code: str, payload: EmployeeIn, request: Request, d
             db.add(EmployeeSkill(employee_id=emp.id, skill_id=sk.id))
     if payload.customValues:
         upsert_custom_values(db, emp.id, payload.customValues, list_custom_fields(db))
-    db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="employee", entity_id=employee_code, previous_values=prev, new_values={"name": payload.name, "email": email}, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+    db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.UPDATE, entity_type="employee", entity_id=employee_code, previous_values=prev, new_values={"name": payload.name, "email": email, "managerName": new_manager_name, "currentProject": new_project}, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
     touch_sync_state(db)
     db.commit()
     return {"data": {"id": employee_code}}

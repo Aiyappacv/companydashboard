@@ -74,6 +74,20 @@ export const RBAC_MODULES: ModuleDef[] = [
     ],
   },
   {
+    id: "employment-movement",
+    label: "Employment Movement",
+    route: "/employment-movement",
+    description: "Manager and project movement history",
+    section: "Navigation",
+    viewKey: "movements.read",
+    permissions: [
+      { action: "view", label: "View", key: "movements.read" },
+      { action: "create", label: "Create", key: "movements.write" },
+      { action: "edit", label: "Edit", key: "movements.write" },
+      { action: "export", label: "Export", key: "exports.run" },
+    ],
+  },
+  {
     id: "grading",
     label: "Grading Scale",
     route: "/grading",
