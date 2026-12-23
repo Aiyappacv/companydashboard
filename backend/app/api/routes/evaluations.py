@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
+import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -24,6 +26,7 @@ from app.services.employment import lifecycle_for_orm_employee
 from app.services.sync import touch_sync_state
 
 router = APIRouter(prefix="/evaluations", tags=["evaluations"])
+log = logging.getLogger(__name__)
 
 CATEGORY_KEYS = [
     "technical_skills",
@@ -534,15 +537,21 @@ def _headcount_end_date_for_project(project: Project) -> "date | None":
         return None
 
 
-def _project_end_date(project: Project) -> "date | None":
+def _project_end_date(project: Project, *, headcount_end_by_key: dict[str, Any] | None = None) -> "date | None":
     # Workforce/project record end date is the authoritative source.
     # Primary: Project.end_date. Fallback: Workforce Dump Project Headcount row end date.
     if project.end_date:
         return project.end_date
+    if headcount_end_by_key is not None:
+        key = _norm_name_key(project.name) or _norm_name_key(project.legacy_id)
+        if key and key in headcount_end_by_key:
+            return headcount_end_by_key[key]
+        # do not do per-project DB fallback when a bulk map was provided
+        return None
     return _headcount_end_date_for_project(project)
 
 
-def _grading_window(project: Project, today=None) -> dict[str, Any]:
+def _grading_window(project: Project, today=None, *, headcount_end_by_key: dict[str, Any] | None = None) -> dict[str, Any]:
     """7-day grading window based on project end date (server-authoritative date).
 
     Rules:
@@ -552,7 +561,7 @@ def _grading_window(project: Project, today=None) -> dict[str, Any]:
     - today > end_date + 7 days => closed/locked
     """
     today = today or app_today()
-    end_date = _project_end_date(project)
+    end_date = _project_end_date(project, headcount_end_by_key=headcount_end_by_key)
     if not end_date:
         return {
             "projectEndDate": None,
@@ -722,84 +731,262 @@ def _manager_detail(emp: Employee | None) -> dict[str, Any] | None:
 
 
 
+def _norm_name_key(value: str | None) -> str:
+    return " ".join((value or "").strip().lower().split())
+
+
+def _build_project_lookup(projects: list[Project]) -> dict[str, Project]:
+    out: dict[str, Project] = {}
+    for p in projects:
+        for key in (_norm_name_key(getattr(p, "name", None)), _norm_name_key(getattr(p, "legacy_id", None))):
+            if key and key not in out:
+                out[key] = p
+    return out
+
+
+def _resolve_project_cached(raw_name: str | None, lookup: dict[str, Project]) -> Project | None:
+    key = _norm_name_key(raw_name)
+    if not key:
+        return None
+    p = lookup.get(key)
+    if p is not None:
+        return p
+    # conservative containment fallback (same spirit as directory import)
+    matches = [proj for k, proj in lookup.items() if len(k) >= 6 and (k in key or key in k)]
+    uniq = {str(m.id): m for m in matches}
+    if len(uniq) == 1:
+        return next(iter(uniq.values()))
+    return None
+
+
+def _bulk_manager_directory_stats(db: Session, managers: list[Employee]) -> dict[str, dict[str, Any]]:
+    """Compute manager directory stats with bulk queries (no per-manager/per-employee N+1)."""
+    t0 = time.perf_counter()
+    if not managers:
+        return {}
+
+    manager_ids = [m.id for m in managers]
+    manager_name_keys = {str(m.id): _normalize_person_name(m.full_name) for m in managers}
+    manager_token_keys = {str(m.id): _name_tokens(m.full_name) for m in managers}
+
+    # 1) Direct reports: single scan of employees that have any manager marker.
+    # (Manager counts are small-ish; this avoids per-manager query explosion.)
+    report_candidates = db.execute(
+        select(Employee)
+        .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+        .where(
+            Employee.deleted_at.is_(None),
+            or_(
+                Employee.manager_id.in_(manager_ids),
+                and_(Employee.manager_name.is_not(None), func.trim(Employee.manager_name) != ""),
+            ),
+        )
+        .order_by(Employee.full_name.asc())
+    ).scalars().unique().all()
+
+    reports_by_manager: dict[str, list[Employee]] = {str(mid): [] for mid in manager_ids}
+    for emp in report_candidates:
+        # Fast FK match first.
+        if emp.manager_id and str(emp.manager_id) in reports_by_manager:
+            reports_by_manager[str(emp.manager_id)].append(emp)
+            continue
+        # Legacy name-based fallback (same matching rules as _employee_reports_to_manager).
+        emp_mgr_name = _normalize_person_name(getattr(emp, "manager_name", None))
+        emp_mgr_tokens = _name_tokens(getattr(emp, "manager_name", None))
+        for mgr in managers:
+            mid = str(mgr.id)
+            mgr_name = manager_name_keys[mid]
+            if not mgr_name:
+                continue
+            if emp_mgr_name == mgr_name:
+                reports_by_manager[mid].append(emp)
+                break
+            if emp.manager_id is not None:
+                continue
+            mgr_tokens = manager_token_keys[mid]
+            if emp_mgr_name and mgr_name and (mgr_name in emp_mgr_name or emp_mgr_name in mgr_name):
+                # use the same conservative guard as _manager_name_matches
+                shorter = mgr_tokens if len(mgr_tokens) <= len(emp_mgr_tokens) else emp_mgr_tokens
+                if len(shorter) < 2:
+                    shorter_compact = _name_compact(" ".join(shorter))
+                    longer_compact = _name_compact(" ".join(mgr_tokens if shorter is emp_mgr_tokens else emp_mgr_tokens))
+                    if len(shorter_compact) < 5 or shorter_compact not in longer_compact:
+                        continue
+                reports_by_manager[mid].append(emp)
+                break
+            # compact short-name case
+            mgr_compact = _name_compact(mgr.full_name)
+            emp_compact = _name_compact(getattr(emp, "manager_name", None))
+            if mgr_compact and emp_compact and len(mgr_compact) >= 5 and (mgr_compact == emp_compact or mgr_compact in emp_compact or emp_compact in mgr_compact):
+                reports_by_manager[mid].append(emp)
+                break
+
+    # de-dupe per manager
+    for mid, emps in list(reports_by_manager.items()):
+        seen: set[str] = set()
+        deduped = []
+        for e in emps:
+            k = str(e.id)
+            if k in seen:
+                continue
+            seen.add(k)
+            deduped.append(e)
+        reports_by_manager[mid] = deduped
+
+    all_report_ids = {str(e.id) for emps in reports_by_manager.values() for e in emps}
+
+    # 2) Bulk project history for all reportees.
+    history_by_emp: dict[str, list[tuple[int, str | None, str | None]]] = {}
+    project_ids: set[uuid.UUID] = set()
+    if all_report_ids:
+        from app.models import EmployeeProjectHistory
+        # join not required; resolve by cached project lookup (avoids relationship lazy loads)
+        for h in db.execute(
+            select(EmployeeProjectHistory.employee_id, EmployeeProjectHistory.slot, EmployeeProjectHistory.project_id, EmployeeProjectHistory.project_name_snapshot, EmployeeProjectHistory.source_name_raw)
+            .where(EmployeeProjectHistory.employee_id.in_([uuid.UUID(x) for x in all_report_ids]))
+            .order_by(EmployeeProjectHistory.employee_id.asc(), EmployeeProjectHistory.slot.asc())
+        ).all():
+            emp_id = str(h.employee_id)
+            history_by_emp.setdefault(emp_id, []).append((int(h.slot or 0), str(h.project_id) if h.project_id else None, (h.project_name_snapshot or h.source_name_raw or None)))
+            if h.project_id:
+                project_ids.add(h.project_id)
+
+    # 3) Bulk load projects (only needed ones + names referenced by LOB/history fallback via single all-active lookup).
+    # Use one active-project lookup to resolve names without scanning per row.
+    projects = db.execute(select(Project).where(Project.deleted_at.is_(None))).scalars().all()
+    project_by_id = {str(p.id): p for p in projects}
+    project_lookup = _build_project_lookup(projects)
+
+    # Preload headcount end dates once (fallback only for projects missing end_date).
+    headcount_end_by_key: dict[str, Any] | None = {}
+    try:
+        from app.models import ProjectHeadcountRow
+        for nm, ed in db.execute(select(ProjectHeadcountRow.project_name, ProjectHeadcountRow.end_date).where(ProjectHeadcountRow.end_date.is_not(None))).all():
+            k = _norm_name_key(nm)
+            if k and headcount_end_by_key is not None and k not in headcount_end_by_key and ed is not None:
+                headcount_end_by_key[k] = ed
+    except Exception:
+        # Non-fatal; fall back to legacy per-project lookup behavior.
+        headcount_end_by_key = None
+
+    # 4) Bulk evaluations for all these managers.
+    eval_rows = db.execute(select(PerformanceEvaluation).where(PerformanceEvaluation.manager_id.in_(manager_ids))).scalars().all()
+    eval_by_manager_pair: dict[str, dict[tuple[str, str], PerformanceEvaluation]] = {str(mid): {} for mid in manager_ids}
+    for ev in eval_rows:
+        eval_by_manager_pair.setdefault(str(ev.manager_id), {})[(str(ev.employee_id), str(ev.project_id))] = ev
+
+    # 5) Compute stats in memory.
+    out: dict[str, dict[str, Any]] = {}
+    for mgr in managers:
+        mid = str(mgr.id)
+        by_emp: dict[str, dict[str, Any]] = {}
+        by_proj: dict[str, dict[str, Any]] = {}
+        eval_by_pair = eval_by_manager_pair.get(mid, {})
+
+        direct_reports = reports_by_manager.get(mid, [])
+        # include direct reports even when no project mapping
+        for emp in direct_reports:
+            by_emp.setdefault(str(emp.id), {"pending": 0, "graded": 0})
+
+        for emp in direct_reports:
+            emp_key = str(emp.id)
+            seen_proj: set[str] = set()
+            # history slots
+            for _slot, pid, pname in history_by_emp.get(emp_key, []):
+                proj = project_by_id.get(pid) if pid else None
+                if proj is None:
+                    proj = _resolve_project_cached(pname, project_lookup)
+                if not proj or str(proj.id) in seen_proj:
+                    continue
+                seen_proj.add(str(proj.id))
+                proj_key = str(proj.id)
+                ev = eval_by_pair.get((emp_key, proj_key))
+                window = _grading_window(proj, headcount_end_by_key=headcount_end_by_key)
+                if proj_key not in by_proj:
+                    by_proj[proj_key] = {
+                        "projectId": proj.legacy_id,
+                        "projectUuid": proj_key,
+                        "projectName": proj.name,
+                        "projectStatusRaw": proj.project_status_raw,
+                        "lifecycleStatus": proj.lifecycle_status.value if proj.lifecycle_status else None,
+                        "completed": _is_project_completed(proj),
+                        "completionDate": (proj.project_actual_closure_date or proj.end_date).isoformat() if (proj.project_actual_closure_date or proj.end_date) else None,
+                        "employeeCount": 0,
+                        "pendingCount": 0,
+                        "gradedCount": 0,
+                        "_employeeIds": set(),
+                        **window,
+                    }
+                by_proj[proj_key]["_employeeIds"].add(emp_key)
+                if window["canGradeNow"] or ev:
+                    if ev:
+                        by_emp[emp_key]["graded"] += 1
+                        by_proj[proj_key]["gradedCount"] += 1
+                    elif window["canGradeNow"]:
+                        by_emp[emp_key]["pending"] += 1
+                        by_proj[proj_key]["pendingCount"] += 1
+            # current LOB project
+            lob_name = (getattr(emp, "lob", None) or "").strip()
+            if lob_name:
+                proj = _resolve_project_cached(lob_name, project_lookup)
+                if proj and str(proj.id) not in seen_proj:
+                    proj_key = str(proj.id)
+                    seen_proj.add(proj_key)
+                    ev = eval_by_pair.get((emp_key, proj_key))
+                    window = _grading_window(proj, headcount_end_by_key=headcount_end_by_key)
+                    if proj_key not in by_proj:
+                        by_proj[proj_key] = {
+                            "projectId": proj.legacy_id,
+                            "projectUuid": proj_key,
+                            "projectName": proj.name,
+                            "projectStatusRaw": proj.project_status_raw,
+                            "lifecycleStatus": proj.lifecycle_status.value if proj.lifecycle_status else None,
+                            "completed": _is_project_completed(proj),
+                            "completionDate": (proj.project_actual_closure_date or proj.end_date).isoformat() if (proj.project_actual_closure_date or proj.end_date) else None,
+                            "employeeCount": 0,
+                            "pendingCount": 0,
+                            "gradedCount": 0,
+                            "_employeeIds": set(),
+                            **window,
+                        }
+                    by_proj[proj_key]["_employeeIds"].add(emp_key)
+                    if window["canGradeNow"] or ev:
+                        if ev:
+                            by_emp[emp_key]["graded"] += 1
+                            by_proj[proj_key]["gradedCount"] += 1
+                        elif window["canGradeNow"]:
+                            by_emp[emp_key]["pending"] += 1
+                            by_proj[proj_key]["pendingCount"] += 1
+
+        projects_out = []
+        for p in by_proj.values():
+            p["employeeCount"] = len(p.pop("_employeeIds", set()))
+            projects_out.append(p)
+        projects_out.sort(key=lambda p: (not p["completed"], (p["projectName"] or "").lower()))
+
+        employees_graded = sum(1 for v in by_emp.values() if v["graded"] > 0 and v["pending"] == 0)
+        employees_pending = max(len(by_emp) - employees_graded, 0)
+        out[mid] = {
+            "manager": _manager_detail(mgr),
+            "totalEmployees": len(by_emp),
+            "totalProjects": len(projects_out),
+            "pendingEmployees": employees_pending,
+            "gradedEmployees": employees_graded,
+            "projects": projects_out,
+            "_employeeStatus": {k: dict(v) for k, v in by_emp.items()},
+        }
+
+    log.info("evaluations.manager_directory.bulk_stats managers=%s reports=%s duration_ms=%s", len(managers), len(all_report_ids), round((time.perf_counter()-t0)*1000,2))
+    return out
+
+
 def _manager_directory_stats(db: Session, manager: Employee) -> dict[str, Any]:
-    """Summary counts for a manager card.
-
-    Uses the same manager-employee scope as the manager detail view:
-    - direct reports resolved by stable manager relationship (manager_id FK),
-      with name-based fallback only for legacy records missing manager_id
-      (_direct_reports_for_manager handles this consistently).
-    - grading/project stats from manager-authorized employee/project pairs.
-
-    Counts are computed from actual DB records; no hardcoded values.
-    """
-    pairs = _emp_project_rows_for_manager(db, manager.id)
-    eval_rows = db.execute(
-        select(PerformanceEvaluation).where(PerformanceEvaluation.manager_id == manager.id)
-    ).scalars().all()
-    eval_by_pair = {(str(e.employee_id), str(e.project_id)): e for e in eval_rows}
-    by_emp: dict[str, dict[str, Any]] = {}
-    by_proj: dict[str, dict[str, Any]] = {}
-
-    for pair in pairs:
-        emp: Employee = pair["employee"]
-        proj: Project = pair["project"]
-        emp_key = str(emp.id)
-        proj_key = str(proj.id)
-        ev = eval_by_pair.get((emp_key, proj_key))
-        completed = _is_project_completed(proj)
-        window = _grading_window(proj)
-        if emp_key not in by_emp:
-            by_emp[emp_key] = {"pending": 0, "graded": 0}
-        if proj_key not in by_proj:
-            by_proj[proj_key] = {
-                "projectId": proj.legacy_id,
-                "projectUuid": proj_key,
-                "projectName": proj.name,
-                "projectStatusRaw": proj.project_status_raw,
-                "lifecycleStatus": proj.lifecycle_status.value if proj.lifecycle_status else None,
-                "completed": completed,
-                "completionDate": (proj.project_actual_closure_date or proj.end_date).isoformat() if (proj.project_actual_closure_date or proj.end_date) else None,
-                "employeeCount": 0,
-                "pendingCount": 0,
-                "gradedCount": 0,
-                "_employeeIds": set(),
-                **window,
-            }
-        by_proj[proj_key]["_employeeIds"].add(emp_key)
-        # Eligibility is based on the 7-day grading window after project end date.
-        if window["canGradeNow"] or ev:
-            if ev:
-                by_emp[emp_key]["graded"] += 1
-                by_proj[proj_key]["gradedCount"] += 1
-            elif window["canGradeNow"]:
-                by_emp[emp_key]["pending"] += 1
-                by_proj[proj_key]["pendingCount"] += 1
-
-    # Include all direct reports (same source as manager detail view), including
-    # employees with no currently-open grading window.
-    direct_reports = _direct_reports_for_manager(db, manager)
-    for emp in direct_reports:
-        by_emp.setdefault(str(emp.id), {"pending": 0, "graded": 0})
-
-    projects = []
-    for p in by_proj.values():
-        p["employeeCount"] = len(p.pop("_employeeIds", set()))
-        projects.append(p)
-    projects.sort(key=lambda p: (not p["completed"], (p["projectName"] or "").lower()))
-
-    employees_graded = sum(1 for v in by_emp.values() if v["graded"] > 0 and v["pending"] == 0)
-    # Simple, consistent KPI math: Pending = Total - Graded.
-    employees_pending = max(len(by_emp) - employees_graded, 0)
-    return {
+    """Single-manager wrapper (kept for compatibility)."""
+    return _bulk_manager_directory_stats(db, [manager]).get(str(manager.id), {
         "manager": _manager_detail(manager),
-        "totalEmployees": len(by_emp),
-        "totalProjects": len(projects),
-        "pendingEmployees": employees_pending,
-        "gradedEmployees": employees_graded,
-        "projects": projects,
-        "_employeeStatus": {k: dict(v) for k, v in by_emp.items()},
-    }
+        "totalEmployees": 0, "totalProjects": 0, "pendingEmployees": 0, "gradedEmployees": 0,
+        "projects": [], "_employeeStatus": {},
+    })
 
 
 @router.get("/admin/manager-directory")
@@ -811,6 +998,7 @@ def admin_manager_directory(
     current: CurrentUser = Depends(require_permissions("evaluations.read")),
 ):
     """Superuser landing: manager cards/table from workforce/support-staff records with grading KPIs."""
+    t0 = time.perf_counter()
     if not _is_superuser(current):
         raise HTTPException(status_code=403, detail="Superuser access required")
 
@@ -843,11 +1031,14 @@ def admin_manager_directory(
                 select(Employee).options(joinedload(Employee.designation)).where(Employee.id.in_(fallback_ids), Employee.deleted_at.is_(None)).order_by(Employee.full_name.asc())
             ).scalars().all()
 
+    # Bulk compute (avoids N+1 per manager / per employee).
+    stats_by_id = _bulk_manager_directory_stats(db, ordered)
+
     out = []
     unique_pending_ids: set[str] = set()
     unique_graded_ids: set[str] = set()
     for mgr in ordered:
-        stats = _manager_directory_stats(db, mgr)
+        stats = stats_by_id.get(str(mgr.id)) or _manager_directory_stats(db, mgr)
         row = {
             **(stats["manager"] or {}),
             "totalEmployees": stats["totalEmployees"],
@@ -898,13 +1089,12 @@ def admin_manager_directory(
         select(func.count()).select_from(Employee).where(Employee.deleted_at.is_(None))
     ).scalar() or 0
 
-    db.commit()  # persist any auto-resolved workforce-dump project records
     total_employees = int(total_workforce_employees)
     graded_employees = len(unique_graded_ids)
     # Simple math: every employee is either graded or pending grading.
     pending_employees = max(total_employees - graded_employees, 0)
 
-    return {
+    payload = {
         "data": filtered,
         "total": len(filtered),
         "summary": {
@@ -915,6 +1105,8 @@ def admin_manager_directory(
         },
         "filters": {"designations": all_designations, "projects": project_options},
     }
+    log.info("evaluations.admin_manager_directory managers=%s filtered=%s duration_ms=%s", len(ordered), len(filtered), round((time.perf_counter()-t0)*1000,2))
+    return payload
 
 @router.get("/workforce-managers")
 def list_workforce_managers(

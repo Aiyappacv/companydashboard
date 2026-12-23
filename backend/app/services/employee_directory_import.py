@@ -16,6 +16,8 @@ from datetime import date, datetime
 from typing import Any
 
 from openpyxl import load_workbook
+import time
+import logging
 
 
 def _safe_load_workbook(content: bytes):
@@ -35,10 +37,12 @@ def _safe_load_workbook(content: bytes):
                 pass
         raise
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.core.time import utcnow
 from app.models import (
+    AppUser as _AppUser,
     AuditLog,
     Designation,
     Employee,
@@ -1141,42 +1145,171 @@ def _employment_type(role: str | None) -> EmploymentType | None:
     return EmploymentType(mapped[0])
 
 
+def _norm_lookup_name(name: str | None) -> str:
+    return " ".join((name or "").strip().split()).casefold()
+
+
+class _ReferenceResolver:
+    """Bulk-prefetched, per-import reference resolver.
+
+    Avoids per-row SELECT/INSERT/flush patterns that can hold locks and hit
+    statement timeouts under production load. Never assigns manual IDs (the DB
+    owns SERIAL/identity sequences) and never deletes/renames existing rows.
+    """
+
+    def __init__(self, db: Session):
+        self.db = db
+        self._designations: dict[str, Designation] = {}
+        self._locations: dict[str, Location] = {}
+        self._designation_creates = 0
+        self._location_creates = 0
+        self._designation_lookup_ms = 0.0
+        self._location_lookup_ms = 0.0
+        self.refresh()
+
+    def refresh(self) -> None:
+        self._designations = {}
+        for row in self.db.execute(select(Designation)).scalars().all():
+            key = _norm_lookup_name(row.name)
+            if key and key not in self._designations:
+                self._designations[key] = row
+        self._locations = {}
+        for row in self.db.execute(select(Location)).scalars().all():
+            key = _norm_lookup_name(row.name)
+            if key and key not in self._locations:
+                self._locations[key] = row
+
+    def stats(self) -> dict[str, Any]:
+        return {
+            "designationCreates": self._designation_creates,
+            "locationCreates": self._location_creates,
+            "designationLookupMs": round(self._designation_lookup_ms, 2),
+            "locationLookupMs": round(self._location_lookup_ms, 2),
+            "cachedDesignations": len(self._designations),
+            "cachedLocations": len(self._locations),
+        }
+
+    def get_or_create_designation(self, name: str | None) -> tuple[Designation | None, bool]:
+        started = time.perf_counter()
+        try:
+            return self._get_or_create_designation(name)
+        finally:
+            self._designation_lookup_ms += (time.perf_counter() - started) * 1000
+
+    def _get_or_create_designation(self, name: str | None) -> tuple[Designation | None, bool]:
+        clean = " ".join((name or "").strip().split())[:64]
+        key = _norm_lookup_name(clean)
+        if not key:
+            return None, False
+        existing = self._designations.get(key)
+        if existing is not None:
+            return existing, False
+
+        # Safe for concurrent imports: unique(name) prevents duplicates.
+        # ON CONFLICT DO NOTHING avoids waiting on/creating a conflicting row.
+        stmt = (
+            pg_insert(Designation)
+            .values(
+                name=clean,
+                level=max((d.level or 0) for d in self._designations.values()) + 1 if self._designations else 1,
+                is_leadership=False,
+                sort_order=max((d.sort_order or 0) for d in self._designations.values()) + 1 if self._designations else 1,
+            )
+            .on_conflict_do_nothing(index_elements=[Designation.name])
+            .returning(Designation.id)
+        )
+        try:
+            with self.db.begin_nested():
+                inserted_id = self.db.execute(stmt).scalar_one_or_none()
+        except Exception:
+            inserted_id = None
+            log.warning("designation insert conflict for %r; falling back to lookup", clean, exc_info=True)
+        if inserted_id is not None:
+            # Flush not needed for RETURNING; keep object in local cache.
+            row = self.db.get(Designation, inserted_id)
+            if row is None:
+                row = self.db.execute(select(Designation).where(Designation.id == inserted_id)).scalars().first()
+            if row is not None:
+                self._designations[_norm_lookup_name(row.name)] = row
+                self._designation_creates += 1
+                return row, True
+
+        # Conflict path (already exists, possibly different case/spacing): reuse it.
+        row = self.db.execute(
+            select(Designation).where(func.lower(Designation.name) == clean.casefold())
+        ).scalars().first()
+        if row is None:
+            # Fallback for legacy rows with odd spacing/case.
+            for candidate in self.db.execute(select(Designation)).scalars().all():
+                if _norm_lookup_name(candidate.name) == key:
+                    row = candidate
+                    break
+        if row is None:
+            raise RuntimeError(f"Designation upsert lookup failed for {clean!r}")
+        self._designations[key] = row
+        return row, False
+
+    def get_or_create_location(self, name: str | None) -> tuple[Location | None, bool]:
+        started = time.perf_counter()
+        try:
+            return self._get_or_create_location(name)
+        finally:
+            self._location_lookup_ms += (time.perf_counter() - started) * 1000
+
+    def _get_or_create_location(self, name: str | None) -> tuple[Location | None, bool]:
+        clean = " ".join((name or "").strip().split())[:64]
+        key = _norm_lookup_name(clean)
+        if not key:
+            return None, False
+        existing = self._locations.get(key)
+        if existing is not None:
+            return existing, False
+
+        stmt = (
+            pg_insert(Location)
+            .values(name=clean)
+            .on_conflict_do_nothing(index_elements=[Location.name])
+            .returning(Location.id)
+        )
+        try:
+            with self.db.begin_nested():
+                inserted_id = self.db.execute(stmt).scalar_one_or_none()
+        except Exception:
+            # Handles rare PK-sequence-behind conflicts (legacy manual ID inserts) without
+            # aborting the whole import transaction. We only reuse existing rows; no deletes/resets.
+            inserted_id = None
+            log.warning("location insert conflict for %r; falling back to lookup", clean, exc_info=True)
+        if inserted_id is not None:
+            row = self.db.get(Location, inserted_id)
+            if row is None:
+                row = self.db.execute(select(Location).where(Location.id == inserted_id)).scalars().first()
+            if row is not None:
+                self._locations[_norm_lookup_name(row.name)] = row
+                self._location_creates += 1
+                return row, True
+
+        row = self.db.execute(
+            select(Location).where(func.lower(Location.name) == clean.casefold())
+        ).scalars().first()
+        if row is None:
+            for candidate in self.db.execute(select(Location)).scalars().all():
+                if _norm_lookup_name(candidate.name) == key:
+                    row = candidate
+                    break
+        if row is None:
+            raise RuntimeError(f"Location upsert lookup failed for {clean!r}")
+        self._locations[key] = row
+        return row, False
+
+
 def _get_or_create_designation(db: Session, name: str | None) -> tuple[Designation | None, bool]:
-    if not name:
-        return None, False
-    existing = db.execute(select(Designation).where(Designation.name.ilike(name))).scalars().first()
-    if existing:
-        return existing, False
-    for candidate in db.execute(select(Designation)).scalars().all():
-        if candidate.name.strip().casefold() == name.strip().casefold():
-            return candidate, False
-    max_id = db.execute(select(Designation.id).order_by(Designation.id.desc())).scalars().first() or 0
-    created = Designation(
-        id=int(max_id) + 1,
-        name=name.strip()[:64],
-        level=int(max_id) + 1,
-        is_leadership=False,
-        sort_order=int(max_id) + 1,
-    )
-    db.add(created)
-    db.flush()
-    return created, True
+    # Backward-compatible wrapper; prefer _ReferenceResolver for batch imports.
+    return _ReferenceResolver(db).get_or_create_designation(name)
 
 
 def _get_or_create_location(db: Session, name: str | None) -> tuple[Location | None, bool]:
-    if not name:
-        return None, False
-    existing = db.execute(select(Location).where(Location.name.ilike(name))).scalars().first()
-    if existing:
-        return existing, False
-    for candidate in db.execute(select(Location)).scalars().all():
-        if candidate.name.strip().casefold() == name.strip().casefold():
-            return candidate, False
-    max_id = db.execute(select(Location.id).order_by(Location.id.desc())).scalars().first() or 0
-    created = Location(id=int(max_id) + 1, name=name.strip()[:64])
-    db.add(created)
-    db.flush()
-    return created, True
+    # Backward-compatible wrapper; prefer _ReferenceResolver for batch imports.
+    return _ReferenceResolver(db).get_or_create_location(name)
 
 
 def _email_employee_code(email: str) -> str:
@@ -1194,6 +1327,17 @@ def _unique_employee_code(db: Session, emp_id: str) -> str:
     while db.execute(select(Employee.id).where(Employee.employee_code == candidate)).scalars().first():
         suffix += 1
         candidate = f"{base}-{suffix}"[:32]
+    return candidate
+
+
+def _unique_employee_code_cached(existing_codes: set[str], emp_id: str) -> str:
+    base = emp_id.strip()[:32]
+    candidate = base
+    suffix = 1
+    while candidate in existing_codes:
+        suffix += 1
+        candidate = f"{base}-{suffix}"[:32]
+    existing_codes.add(candidate)
     return candidate
 
 
@@ -1284,6 +1428,9 @@ def _ensure_current_assignment(
     return None
 
 
+log = logging.getLogger(__name__)
+
+
 def commit_employee_directory(
     db: Session,
     rows: list[dict[str, Any]],
@@ -1292,6 +1439,7 @@ def commit_employee_directory(
     actor_email=None,
     request=None,
 ) -> dict:
+    t_total = time.perf_counter()
     inserted = updated = skipped = 0
     conflicts: list[dict[str, Any]] = []
     inserted_rows: list[dict[str, Any]] = []
@@ -1300,21 +1448,49 @@ def commit_employee_directory(
     created_designations: set[str] = set()
     created_locations: set[str] = set()
     unresolved_projects: set[str] = set()
+    t0 = time.perf_counter()
     project_lookup = _project_lookup(db)
+    project_lookup_ms = (time.perf_counter() - t0) * 1000
     mark_hc = (batch.summary or {}).get("markHcSplit")
     mark_hc_lookup = _mark_hc_project_lookup(mark_hc)
     workbook_name = getattr(batch, "original_file_name", None)
     project_match_stats = _upsert_project_headcount_rows_from_mark_hc(db, mark_hc, workbook_name)
+    refs = _ReferenceResolver(db)
+    actor = db.get(_AppUser, actor_user_id) if actor_user_id else None
+    manager_cache: dict[str, tuple[uuid.UUID | None, str | None]] = {}
+    employee_code_cache: set[str] | None = None
+    rows_processed = 0
+    employee_processing_ms = 0.0
 
     try:
         # Revalidate in-file duplicate emails at commit time (stale/tampered preview guard).
         commit_email_counts: dict[str, int] = {}
+        emp_ids: list[str] = []
+        emails: list[str] = []
         for row in rows:
             normalized = row.get("normalized") or row
             email = (normalized.get("official_email") or "").strip().lower()
             if email:
                 commit_email_counts[email] = commit_email_counts.get(email, 0) + 1
+                emails.append(email)
+            emp_id = normalized.get("source_employee_id")
+            if emp_id:
+                emp_ids.append(str(emp_id))
 
+        # Bulk prefetch to avoid per-row SELECTs (safe read-only optimization).
+        existing_by_emp: dict[str, Employee] = {}
+        if emp_ids:
+            for e in db.execute(select(Employee).where(Employee.source_employee_id.in_(list(set(emp_ids))), Employee.deleted_at.is_(None))).scalars().all():
+                if e.source_employee_id and e.source_employee_id not in existing_by_emp:
+                    existing_by_emp[str(e.source_employee_id)] = e
+        existing_by_email: dict[str, Employee] = {}
+        if emails:
+            for e in db.execute(select(Employee).where(func.lower(Employee.email).in_(list(set(emails))), Employee.deleted_at.is_(None))).scalars().all():
+                k = (e.email or "").strip().lower()
+                if k and k not in existing_by_email:
+                    existing_by_email[k] = e
+
+        t_rows_start = time.perf_counter()
         for row in rows:
             normalized = row.get("normalized") or row
             status = row.get("status") or normalized.get("_previewStatus")
@@ -1366,18 +1542,11 @@ def commit_employee_directory(
             existing = None
             matched_by = None
             if emp_id:
-                existing = db.execute(
-                    select(Employee).where(
-                        Employee.source_employee_id == emp_id,
-                        Employee.deleted_at.is_(None),
-                    )
-                ).scalars().first()
+                existing = existing_by_emp.get(str(emp_id))
                 if existing is not None:
                     matched_by = "emp_id"
             if existing is None:
-                email_match = db.execute(
-                    select(Employee).where(Employee.email == email, Employee.deleted_at.is_(None))
-                ).scalars().first()
+                email_match = existing_by_email.get(email)
                 if email_match is not None:
                     existing = email_match
                     matched_by = "email"
@@ -1394,19 +1563,25 @@ def commit_employee_directory(
                 # Resolve manager id by name when possible (no fabrication of names).
                 new_manager_id = prev_manager_id
                 if normalized.get("manager_name"):
-                    mgr_match = db.execute(select(Employee).where(Employee.deleted_at.is_(None), func.lower(Employee.full_name) == str(normalized.get("manager_name")).strip().lower())).scalars().all()
-                    if len(mgr_match) == 1:
-                        new_manager_id = mgr_match[0].id
-                        new_manager_name = mgr_match[0].full_name
+                    mgr_key = str(normalized.get("manager_name")).strip().lower()
+                    if mgr_key in manager_cache:
+                        new_manager_id, cached_name = manager_cache[mgr_key]
+                        if cached_name:
+                            new_manager_name = cached_name
                     else:
-                        # keep snapshot name only
-                        new_manager_id = None
+                        mgr_match = db.execute(select(Employee).where(Employee.deleted_at.is_(None), func.lower(Employee.full_name) == mgr_key)).scalars().all()
+                        if len(mgr_match) == 1:
+                            new_manager_id = mgr_match[0].id
+                            new_manager_name = mgr_match[0].full_name
+                            manager_cache[mgr_key] = (new_manager_id, new_manager_name)
+                        else:
+                            # keep snapshot name only
+                            new_manager_id = None
+                            manager_cache[mgr_key] = (None, None)
 
                 manager_changed = _norm_project_name(prev_manager_name) != _norm_project_name(new_manager_name) if (normalized.get("manager_name") is not None) else False
                 project_changed = _norm_project_name(prev_project) != _norm_project_name(new_project_name) if (normalized.get("current_project") is not None) else False
                 if manager_changed or project_changed:
-                    from app.models import AppUser as _AppUser
-                    actor = db.get(_AppUser, actor_user_id) if actor_user_id else None
                     ev = record_employee_movement(
                         db,
                         employee=existing,
@@ -1429,7 +1604,6 @@ def commit_employee_directory(
                         existing.lob = normalized.get("current_project")
                     existing.updated_by_user_id = actor_user_id
                     existing.updated_at = utcnow()
-                    db.flush()
                     updated += 1
                     updated_rows.append({
                         "empId": existing.source_employee_id or existing.employee_code,
@@ -1454,10 +1628,10 @@ def commit_employee_directory(
                     })
                     skipped += 1
                 continue
-            designation, designation_created = _get_or_create_designation(db, normalized.get("designation_name"))
+            designation, designation_created = refs.get_or_create_designation(normalized.get("designation_name"))
             if designation_created and designation:
                 created_designations.add(designation.name)
-            location, location_created = _get_or_create_location(db, normalized.get("work_location"))
+            location, location_created = refs.get_or_create_location(normalized.get("work_location"))
             if location_created and location:
                 created_locations.add(location.name)
 
@@ -1516,10 +1690,14 @@ def commit_employee_directory(
 
             # No overwriting / no duplicates: insert only genuinely new employee records.
             # (Movement events are not fabricated for brand-new inserts because there is no prior state.)
+            if employee_code_cache is None:
+                employee_code_cache = set(
+                    db.execute(select(Employee.employee_code)).scalars().all()
+                )
             employee = Employee(
                 id=uuid.uuid4(),
-                employee_code=_unique_employee_code(
-                    db, emp_id or _email_employee_code(email)
+                employee_code=_unique_employee_code_cached(
+                    employee_code_cache, emp_id or _email_employee_code(email)
                 ),
                 weekly_capacity_hours=40,
                 expected_aht_seconds=0,
@@ -1538,7 +1716,6 @@ def commit_employee_directory(
                 **payload,
             )
             db.add(employee)
-            db.flush()
             inserted += 1
             inserted_rows.append({
                 "empId": employee.source_employee_id or employee.employee_code,
@@ -1564,6 +1741,9 @@ def commit_employee_directory(
             if assignment_note:
                 employee.needs_review = True
                 employee.review_reason = ((employee.review_reason or "") + f"; {assignment_note}").strip("; ")
+
+        rows_processed = len(rows)
+        employee_processing_ms = (time.perf_counter() - t_rows_start) * 1000
 
         batch.status = ImportStatus.COMMITTED
         batch.inserted_rows = inserted
@@ -1601,9 +1781,22 @@ def commit_employee_directory(
                 user_agent=request.headers.get("user-agent") if request else None,
             )
         )
+        t_commit = time.perf_counter()
         db.commit()
+        commit_ms = (time.perf_counter() - t_commit) * 1000
+        total_ms = (time.perf_counter() - t_total) * 1000
+        timing = {
+            "rowsProcessed": rows_processed,
+            "projectLookupMs": round(project_lookup_ms, 2),
+            "employeeProcessingMs": round(employee_processing_ms, 2),
+            "commitMs": round(commit_ms, 2),
+            "totalMs": round(total_ms, 2),
+            **refs.stats(),
+        }
+        log.info("employee_directory_import.commit timing=%s batch_id=%s", timing, batch.id)
     except Exception:
         db.rollback()
+        log.exception("employee_directory_import.commit failed batch_id=%s rows=%s", getattr(batch, "id", None), len(rows))
         raise
 
     return {
@@ -1622,4 +1815,5 @@ def commit_employee_directory(
         "projectHeadcountRowsUpserted": project_match_stats,
         "lobReconciliation": batch.summary.get("lobReconciliation") if batch.summary else None,
         "markHcSplit": mark_hc,
+        "timing": timing,
     }

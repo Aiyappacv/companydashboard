@@ -151,35 +151,53 @@ export default function GradingPage() {
   const [editFeedback, setEditFeedback] = React.useState("");
   const [editSaving, setEditSaving] = React.useState(false);
 
-  const loadManagerDirectory = React.useCallback(async (opts?: { silent?: boolean }) => {
+  const mgrReqSeq = React.useRef(0);
+  const mgrInFlight = React.useRef<Promise<void> | null>(null);
+  const [mgrError, setMgrError] = React.useState<string | null>(null);
+
+  const loadManagerDirectory = React.useCallback(async (opts?: { silent?: boolean; force?: boolean }) => {
     if (!isSuperuser) return;
-    if (!opts?.silent) setMgrLoading(true);
-    setError(null);
-    try {
-      const params = new URLSearchParams();
-      if (mgrSearch.trim()) params.set("search", mgrSearch.trim());
-      if (mgrProjectFilter !== "all") params.set("project", mgrProjectFilter);
-      if (mgrDesignationFilter !== "all") params.set("designation", mgrDesignationFilter);
-      const res = await apiFetch<ManagerDirectoryApi>(`/evaluations/admin/manager-directory?${params.toString()}`);
-      const next = res.data || [];
-      setManagerDirectory(next);
-      setMgrFilters(res.filters || { projects: [], designations: [] });
-      if (res.summary) setMgrSummary(res.summary);
-      // Keep selected manager card/detail stats in sync with refreshed directory data.
-      setSelectedManager((prev) => {
-        if (!prev) return prev;
-        const key = prev.employeeUuid || prev.employeeId;
-        const fresh = next.find((m) => (m.employeeUuid || m.employeeId) === key);
-        if (!fresh) return prev;
-        const same = prev.totalEmployees === fresh.totalEmployees && prev.pendingEmployees === fresh.pendingEmployees && prev.gradedEmployees === fresh.gradedEmployees && prev.totalProjects === fresh.totalProjects && prev.name === fresh.name && prev.email === fresh.email && prev.designation === fresh.designation;
-        return same ? prev : fresh;
-      });
-    } catch (e: unknown) {
-      if (!opts?.silent) {
-        setError(e instanceof Error ? e.message : String(e));
-        setManagerDirectory([]);
+    // Deduplicate overlapping requests (poll/focus/filter can overlap on slow networks).
+    if (mgrInFlight.current && !opts?.force) return mgrInFlight.current;
+    const reqId = ++mgrReqSeq.current;
+    const runPromise = (async () => {
+      if (!opts?.silent) { setMgrLoading(true); setMgrError(null); }
+      try {
+        const params = new URLSearchParams();
+        if (mgrSearch.trim()) params.set("search", mgrSearch.trim());
+        if (mgrProjectFilter !== "all") params.set("project", mgrProjectFilter);
+        if (mgrDesignationFilter !== "all") params.set("designation", mgrDesignationFilter);
+        const res = await apiFetch<ManagerDirectoryApi>(`/evaluations/admin/manager-directory?${params.toString()}`);
+        if (reqId !== mgrReqSeq.current) return; // stale response
+        const next = res.data || [];
+        setManagerDirectory(next);
+        setMgrFilters(res.filters || { projects: [], designations: [] });
+        if (res.summary) setMgrSummary(res.summary);
+        setMgrError(null);
+        // Keep selected manager card/detail stats in sync with refreshed directory data.
+        setSelectedManager((prev) => {
+          if (!prev) return prev;
+          const key = prev.employeeUuid || prev.employeeId;
+          const fresh = next.find((m) => (m.employeeUuid || m.employeeId) === key);
+          if (!fresh) return prev;
+          const same = prev.totalEmployees === fresh.totalEmployees && prev.pendingEmployees === fresh.pendingEmployees && prev.gradedEmployees === fresh.gradedEmployees && prev.totalProjects === fresh.totalProjects && prev.name === fresh.name && prev.email === fresh.email && prev.designation === fresh.designation;
+          return same ? prev : fresh;
+        });
+      } catch (e: unknown) {
+        if (reqId !== mgrReqSeq.current) return;
+        if (!opts?.silent) {
+          const msg = e instanceof Error ? e.message : String(e);
+          setMgrError(msg);
+          // Keep existing directory visible on refresh errors; only clear on first load.
+          setManagerDirectory((prev) => (prev.length ? prev : []));
+        }
+      } finally {
+        if (reqId === mgrReqSeq.current && !opts?.silent) setMgrLoading(false);
+        if (reqId === mgrReqSeq.current) mgrInFlight.current = null;
       }
-    } finally { if (!opts?.silent) setMgrLoading(false); }
+    })();
+    mgrInFlight.current = runPromise;
+    return runPromise;
   }, [isSuperuser, mgrSearch, mgrProjectFilter, mgrDesignationFilter]);
 
   const load = React.useCallback(async (opts?: { forExport?: boolean; silent?: boolean }) => {
@@ -522,7 +540,7 @@ export default function GradingPage() {
       </div>
 
       {error && (
-        <Card className="border-danger/30 bg-danger/5"><CardContent className="flex items-start gap-3 p-4 text-sm text-danger"><AlertCircle className="mt-0.5 size-4 shrink-0" /><div><p className="font-medium">Unable to load grading data</p><p className="mt-1 text-danger/90">{error}</p><p className="mt-1 text-[11px] text-muted-foreground">If you are a manager, ensure your account is linked to an employee record and manager access is configured. If you are not a manager/superuser, grading access may not be granted by RBAC.</p></div></CardContent></Card>
+        <Card className="border-danger/30 bg-danger/5"><CardContent className="flex items-start gap-3 p-4 text-sm text-danger"><AlertCircle className="mt-0.5 size-4 shrink-0" /><div><p className="font-medium">Unable to load grading data</p><p className="mt-1 text-danger/90">{error}</p><p className="mt-1 text-[11px] text-muted-foreground">If you are a manager, ensure your account is linked to an employee record and manager access is configured. If you are not a manager/superuser, grading access may not be granted by RBAC.</p><div className="mt-3"><Button size="sm" variant="outline" onClick={() => { if (isSuperuser && view === "managers") void loadManagerDirectory({ force: true }); if (!isSuperuser || view === "employees") void load(); }}>Retry</Button></div></div></CardContent></Card>
       )}
 
       {/* SUPERUSER LANDING: Manager directory */}
@@ -556,8 +574,20 @@ export default function GradingPage() {
               </div>
             </CardHeader>
             <CardContent>
-              {mgrLoading ? (
-                <div className="py-10 text-center text-sm text-muted-foreground">Loading managers…</div>
+              {mgrLoading && managerDirectory.length === 0 ? (
+                <div className="space-y-3 py-4">
+                  <div className="h-4 w-40 animate-pulse rounded bg-muted" />
+                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                    {Array.from({ length: 6 }).map((_, i) => <div key={i} className="h-36 animate-pulse rounded-xl border bg-muted/20" />)}
+                  </div>
+                  <p className="text-center text-sm text-muted-foreground">Loading managers…</p>
+                </div>
+              ) : mgrError && managerDirectory.length === 0 ? (
+                <div className="rounded-xl border border-danger/30 bg-danger/5 p-6 text-center text-sm">
+                  <p className="font-medium text-danger">Could not load managers</p>
+                  <p className="mt-1 text-muted-foreground">{mgrError}</p>
+                  <Button size="sm" variant="outline" className="mt-3" onClick={() => void loadManagerDirectory({ force: true })}>Retry</Button>
+                </div>
               ) : managerDirectory.length === 0 ? (
                 <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">No managers found from workforce/support-staff records.</div>
               ) : (
