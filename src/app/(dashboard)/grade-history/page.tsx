@@ -128,7 +128,9 @@ export default function GradeHistoryPage() {
     }
   }, [isSuperuser, page, search, managerId, projectId, grade, overallGrade, rehire, status, dateFrom, dateTo]);
 
-  React.useEffect(() => { void load(); }, [load]);
+  // Defer to a microtask so the initial load does not synchronously call setState
+  // inside the effect body (react-hooks/set-state-in-effect) while preserving behavior.
+  React.useEffect(() => { queueMicrotask(() => { void load(); }); }, [load]);
 
   // Realtime updates when grading happens elsewhere (silent to avoid flicker).
   React.useEffect(() => {

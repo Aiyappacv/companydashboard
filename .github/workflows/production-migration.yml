@@ -1,0 +1,163 @@
+name: Production Database Migration (Manual Approval)
+
+# Controlled, reviewed production migration workflow.
+# - Triggered only by manual workflow_dispatch.
+# - Runs inside the protected `production-migrations` GitHub Environment
+#   (configure required reviewers in GitHub Settings -> Environments).
+# - Never runs on push/merge, never seeds demo data, never downgrades,
+#   never drops/truncates tables.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Type supabase-production to confirm the target"
+        required: true
+        default: ""
+      backup_verified:
+        description: "Have you verified a recent Supabase backup/recovery point?"
+        required: true
+        type: choice
+        options:
+          - "no"
+          - "yes"
+        default: "no"
+      expected_head:
+        description: "Expected single Alembic head revision (must match repository)"
+        required: true
+        default: "0019_employment_movement_events"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-migrations
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  apply-production-migration:
+    name: Apply Supabase Alembic upgrade
+    runs-on: ubuntu-latest
+    environment: production-migrations
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check explicit confirmation inputs
+        env:
+          TARGET: ${{ inputs.target }}
+          BACKUP_VERIFIED: ${{ inputs.backup_verified }}
+        run: |
+          if [ "$TARGET" != "supabase-production" ]; then
+            echo "::error::Refusing to run: target must be exactly 'supabase-production'"
+            exit 1
+          fi
+          if [ "$BACKUP_VERIFIED" != "yes" ]; then
+            echo "::error::Refusing to run: verify a Supabase backup/recovery point first"
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Validate single migration head and inspect generated SQL
+        env:
+          EXPECTED_HEAD: ${{ inputs.expected_head }}
+        run: |
+          python - <<'PY'
+          import os
+          from alembic.config import Config
+          from alembic.script import ScriptDirectory
+
+          scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+          heads = scripts.get_heads()
+          if len(heads) != 1:
+              raise SystemExit(f"Expected one migration head, found {len(heads)}: {heads}")
+          expected = os.environ["EXPECTED_HEAD"].strip()
+          if expected and heads[0] != expected:
+              raise SystemExit(f"Expected head {expected!r} does not match repository head {heads[0]!r}")
+          print(f"Verified single migration head: {heads[0]}")
+          PY
+          # Offline mode: generates SQL from the migration scripts without connecting.
+          alembic upgrade head --sql > "$RUNNER_TEMP/production_upgrade.sql"
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          sql = pathlib.Path(os.environ["RUNNER_TEMP"], "production_upgrade.sql").read_text()
+          destructive = re.findall(r"(?im)^\s*(DROP\s+TABLE|TRUNCATE|DELETE\s+FROM)\b", sql)
+          if destructive:
+              raise SystemExit(
+                  "Refusing destructive upgrade SQL: " + ", ".join(sorted(set(destructive)))
+              )
+          print("Generated upgrade SQL contains no DROP TABLE / TRUNCATE / DELETE FROM statements")
+          PY
+
+      - name: Verify target Supabase database and current migration state
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+          ENVIRONMENT: production
+          SEED_DEMO_DATA: "false"
+        run: |
+          python - <<'PY'
+          import os
+          from urllib.parse import urlsplit
+
+          url = os.environ.get("DATABASE_URL", "").strip()
+          print("::add-mask::" + url)
+          if not url:
+              raise SystemExit("GitHub secret PRODUCTION_DATABASE_URL is not configured")
+          parsed = urlsplit(url)
+          host = (parsed.hostname or "").lower()
+          if not host.endswith(".supabase.com"):
+              raise SystemExit("Refusing to migrate: DATABASE_URL host is not a Supabase host")
+          if any(h in host for h in ("localhost", "127.0.0.1", "0.0.0.0")):
+              raise SystemExit("Refusing to migrate: DATABASE_URL points to a local database")
+          if "sslmode=require" not in (parsed.query or "").lower():
+              raise SystemExit(
+                  "Refusing to migrate: DATABASE_URL must include ?sslmode=require for Supabase TLS"
+              )
+          print(f"Verified Supabase target host: {host}, database: {parsed.path}")
+          PY
+          echo "Current migration revision:"
+          alembic current
+
+      - name: Apply alembic upgrade head
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+          ENVIRONMENT: production
+          SEED_DEMO_DATA: "false"
+        run: alembic upgrade head
+
+      - name: Verify final revision and record deployment details
+        env:
+          DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
+          ENVIRONMENT: production
+          SEED_DEMO_DATA: "false"
+        run: |
+          echo "Final migration revision:"
+          alembic current
+          {
+            echo "### Production migration completed"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Triggered by: @$GITHUB_ACTOR"
+            echo "- Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "- Migration direction: \`alembic upgrade head\` only (no downgrade, no seed)"
+            echo "- Application rollback does NOT reverse database migrations."
+          } >> "$GITHUB_STEP_SUMMARY"

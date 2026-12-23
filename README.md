@@ -246,3 +246,112 @@ alembic upgrade head
 - Do not commit `.env` files or secrets.
 - Use environment variables for API URLs, DB credentials, and JWT secrets.
 - Review admin/destructive actions (delete/remove data) before use in shared environments.
+
+## CI/CD Pipeline and Deployment Guide
+
+### Observed architecture (do not duplicate deployments)
+
+This repository (`Aiyappacv/companydashboard`) deploys through an existing **single Vercel Services project** (`companydashboard-m57g`, framework preset `Services`, root `.`, Node.js `26.x`) connected to GitHub:
+
+| Service | Root | Entrypoint | Framework |
+| --- | --- | --- | --- |
+| `app` | `.` | Next.js app router | Next.js |
+| `backend` | `backend` | `app.main:app` | FastAPI |
+
+`vercel.json` rewrites `/api` and `/api/(.*)` to the `backend` service and everything else to `app`, so the frontend uses the same-origin `/api/v1` base in production. The GitHub Actions workflows below **do not run `vercel deploy`**; Vercel's existing GitHub integration remains the sole deployment mechanism for both services.
+
+- Production URL: `https://companydashboard-m57g.vercel.app`
+- Production database: Supabase PostgreSQL (`*.pooler.supabase.com`), configured as Vercel's `DATABASE_URL`
+- Production branch: `main` (the only remote branch at the time of setup)
+- Migrations: Alembic under `backend/alembic/versions/` (single linear head)
+
+### Pipeline architecture
+
+```mermaid
+flowchart TD
+  DEV[Developer push / PR] --> GH[GitHub Actions: CI]
+  GH --> FE[frontend-ci<br/>npm ci · ESLint · tsc · next build · npm audit]
+  GH --> BE[backend-ci<br/>Python 3.11 · pytest on ephemeral Postgres<br/>Alembic heads + offline SQL · config/secret checks]
+  FE --> GATE[CI Gate required check]
+  BE --> GATE
+  GATE -- success + Vercel Required Checks --> VERCEL[Vercel Services Git integration]
+  VERCEL --> PREVIEW[PR / development preview deployments]
+  VERCEL --> PROD[main -> Production: app + backend services]
+  GATE -- approval required --> MIG[Manual workflow: Production Database Migration<br/>production-migrations environment]
+  MIG --> SUPA[(Supabase PostgreSQL<br/>alembic upgrade head)]
+```
+
+### Branch strategy
+
+| Branch | Purpose |
+| --- | --- |
+| `main` | Production-ready code; Vercel production deployments |
+| `development` | Integration/staging; Vercel preview deployments (create manually; does not exist yet) |
+| `feature/*` | New features; PR into `development` |
+| `bugfix/*` | Bug fixes; PR into `development` |
+
+Promotion flow: `feature/*` / `bugfix/*` → PR to `development` → CI Gate → preview validation → PR `development` → `main` → CI Gate → Vercel production deployment. Branch creation and promotion are manual; no workflow creates branches or pushes commits.
+
+### GitHub Actions workflows
+
+| File | Trigger | What it does |
+| --- | --- | --- |
+| `.github/workflows/ci.yml` | PRs to `main`/`development`; pushes to `main`, `development`, `feature/**`, `bugfix/**`; manual dispatch | `frontend-ci` (Node 26, `npm ci`, ESLint, `npx tsc --noEmit`, `npm run build`, non-blocking `npm audit`), `backend-ci` (Python 3.11, compile/import check, full `pytest` against a disposable `postgres:16-alpine` service with Alembic migrations + test fixture, `pip check`, non-blocking `pip-audit`, Alembic head/history/offline SQL/destructive-statement checks, YAML + `vercel.json` + secret hygiene checks), and `ci-gate` (fails unless both jobs pass; print commit SHA). |
+| `.github/workflows/production-migration.yml` | Manual `workflow_dispatch` only | Protected `production-migrations` environment; requires typing `supabase-production` and confirming backup/recovery; verifies single expected Alembic head and non-destructive offline SQL; validates Supabase host + TLS; runs `alembic current` then `alembic upgrade head` once (concurrency locked, no parallel runs); no seed scripts and no downgrades. |
+
+`CI Gate` is the single required status check to configure in GitHub branch protection and Vercel Required Checks. Vulnerability audits are reported in the job summary without blocking deployment on pre-existing advisories; all lint, type, build, syntax, import, pytest, Alembic, and configuration checks are blocking.
+
+### Required GitHub Secrets and Environment configuration
+
+| Location | Name | Value / purpose |
+| --- | --- | --- |
+| Repository secret | `PRODUCTION_DATABASE_URL` | Supabase PostgreSQL URL for the controlled migration workflow **only**, including `?sslmode=require` (append `?sslmode=require` or `&sslmode=require` if copying from Vercel). Never printed in logs. |
+| GitHub Environment `production-migrations` | Required reviewers | Assign 1–2 maintainers; restrict deployment branches to `main`. This enforces manual approval before `alembic upgrade head`. |
+
+CI does not need production secrets: `backend-ci` uses a disposable service-container database with CI-only dummy credentials.
+
+### Required Vercel environment variables (`companydashboard-m57g`)
+
+Already present for **Production** (verified by name only, values never exposed here):
+
+| Variable | Scope | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | Production (required) | Supabase URL; plain `postgres://` / `postgresql://` is normalized by the backend to psycopg v3. Add a dedicated preview database URL for **Preview** if preview deployments need data. |
+| `JWT_SECRET` | Production, Preview | Strong production secret; separate value for preview. |
+| `CORS_ORIGINS` | Production | Include `https://companydashboard-m57g.vercel.app` (plus any custom domain). |
+| `ENVIRONMENT` | Production | `production` (disables local DB fallback and local bootstrap DDL). |
+| `NEXT_PUBLIC_API_URL` | Production | `/api/v1` (same-origin via Vercel Services rewrites; no private credentials). |
+| `SEED_DEMO_DATA` | Production, Preview | `false` in production; never seed demo users in production. |
+
+### Exact GitHub setup instructions (one-time manual steps)
+
+1. **Branch protection for `main`:** GitHub → Settings → Branches → Add rule for `main` → require a pull request before merging (block direct pushes) → require status checks to pass → select `CI Gate` → optionally require review approval.
+2. **Prevent failed CI from deploying:** Vercel → `companydashboard-m57g` → Settings → Git → enable required checks / ignore invalid commits for `CI Gate`, and keep `main` as the Production branch. Also enable deployment queuing / prevent overlapping production deployments.
+3. **Preview branch:** Create `development` from `main` and set it as the preview branch in Vercel Git settings if you want branch previews in addition to PR previews.
+4. **Migration secret:** Add repository secret `PRODUCTION_DATABASE_URL` pointing to the Supabase production database with `?sslmode=require`.
+5. **Protected environment:** GitHub → Settings → Environments → New environment `production-migrations` → add required reviewers and restrict deployments to `main`.
+6. **Confirm Preview env:** Add a separate `DATABASE_URL` for Vercel Preview (a non-production Supabase or preview database) if preview deployments must render live data.
+
+### Preview and production deployment instructions
+
+- **Preview:** Open a PR against `development` or `main`, or push to `development`/`feature/*`/`bugfix/*`. CI runs; Vercel automatically creates a preview deployment for the PR/branch with Preview environment variables.
+- **Production:** Merge an approved PR into `main` after `CI Gate` passes. Vercel's GitHub integration builds one Services deployment containing `app` and `backend`. Identify the deployed commit via the Vercel deployment's `git-main` alias, `VERCEL_GIT_COMMIT_SHA`, and the `CI Gate` job summary (`Commit: <sha>`).
+- **Schema changes:** Deploy code and migrations separately. If a release adds an Alembic migration, take a Supabase backup, then run **Actions → Production Database Migration (Manual Approval) → Run workflow** with `target=supabase-production`, `backup_verified=yes`, and the current single head as `expected_head`. Approve in the `production-migrations` environment. Never run `alembic downgrade`, seed scripts, or `create_all` against production.
+
+### Troubleshooting failed workflows
+
+| Symptom | Check |
+| --- | --- |
+| `Frontend CI` fails | Read ESLint / `tsc --noEmit` / `next build` step logs; fix code (do not disable rules or skip checks). |
+| `Backend CI` fails on pytest | Reproduce with `cd backend && python -m pytest -q -rs` against a local/ephemeral Postgres after `alembic upgrade head` and `python -m tests.ci_bootstrap`. |
+| Alembic "Expected one migration head" | Multiple `down_revision` chains: merge branches into one linear head; never edit existing revisions. |
+| Destructive SQL check fails | Review the newly added migration; avoid `DROP TABLE`, `TRUNCATE`, or `DELETE FROM` in upgrades. |
+| Migration workflow refuses target DB | `PRODUCTION_DATABASE_URL` must point to `*.supabase.com` and include `sslmode=require`; do not print or paste credentials into logs. |
+| Vercel deploys despite failed CI | Enable Vercel Required Checks / Ignore Invalid Commits for `CI Gate` and enforce branch protection on `main`. |
+
+### Rollback
+
+1. **Application:** In Vercel → Deployments → select the last known-good production deployment → **Rollback / Promote to Production**. This restores the previously built `app` + `backend` services together.
+2. **Database:** Application rollback **does not reverse Alembic migrations**. If a migration must be undone, restore from a verified Supabase backup or perform a separately reviewed `alembic downgrade` under the `production-migrations` approval process.
+
+See [docs/DEPLOYMENT_CHECKLIST.md](docs/DEPLOYMENT_CHECKLIST.md) for the operational release checklist.

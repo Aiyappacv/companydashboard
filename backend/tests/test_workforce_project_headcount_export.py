@@ -35,8 +35,15 @@ def test_project_headcount_export_includes_total_row() -> None:
     sheet = workbook.active
     total_row = sheet.max_row
 
-    assert sheet.cell(row=1, column=1).value == "Project Name"
-    assert sheet.cell(row=total_row, column=1).value == "Total"
-    assert sheet.cell(row=total_row, column=2).value == overview["totalHeadcount"]
+    headers = [cell.value for cell in sheet[1]]
+    assert headers[0] == "S.No."
+    assert headers[1] == "Project Name"
+    headcount_col = next(
+        idx for idx, header in enumerate(headers, start=1)
+        if isinstance(header, str) and header.startswith("Head Count")
+    )
+
+    assert sheet.cell(row=total_row, column=2).value == "Total"
+    assert sheet.cell(row=total_row, column=headcount_col).value == overview["totalHeadcount"]
     assert overview["totalHeadcount"] == sum(int(row.get("headCount") or 0) for row in overview["items"])
-    assert sheet.cell(row=total_row, column=2).font.bold is True
+    assert sheet.cell(row=total_row, column=headcount_col).font.bold is True

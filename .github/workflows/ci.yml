@@ -1,0 +1,269 @@
+name: CI
+
+# Single Vercel Services project (companydashboard-m57g) deploys both the
+# Next.js `app` service and FastAPI `backend` service from this repository.
+# Vercel's existing GitHub integration handles previews and production
+# deployments; this workflow provides the required checks and safety gates.
+
+on:
+  pull_request:
+    branches: [main, development]
+  push:
+    branches: [main, development, "feature/**", "bugfix/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  NODE_VERSION: "26"
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  frontend-ci:
+    name: Frontend CI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js (matches Vercel project Node 26.x)
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Cache Next.js build output
+        uses: actions/cache@v4
+        with:
+          path: .next/cache
+          key: ${{ runner.os }}-nextjs-${{ hashFiles('package-lock.json') }}-${{ hashFiles('src/**', 'next.config.ts') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-${{ hashFiles('package-lock.json') }}-
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: TypeScript validation
+        run: npx tsc --noEmit
+
+      - name: Next.js production build
+        env:
+          # Same-origin API base used by the deployed Vercel Services project.
+          NEXT_PUBLIC_API_URL: /api/v1
+        run: npm run build
+
+      - name: Dependency vulnerability report (non-blocking)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          npm audit --omit=dev --audit-level=high 2>&1 | tee "$RUNNER_TEMP/frontend-audit.log" || true
+          {
+            echo "### Frontend dependency audit"
+            echo '```'
+            tail -n 40 "$RUNNER_TEMP/frontend-audit.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  backend-ci:
+    name: Backend CI
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci_dashboard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci_dashboard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Disposable service-container DB only; never a production or preview URL.
+      DATABASE_URL: postgresql+psycopg://ci:ci@localhost:5432/ci_dashboard
+      ENVIRONMENT: local
+      SEED_DEMO_DATA: "false"
+      SEED_SUPERUSER_EMAIL: ananya.rao@fallkm.tech
+      SEED_SUPERUSER_PASSWORD: CI-Only-Dummy-Password!2026
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python (matches pyproject.toml >=3.11)
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Python syntax and import validation
+        run: |
+          python -m compileall -q app alembic tests
+          python -c "import app.main, app.models, app.db.base; print('FastAPI app and models import OK')"
+
+      - name: Validate Alembic heads and history
+        run: |
+          python - <<'PY'
+          from alembic.config import Config
+          from alembic.script import ScriptDirectory
+
+          scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+          heads = scripts.get_heads()
+          if len(heads) != 1:
+              raise SystemExit(f"Expected one migration head, found {len(heads)}: {heads}")
+
+          children: dict[str, list[str]] = {}
+          for rev in scripts.walk_revisions():
+              parents = rev.down_revision
+              if isinstance(parents, str):
+                  parents = [parents]
+              elif not parents:
+                  parents = []
+              for parent in parents:
+                  children.setdefault(parent, []).append(rev.revision)
+
+          forks = {parent: kids for parent, kids in children.items() if len(kids) > 1}
+          if forks:
+              raise SystemExit(f"Migration branch conflict detected: {forks}")
+          print(f"Single linear migration head: {heads[0]}")
+          PY
+          alembic history | head -n 30
+
+      - name: Generate offline migration SQL and check for destructive statements
+        run: |
+          alembic upgrade head --sql > "$RUNNER_TEMP/migration_upgrade.sql"
+          python - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          sql = pathlib.Path(os.environ["RUNNER_TEMP"], "migration_upgrade.sql").read_text()
+          destructive = re.findall(r"(?im)^\s*(DROP\s+TABLE|TRUNCATE|DELETE\s+FROM)\b", sql)
+          if destructive:
+              raise SystemExit(
+                  "Destructive statement(s) found in Alembic upgrade SQL: "
+                  + ", ".join(sorted(set(destructive)))
+              )
+          print("Offline Alembic upgrade SQL generated; no destructive statements found")
+          PY
+
+      - name: Apply migrations to ephemeral CI database
+        run: |
+          for _ in $(seq 1 30); do
+            if pg_isready -h localhost -p 5432 -U ci -d ci_dashboard >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          pg_isready -h localhost -p 5432 -U ci -d ci_dashboard
+          alembic upgrade head
+          python -m tests.ci_bootstrap
+
+      - name: Run pytest suite
+        env:
+          SEED_DEMO_DATA: "false"
+        run: python -m pytest -q -rs
+
+      - name: Verify installed dependency consistency
+        run: python -m pip check
+
+      - name: Dependency vulnerability report (non-blocking)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python -m pip install pip-audit
+          python -m pip-audit -r requirements.txt 2>&1 | tee "$RUNNER_TEMP/backend-audit.log" || true
+          {
+            echo "### Backend dependency audit"
+            echo '```'
+            tail -n 40 "$RUNNER_TEMP/backend-audit.log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Workflow YAML, Vercel config and secret hygiene checks
+        working-directory: .
+        run: |
+          python - <<'PY'
+          import glob
+          import json
+          import pathlib
+          import re
+          import subprocess
+
+          import yaml
+
+          workflows = glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml")
+          if not workflows:
+              raise SystemExit("No GitHub Actions workflow files found")
+          for path in workflows:
+              parsed = yaml.safe_load(pathlib.Path(path).read_text())
+              if not isinstance(parsed, dict) or "jobs" not in parsed or not ("on" in parsed or True in parsed):
+                  raise SystemExit(f"Invalid workflow YAML: {path}")
+
+          vercel = json.loads(pathlib.Path("vercel.json").read_text())
+          services = vercel.get("services", {})
+          assert set(services) == {"app", "backend"}, "Vercel services must remain app and backend"
+          assert services["app"].get("root") == "."
+          assert services["backend"].get("root") == "backend"
+          assert services["backend"].get("entrypoint") == "app.main:app"
+          assert any(r.get("source") == "/api/(.*)" for r in vercel.get("rewrites", []))
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          blocked = {".env", ".env.local", "backend/.env", "backend/.env.local"}
+          leaked_env = [p for p in tracked if p in blocked]
+          if leaked_env:
+              raise SystemExit(f"Tracked environment files are forbidden: {leaked_env}")
+
+          secret_like = re.compile(
+              r"(postgres(?:ql)?://[^\s/]+:[^@\s]+@|eyJ[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,})",
+              re.IGNORECASE,
+          )
+          config_files = workflows + ["vercel.json"]
+          hits = [p for p in config_files if secret_like.search(pathlib.Path(p).read_text())]
+          if hits:
+              raise SystemExit(f"Potential secret in tracked configuration: {hits}")
+
+          print("Workflow YAML, Vercel Services config, and secret hygiene checks passed")
+          PY
+
+  ci-gate:
+    name: CI Gate
+    needs: [frontend-ci, backend-ci]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce both frontend and backend checks
+        env:
+          FRONTEND_RESULT: ${{ needs.frontend-ci.result }}
+          BACKEND_RESULT: ${{ needs.backend-ci.result }}
+        run: |
+          {
+            echo "### CI Gate"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Frontend CI: $FRONTEND_RESULT"
+            echo "- Backend CI: $BACKEND_RESULT"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$FRONTEND_RESULT" != "success" ] || [ "$BACKEND_RESULT" != "success" ]; then
+            echo "::error::CI Gate failed (frontend=$FRONTEND_RESULT, backend=$BACKEND_RESULT)"
+            exit 1
+          fi
+          echo "CI Gate passed."

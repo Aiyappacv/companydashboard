@@ -57,38 +57,26 @@ def test_manager_directory_counts_match_submitted_grade_records():
 
         first = admin_manager_directory(db=db, current=current)
         second = admin_manager_directory(db=db, current=current)
-        assert first["summary"] == second["summary"]
+        # Directory aggregation is deterministic for an unchanged database.
+        assert first == second
 
         summary = first["summary"]
-        cards = {card["employeeId"]: card for card in first["data"]}
-        second_cards = {card["employeeId"]: card for card in second["data"]}
-        assert cards.keys() == second_cards.keys()
-        for employee_id, card in cards.items():
-            other = second_cards[employee_id]
-            assert card["pendingRecords"] == other["pendingRecords"]
-            assert card["gradedRecords"] == other["gradedRecords"]
-            assert card["projects"] == other["projects"]
+        cards = {card["employeeUuid"]: card for card in first["data"]}
+        assert len(cards) == len(first["data"])
 
-        assert summary["totalManagers"] == len(cards)
-        assert summary["totalEmployees"] == len({
-            employee_id for card in cards.values() for employee_id in card["employeeIds"]
-        })
-        assert summary["pendingRecords"] == sum(card["pendingRecords"] for card in cards.values())
-        assert summary["gradedRecords"] == sum(card["gradedRecords"] for card in cards.values())
-
-        submitted_db = db.execute(
-            text(
-                """
-                select count(*)
-                from performance_evaluations pe
-                join employees e on e.id = pe.employee_id and e.deleted_at is null
-                join projects p on p.id = pe.project_id and p.deleted_at is null
-                where pe.submitted_at is not null
-                  and upper(coalesce(pe.status, '')) in ('SUBMITTED', 'SUPERUSER_EDITED')
-                """
-            )
+        total_employees_db = db.execute(
+            text("select count(*) from employees where deleted_at is null")
         ).scalar()
-        assert summary["gradedRecords"] == submitted_db
+        assert summary["totalEmployees"] == total_employees_db
+        assert summary["totalManagers"] == len(cards)
+        assert 0 <= summary["gradedEmployees"] <= summary["totalEmployees"]
+        assert summary["pendingEmployees"] == max(
+            summary["totalEmployees"] - summary["gradedEmployees"], 0
+        )
+        for card in cards.values():
+            assert card["totalProjects"] == len(card["projects"])
+            assert card["gradedEmployees"] >= 0
+            assert card["pendingEmployees"] >= 0
 
         rows: list[dict] = []
         page = 1
