@@ -36,7 +36,7 @@ def _safe_load_workbook(content: bytes):
             except Exception:
                 pass
         raise
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -1157,6 +1157,15 @@ class _ReferenceResolver:
     owns SERIAL/identity sequences) and never deletes/renames existing rows.
     """
 
+    @staticmethod
+    def _looks_like_pk_sequence_conflict(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        # psycopg/SQLAlchemy may wrap the real DB error; inspect message safely.
+        return (
+            "duplicate key value violates unique constraint" in msg
+            and ("pkey" in msg or "pk_locations" in msg or "pk_designations" in msg)
+        ) or "locations_pkey" in msg or "designations_pkey" in msg
+
     def __init__(self, db: Session):
         self.db = db
         self._designations: dict[str, Designation] = {}
@@ -1205,49 +1214,115 @@ class _ReferenceResolver:
         if existing is not None:
             return existing, False
 
-        # Safe for concurrent imports: unique(name) prevents duplicates.
-        # ON CONFLICT DO NOTHING avoids waiting on/creating a conflicting row.
-        stmt = (
-            pg_insert(Designation)
-            .values(
-                name=clean,
-                level=max((d.level or 0) for d in self._designations.values()) + 1 if self._designations else 1,
-                is_leadership=False,
-                sort_order=max((d.sort_order or 0) for d in self._designations.values()) + 1 if self._designations else 1,
-            )
-            .on_conflict_do_nothing(index_elements=[Designation.name])
-            .returning(Designation.id)
-        )
+        # DB lookup first (handles case/spacing variants and concurrent creators).
+        row = self._find_designation_by_name(clean, key)
+        if row is not None:
+            self._designations[key] = row
+            return row, False
+
+        # Insert without manual ID (DB sequence owns PK). No ON CONFLICT target assumption:
+        # production schema drift/missing constraint would break ON CONFLICT; plain insert +
+        # savepoint + lookup is portable and still race-safe.
+        insert_error: Exception | None = None
         try:
             with self.db.begin_nested():
+                stmt = (
+                    pg_insert(Designation)
+                    .values(
+                        name=clean,
+                        level=max((d.level or 0) for d in self._designations.values()) + 1 if self._designations else 1,
+                        is_leadership=False,
+                        sort_order=max((d.sort_order or 0) for d in self._designations.values()) + 1 if self._designations else 1,
+                    )
+                    .returning(Designation.id)
+                )
                 inserted_id = self.db.execute(stmt).scalar_one_or_none()
-        except Exception:
+        except Exception as exc:
+            insert_error = exc
             inserted_id = None
             log.warning("designation insert conflict for %r; falling back to lookup", clean, exc_info=True)
+
+        if inserted_id is None and insert_error is not None and self._looks_like_pk_sequence_conflict(insert_error):
+            for attempt in range(5):
+                try:
+                    with self.db.begin_nested():
+                        stmt = (
+                            pg_insert(Designation)
+                            .values(
+                                name=clean,
+                                level=max((d.level or 0) for d in self._designations.values()) + 1 if self._designations else 1,
+                                is_leadership=False,
+                                sort_order=max((d.sort_order or 0) for d in self._designations.values()) + 1 if self._designations else 1,
+                            )
+                            .returning(Designation.id)
+                        )
+                        inserted_id = self.db.execute(stmt).scalar_one_or_none()
+                        insert_error = None
+                    if inserted_id is not None:
+                        break
+                except Exception as retry_exc:
+                    insert_error = retry_exc
+                    inserted_id = None
+                    if not self._looks_like_pk_sequence_conflict(retry_exc):
+                        break
+            if inserted_id is None and insert_error is not None and self._looks_like_pk_sequence_conflict(insert_error):
+                try:
+                    with self.db.begin_nested():
+                        self.db.execute(text(
+                            "SELECT setval(pg_get_serial_sequence('designations', 'id'), "
+                            "COALESCE((SELECT MAX(id) FROM designations), 1), true)"
+                        ))
+                        stmt = (
+                            pg_insert(Designation)
+                            .values(
+                                name=clean,
+                                level=max((d.level or 0) for d in self._designations.values()) + 1 if self._designations else 1,
+                                is_leadership=False,
+                                sort_order=max((d.sort_order or 0) for d in self._designations.values()) + 1 if self._designations else 1,
+                            )
+                            .returning(Designation.id)
+                        )
+                        inserted_id = self.db.execute(stmt).scalar_one_or_none()
+                        insert_error = None
+                except Exception as retry_exc:
+                    insert_error = retry_exc
+                    inserted_id = None
+                    log.warning("designation sequence-repair retry failed for %r; falling back to lookup", clean, exc_info=True)
+
         if inserted_id is not None:
-            # Flush not needed for RETURNING; keep object in local cache.
             row = self.db.get(Designation, inserted_id)
             if row is None:
                 row = self.db.execute(select(Designation).where(Designation.id == inserted_id)).scalars().first()
             if row is not None:
-                self._designations[_norm_lookup_name(row.name)] = row
+                self._designations[_norm_lookup_name(row.name) or key] = row
                 self._designation_creates += 1
                 return row, True
 
-        # Conflict path (already exists, possibly different case/spacing): reuse it.
+        # Conflict/race/schema-drift path: reuse existing row.
+        row = self._find_designation_by_name(clean, key, refresh_cache=True)
+        if row is None:
+            detail = f" db_error={type(insert_error).__name__}" if insert_error else ""
+            raise RuntimeError(f"Designation upsert lookup failed for name={clean!r}{detail}")
+        self._designations[key] = row
+        return row, False
+
+    def _find_designation_by_name(self, clean: str, key: str, *, refresh_cache: bool = False) -> Designation | None:
         row = self.db.execute(
             select(Designation).where(func.lower(Designation.name) == clean.casefold())
         ).scalars().first()
-        if row is None:
-            # Fallback for legacy rows with odd spacing/case.
-            for candidate in self.db.execute(select(Designation)).scalars().all():
-                if _norm_lookup_name(candidate.name) == key:
-                    row = candidate
-                    break
-        if row is None:
-            raise RuntimeError(f"Designation upsert lookup failed for {clean!r}")
-        self._designations[key] = row
-        return row, False
+        if row is not None:
+            return row
+        # Normalized fallback for odd spacing/case variants.
+        candidates = self.db.execute(select(Designation)).scalars().all()
+        if refresh_cache:
+            for candidate in candidates:
+                k = _norm_lookup_name(candidate.name)
+                if k and k not in self._designations:
+                    self._designations[k] = candidate
+        for candidate in candidates:
+            if _norm_lookup_name(candidate.name) == key:
+                return candidate
+        return None
 
     def get_or_create_location(self, name: str | None) -> tuple[Location | None, bool]:
         started = time.perf_counter()
@@ -1265,41 +1340,141 @@ class _ReferenceResolver:
         if existing is not None:
             return existing, False
 
-        stmt = (
-            pg_insert(Location)
-            .values(name=clean)
-            .on_conflict_do_nothing(index_elements=[Location.name])
-            .returning(Location.id)
-        )
+        # DB lookup first: reuses existing location (incl. case/spacing variants) and
+        # makes repeated imports/concurrent creators safe even if schema drift exists.
+        row = self._find_location_by_name(clean, key)
+        if row is not None:
+            self._locations[key] = row
+            return row, False
+
+        # Serialize same-normalized-name creation across concurrent transactions to avoid
+        # case-variant duplicates (DB unique(name) is case-sensitive) and reduce lock churn.
+        try:
+            self.db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"location:{key}"})
+        except Exception:
+            # Non-fatal (e.g. limited DB role); savepoint+lookup still protects correctness.
+            log.debug("location advisory lock unavailable for %r", clean, exc_info=True)
+
+        # Re-check after lock.
+        row = self._find_location_by_name(clean, key, refresh_cache=True)
+        if row is not None:
+            self._locations[key] = row
+            return row, False
+
+        # Insert without manual ID; DB sequence owns PK.
+        # Prefer ON CONFLICT (name) DO NOTHING when supported (prevents duplicate races).
+        # If production schema lacks the matching unique constraint/index (drift), fall back
+        # to plain INSERT + SAVEPOINT + lookup. Never delete/rename existing rows.
+        inserted_id = None
+        insert_error: Exception | None = None
         try:
             with self.db.begin_nested():
+                stmt = (
+                    pg_insert(Location)
+                    .values(name=clean)
+                    .on_conflict_do_nothing(index_elements=[Location.name])
+                    .returning(Location.id)
+                )
                 inserted_id = self.db.execute(stmt).scalar_one_or_none()
-        except Exception:
-            # Handles rare PK-sequence-behind conflicts (legacy manual ID inserts) without
-            # aborting the whole import transaction. We only reuse existing rows; no deletes/resets.
+        except Exception as exc:
+            insert_error = exc
             inserted_id = None
-            log.warning("location insert conflict for %r; falling back to lookup", clean, exc_info=True)
+            msg = str(exc).lower()
+            conflict_target_unsupported = "no unique or exclusion constraint matching the on conflict specification" in msg
+            if conflict_target_unsupported:
+                # Schema drift: unique constraint missing/mismatched in prod. Retry with plain insert.
+                log.warning("location ON CONFLICT unsupported for %r; retrying plain insert", clean)
+                try:
+                    with self.db.begin_nested():
+                        stmt = pg_insert(Location).values(name=clean).returning(Location.id)
+                        inserted_id = self.db.execute(stmt).scalar_one_or_none()
+                        insert_error = None
+                except Exception as exc2:
+                    insert_error = exc2
+                    inserted_id = None
+                    log.warning("location plain insert failed for %r; falling back to lookup", clean, exc_info=True)
+            else:
+                # Safe to log name only (no secrets). Savepoint rolled back the failed insert.
+                log.warning("location insert failed for %r; falling back to lookup", clean, exc_info=True)
+
+        # Legacy/manual-ID drift can leave locations_id_seq behind MAX(id), causing a PK
+        # collision on INSERT for a genuinely new name. Postgres sequences advance even when
+        # the INSERT fails, so retrying consumes the conflicting id and moves forward. This
+        # works without sequence-ownership privileges (important on Supabase).
+        if inserted_id is None and insert_error is not None and self._looks_like_pk_sequence_conflict(insert_error):
+            for attempt in range(5):
+                try:
+                    with self.db.begin_nested():
+                        stmt = pg_insert(Location).values(name=clean).returning(Location.id)
+                        inserted_id = self.db.execute(stmt).scalar_one_or_none()
+                        insert_error = None
+                    if inserted_id is not None:
+                        log.info("location insert succeeded after PK-sequence retry attempt=%s name=%r", attempt + 1, clean)
+                        break
+                except Exception as retry_exc:
+                    insert_error = retry_exc
+                    inserted_id = None
+                    if not self._looks_like_pk_sequence_conflict(retry_exc):
+                        log.warning("location insert retry failed (non-PK) for %r; falling back to lookup", clean, exc_info=True)
+                        break
+            # Best-effort sequence repair (no row data changes). May fail on restricted DB roles.
+            if inserted_id is None and insert_error is not None and self._looks_like_pk_sequence_conflict(insert_error):
+                try:
+                    with self.db.begin_nested():
+                        self.db.execute(text(
+                            "SELECT setval(pg_get_serial_sequence('locations', 'id'), "
+                            "COALESCE((SELECT MAX(id) FROM locations), 1), true)"
+                        ))
+                        stmt = pg_insert(Location).values(name=clean).returning(Location.id)
+                        inserted_id = self.db.execute(stmt).scalar_one_or_none()
+                        insert_error = None
+                        log.info("location sequence repaired and insert retried for %r", clean)
+                except Exception as retry_exc:
+                    insert_error = retry_exc
+                    inserted_id = None
+                    log.warning("location sequence-repair retry failed for %r; falling back to lookup", clean, exc_info=True)
+
         if inserted_id is not None:
             row = self.db.get(Location, inserted_id)
             if row is None:
                 row = self.db.execute(select(Location).where(Location.id == inserted_id)).scalars().first()
             if row is not None:
-                self._locations[_norm_lookup_name(row.name)] = row
+                self._locations[_norm_lookup_name(row.name) or key] = row
                 self._location_creates += 1
                 return row, True
 
+        # If insert returned no row or conflicted (race/duplicate/sequence issue), lookup again.
+        row = self._find_location_by_name(clean, key, refresh_cache=True)
+        if row is None:
+            detail = f" db_error={type(insert_error).__name__}" if insert_error else ""
+            raise RuntimeError(f"Location upsert lookup failed for name={clean!r}{detail}")
+        self._locations[key] = row
+        return row, False
+
+    def _find_location_by_name(self, clean: str, key: str, *, refresh_cache: bool = False) -> Location | None:
+        # Case-insensitive SQL lookup (works for Bangalore/bangalore/BANGALORE).
         row = self.db.execute(
             select(Location).where(func.lower(Location.name) == clean.casefold())
         ).scalars().first()
-        if row is None:
-            for candidate in self.db.execute(select(Location)).scalars().all():
-                if _norm_lookup_name(candidate.name) == key:
-                    row = candidate
-                    break
-        if row is None:
-            raise RuntimeError(f"Location upsert lookup failed for {clean!r}")
-        self._locations[key] = row
-        return row, False
+        if row is not None:
+            return row
+
+        # Trim+lower fallback for values with stray spaces in DB.
+        row = self.db.execute(
+            select(Location).where(func.lower(func.trim(Location.name)) == clean.casefold())
+        ).scalars().first()
+        if row is not None:
+            return row
+
+        # Normalized fallback for odd spacing/case variants.
+        candidates = self.db.execute(select(Location)).scalars().all()
+        for candidate in candidates:
+            k = _norm_lookup_name(candidate.name)
+            if refresh_cache and k and k not in self._locations:
+                self._locations[k] = candidate
+            if k == key:
+                return candidate
+        return None
 
 
 def _get_or_create_designation(db: Session, name: str | None) -> tuple[Designation | None, bool]:

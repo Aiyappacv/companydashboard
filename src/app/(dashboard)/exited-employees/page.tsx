@@ -229,6 +229,10 @@ export default function ExitedEmployeesPage() {
   const [deleteMode, setDeleteMode] = React.useState<"ids" | "filtered">("ids");
   const [deleteConfirmText, setDeleteConfirmText] = React.useState("");
   const [deleting, setDeleting] = React.useState(false);
+  const [deleteAllOpen, setDeleteAllOpen] = React.useState(false);
+  const [deleteAllConfirmText, setDeleteAllConfirmText] = React.useState("");
+  const [deleteAllExpectedCount, setDeleteAllExpectedCount] = React.useState<number>(0);
+  const [deletingAll, setDeletingAll] = React.useState(false);
 
   const clearSelection = React.useCallback(() => setSelectedEmpIds(new Set()), []);
   const resetPageAndClearSelection = React.useCallback(() => {
@@ -298,7 +302,10 @@ export default function ExitedEmployeesPage() {
   const allOnPageSelected = rows.length > 0 && selectedOnPageCount === rows.length;
   const someOnPageSelected = selectedOnPageCount > 0 && !allOnPageSelected;
   const selectedCount = selectedEmpIds.size;
+  const isAdminRole = isSuperuser || (user?.role || "").toUpperCase() === "ADMIN";
+  // Existing selected-delete UI was Superuser-gated; keep it. Delete-all endpoint allows Admin+permission too.
   const canDelete = isSuperuser && hasPermission("exited_employees.delete") && hasPermission("employees.delete");
+  const canDeleteAll = isAdminRole && hasPermission("exited_employees.delete");
 
   function toggleRowSelection(empId: string, checked: boolean) {
     setSelectedEmpIds((prev) => {
@@ -387,6 +394,44 @@ export default function ExitedEmployeesPage() {
       toast.error("Permanent deletion failed", { description: err instanceof Error ? err.message : String(err) });
     } finally {
       setDeleting(false);
+    }
+  }
+
+  function openDeleteAllDialog() {
+    if (!canDeleteAll) return;
+    setDeleteAllExpectedCount(summary?.total ?? total ?? 0);
+    setDeleteAllConfirmText("");
+    setDeleteAllOpen(true);
+  }
+
+  async function confirmPermanentDeleteAll() {
+    if (!canDeleteAll) return;
+    if (deleteAllConfirmText.trim() !== "DELETE ALL EXITED DATA") {
+      toast.error("Type DELETE ALL EXITED DATA to confirm permanent deletion.");
+      return;
+    }
+    setDeletingAll(true);
+    try {
+      const res = await apiFetch<{ data: { deletedCount: number } }>("/exited-employees/permanent-delete-all", {
+        method: "POST",
+        body: JSON.stringify({
+          confirmation: "DELETE ALL EXITED DATA",
+          expectedCount: deleteAllExpectedCount,
+        }),
+      });
+      const count = res.data?.deletedCount ?? 0;
+      toast.success("All exited employee data has been permanently deleted.", {
+        description: `${count} record${count === 1 ? "" : "s"} removed from the database.`,
+      });
+      setDeleteAllOpen(false);
+      setDeleteAllConfirmText("");
+      setSelectedEmpIds(new Set());
+      table.setPage(1);
+      await Promise.all([load(), loadHistory()]);
+    } catch (err) {
+      toast.error("Permanent deletion failed", { description: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setDeletingAll(false);
     }
   }
 
@@ -542,10 +587,22 @@ export default function ExitedEmployeesPage() {
                 variant="destructive"
                 size="sm"
                 onClick={() => openDeleteDialog("ids")}
-                disabled={selectedCount === 0 || deleting}
+                disabled={selectedCount === 0 || deleting || deletingAll}
                 title={selectedCount === 0 ? "Select records to delete" : "Permanently delete selected records"}
               >
                 <Trash2 className="size-3.5" /> Delete Data
+              </Button>
+            ) : null}
+            {canDeleteAll ? (
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={openDeleteAllDialog}
+                disabled={deleting || deletingAll}
+                title="Permanently delete all exited employee records"
+                className="bg-red-700 text-white hover:bg-red-800"
+              >
+                <Trash2 className="size-3.5" /> Permanently Delete Exited Data
               </Button>
             ) : null}
           </div>
@@ -1143,6 +1200,82 @@ export default function ExitedEmployeesPage() {
               disabled={deleting || deleteConfirmText.trim() !== "DELETE" || (deleteMode === "filtered" ? total <= 0 : selectedCount <= 0)}
             >
               {deleting ? "Deleting…" : "Permanently Delete"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Permanent delete ALL exited employee data (separate action) */}
+      <Dialog
+        open={deleteAllOpen}
+        onOpenChange={(o) => {
+          if (deletingAll) return;
+          setDeleteAllOpen(o);
+          if (!o) setDeleteAllConfirmText("");
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Permanently Delete All Exited Employee Data?</DialogTitle>
+            <DialogDescription>
+              This action will permanently delete all exited employee records from the database. This operation cannot be undone. Active workforce records and other dashboard modules will remain unaffected.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 text-sm">
+            <div className="rounded-xl border border-danger/20 bg-danger/[0.04] px-4 py-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-danger/80">Records to be permanently deleted</div>
+              <div className="mt-1 text-2xl font-semibold tabular-nums text-danger">
+                {formatNumber(deleteAllExpectedCount)}
+                <span className="ml-2 text-sm font-medium text-danger/80">exited employee records</span>
+              </div>
+              <div className="mt-2 text-[12px] leading-relaxed text-muted-foreground">
+                This deletes all exited employee records in the database (not just the current page/filter).
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-border/70 bg-muted/20 px-4 py-3 text-[12px] leading-relaxed text-foreground/90">
+              <p className="font-medium text-foreground">Warning: irreversible database deletion</p>
+              <ul className="mt-2 list-disc space-y-1 pl-4 text-muted-foreground">
+                <li>Only the exited employee table records are deleted.</li>
+                <li>Active Workforce / Workforce Dump / Grade History / Employment Movement / Projects / Users / Audit Logs remain unchanged.</li>
+                <li>Import History remains available.</li>
+                <li>This action is recorded in the Audit Log.</li>
+              </ul>
+            </div>
+
+            <div className="space-y-2">
+              <label htmlFor="delete-all-confirm-input" className="block text-[12px] font-medium text-foreground">
+                Type <span className="font-mono font-semibold text-danger">DELETE ALL EXITED DATA</span> to confirm
+              </label>
+              <Input
+                id="delete-all-confirm-input"
+                value={deleteAllConfirmText}
+                onChange={(e) => setDeleteAllConfirmText(e.target.value)}
+                placeholder="DELETE ALL EXITED DATA"
+                autoComplete="off"
+                spellCheck={false}
+                disabled={deletingAll}
+                className="font-mono"
+                aria-describedby="delete-all-confirm-help"
+              />
+              <p id="delete-all-confirm-help" className="text-[11px] text-muted-foreground">
+                The Permanently Delete button is enabled only after typing the exact phrase.
+              </p>
+            </div>
+          </div>
+
+          <DialogFooter className="gap-2 sm:justify-end">
+            <Button variant="outline" onClick={() => setDeleteAllOpen(false)} disabled={deletingAll}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => void confirmPermanentDeleteAll()}
+              disabled={deletingAll || deleteAllConfirmText.trim() !== "DELETE ALL EXITED DATA"}
+              className="bg-red-700 hover:bg-red-800"
+            >
+              {deletingAll ? "Deleting…" : "Permanently Delete"}
             </Button>
           </DialogFooter>
         </DialogContent>
