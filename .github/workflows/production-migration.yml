@@ -109,7 +109,7 @@ jobs:
           print("Generated upgrade SQL contains no DROP TABLE / TRUNCATE / DELETE FROM statements")
           PY
 
-      - name: Verify target Supabase database and current migration state
+      - name: Verify target production database and current migration state
         env:
           DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
           ENVIRONMENT: production
@@ -125,15 +125,18 @@ jobs:
               raise SystemExit("GitHub secret PRODUCTION_DATABASE_URL is not configured")
           parsed = urlsplit(url)
           host = (parsed.hostname or "").lower()
-          if not host.endswith(".supabase.com"):
-              raise SystemExit("Refusing to migrate: DATABASE_URL host is not a Supabase host")
+          allowed_host = host.endswith(".supabase.com") or host.endswith(".neon.tech")
+          if not allowed_host:
+              raise SystemExit(
+                  "Refusing to migrate: DATABASE_URL host must be a Supabase (*.supabase.com) or Neon (*.neon.tech) host"
+              )
           if any(h in host for h in ("localhost", "127.0.0.1", "0.0.0.0")):
               raise SystemExit("Refusing to migrate: DATABASE_URL points to a local database")
-          if "sslmode=require" not in (parsed.query or "").lower():
+          if "sslmode=require" not in (parsed.query or "").lower() and "sslmode=verify" not in (parsed.query or "").lower():
               raise SystemExit(
-                  "Refusing to migrate: DATABASE_URL must include ?sslmode=require for Supabase TLS"
+                  "Refusing to migrate: DATABASE_URL must include sslmode=require (or verify-full/verify-ca) for production TLS"
               )
-          print(f"Verified Supabase target host: {host}, database: {parsed.path}")
+          print(f"Verified production target host: {host}, database: {parsed.path}")
           PY
           echo "Current migration revision:"
           alembic current

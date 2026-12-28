@@ -60,7 +60,9 @@ class EmploymentMovementEvent(Base):
     updated_by_name_snapshot: Mapped[str | None] = mapped_column(String(255))
     updated_by_email_snapshot: Mapped[str | None] = mapped_column(String(255))
     source: Mapped[str] = mapped_column(String(40), nullable=False, default="manual")  # manual|employee_update|directory_import|workforce|system
-    dedupe_key: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True)
+    # Uniqueness is enforced by a partial unique index in migration 0019
+    # (uq_employment_movement_events_dedupe_key WHERE dedupe_key IS NOT NULL).
+    dedupe_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
