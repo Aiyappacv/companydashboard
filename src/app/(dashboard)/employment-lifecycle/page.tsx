@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { useAuth } from "@/components/providers/auth-provider";
 import { apiFetch, apiFetchBlob } from "@/lib/api/client";
-import { DASHBOARD_DATA_MUTATED, DASHBOARD_DATA_REFRESHED, notifyDashboardDataChanged } from "@/lib/data-events";
+import { notifyDashboardDataChanged } from "@/lib/data-events";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -306,27 +306,7 @@ export default function EmploymentLifecyclePage() {
 
   React.useEffect(() => { if (isSuperuser && tab === "admin") void Promise.resolve().then(() => loadAdmin()); }, [isSuperuser, tab, loadAdmin]);
 
-  // Realtime sync: refresh when grading/employee/project data changes in any module/user.
-  React.useEffect(() => {
-    const refreshNow = () => {
-      void load();
-      if (isSuperuser && tab === "admin") void loadAdmin();
-    };
-    const onFocus = () => { if (document.visibilityState === "visible") refreshNow(); };
-    const onVis = () => { if (document.visibilityState === "visible") refreshNow(); };
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVis);
-    window.addEventListener(DASHBOARD_DATA_MUTATED, refreshNow as EventListener);
-    window.addEventListener(DASHBOARD_DATA_REFRESHED, refreshNow as EventListener);
-    const id = window.setInterval(() => { if (document.visibilityState === "visible") refreshNow(); }, 10000);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVis);
-      window.removeEventListener(DASHBOARD_DATA_MUTATED, refreshNow as EventListener);
-      window.removeEventListener(DASHBOARD_DATA_REFRESHED, refreshNow as EventListener);
-      window.clearInterval(id);
-    };
-  }, [load, loadAdmin, isSuperuser, tab]);
+  // Data loads on mount/filter changes and after explicit user actions (submit/edit/export).
 
   function openGrade(emp: EmployeeRow, proj: ProjectRow) {
     setGradeEmployee(emp);
