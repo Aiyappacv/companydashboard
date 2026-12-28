@@ -86,9 +86,6 @@ export default function WorkforcePage() {
   const [employmentGroupExporting, setEmploymentGroupExporting] = React.useState(false);
   const EMPLOYMENT_GROUP_PAGE_SIZE = 25;
 
-  // Employee list panel state
-  const [statusPanelOpen, setStatusPanelOpen] = React.useState(false);
-
   // Notice KPI breakdown
   type NoticeRow = {
     sno: number;
@@ -139,13 +136,6 @@ export default function WorkforcePage() {
   const [noticePage, setNoticePage] = React.useState(1);
   const [noticeExporting, setNoticeExporting] = React.useState(false);
   const noticePageSize = 25;
-  const [statusSearch, setStatusSearch] = React.useState("");
-  const [statusDesignation, setStatusDesignation] = React.useState<string>("all");
-  const [statusEmploymentType, setStatusEmploymentType] = React.useState<string>("all");
-  const [statusProjectId, setStatusProjectId] = React.useState<string>("all");
-  const [statusSort, setStatusSort] = React.useState<string>("name_asc");
-  const [statusPage, setStatusPage] = React.useState(1);
-  const STATUS_PAGE_SIZE = 25;
 
   // Language breakdown state
   type LanguageBreakdownRow = { employeeCode?: string | null; employeeId: string | null; employeeName: string | null; english: string | null; multilingual: string | null; tech: string | null; designation?: string | null; projectName?: string | null; manager?: string | null; workMode?: string | null };
