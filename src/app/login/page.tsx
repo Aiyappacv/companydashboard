@@ -48,17 +48,17 @@ export default function LoginPage() {
       <main className="relative z-10 w-full max-w-[460px]">
         <div className="login-card clay-card animate-login-rise rounded-[24px] p-7 sm:p-8">
           <div className="mb-8">
-            <div className="animate-login-fade mb-7 flex h-[64px] w-full max-w-[320px] items-center overflow-hidden sm:h-[72px] sm:max-w-[360px]">
+            <div className="animate-login-fade mb-7 flex h-12 w-full max-w-[260px] items-center sm:h-14 sm:max-w-[300px]">
               {/* eslint-disable-next-line @next/next/no-img-element -- static brand logo; plain img is most reliable across local/Vercel */}
               <img
                 src={BRAND_LOGO_SRC}
                 alt={BRAND_NAME}
-                width={2172}
-                height={724}
+                width={1171}
+                height={253}
                 loading="eager"
                 decoding="async"
                 draggable={false}
-                className="block h-full w-full object-contain object-left"
+                className="block h-auto max-h-full w-auto max-w-full object-contain object-left"
               />
             </div>
             <p className="eyebrow mb-3 text-[11px] tracking-[0.22em] text-primary/80">

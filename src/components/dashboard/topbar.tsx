@@ -351,8 +351,8 @@ export function Topbar({ onOpenNav }: { onOpenNav: () => void }) {
           <Menu aria-hidden className="size-4.5" />
         </Button>
 
-        <Link href="/workforce" className="flex items-center gap-2 lg:hidden" aria-label="HAN DIGITAL home">
-          <BrandMark className="h-9 w-[180px] rounded-md px-1.5 py-0.5" />
+        <Link href="/workforce" className="flex min-w-0 items-center lg:hidden" aria-label="HAN DIGITAL home">
+          <BrandMark className="h-9 max-w-[170px] px-0.5" logoClassName="h-full w-auto max-w-full" />
         </Link>
 
         <div className="hidden items-center gap-2 md:flex">

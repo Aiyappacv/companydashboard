@@ -155,14 +155,14 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-[72px] shrink-0 items-center px-3">
+      <div className="flex h-[72px] shrink-0 items-center border-b border-border/70 px-4">
         <Link
           href="/workforce"
           onClick={onNavigate}
           className="flex min-w-0 flex-1 items-center rounded-lg focus-visible:outline-offset-4"
           aria-label="HAN DIGITAL Operations Command home"
         >
-          <BrandLockup />
+          <BrandLockup className="min-w-0" />
         </Link>
       </div>
 
