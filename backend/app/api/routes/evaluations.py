@@ -14,7 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import Session, aliased, joinedload, object_session
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session, aliased, joinedload, lazyload, object_session
 
 from app.api.deps import CurrentUser, require_permissions, require_superuser
 from app.core.time import app_today, utcnow
@@ -22,6 +23,13 @@ from app.db.session import get_db
 from app.models import AuditLog, Employee, Project, ProjectAssignment
 from app.models.enums import AuditAction, ProjectLifecycle
 from app.models.evaluations import PerformanceEvaluation, PerformanceEvaluationAudit
+from app.services.directory_projects import (
+    DirectoryProjectIndex,
+    load_directory_project_index,
+    load_headcount_end_dates,
+    normalize_directory_name,
+    sync_directory_projects,
+)
 from app.services.employment import lifecycle_for_orm_employee
 from app.services.sync import touch_sync_state
 
@@ -300,36 +308,67 @@ def _direct_reports_for_manager(db: Session, manager: Employee) -> list[Employee
     return list(by_id.values())
 
 
-def _workforce_projects_for_employee(db: Session, employee: Employee) -> list[Project]:
-    """Projects for an employee sourced from Workforce Dump (single source of truth).
-
-    Sources (in priority order, deduped):
-    - EmployeeProjectHistory slots (Project 1-5) from the employee directory/workforce dump workbook
-    - Current Project from workforce dump (Employee.lob)
-    """
+def _history_by_employee(
+    db: Session, employee_ids: list[uuid.UUID] | set[uuid.UUID]
+) -> dict[str, list[tuple[int, str | None, str | None]]]:
+    """Batch-load EmployeeProjectHistory slots (one query, no relationship loads)."""
+    ids = list(dict.fromkeys(employee_ids))
+    if not ids:
+        return {}
     from app.models import EmployeeProjectHistory
 
+    out: dict[str, list[tuple[int, str | None, str | None]]] = {}
+    rows = db.execute(
+        select(
+            EmployeeProjectHistory.employee_id,
+            EmployeeProjectHistory.slot,
+            EmployeeProjectHistory.project_id,
+            EmployeeProjectHistory.project_name_snapshot,
+            EmployeeProjectHistory.source_name_raw,
+        )
+        .where(EmployeeProjectHistory.employee_id.in_(ids))
+        .order_by(EmployeeProjectHistory.employee_id.asc(), EmployeeProjectHistory.slot.asc())
+    ).all()
+    for emp_id, slot, project_id, snapshot, raw in rows:
+        out.setdefault(str(emp_id), []).append(
+            (int(slot or 0), str(project_id) if project_id else None, (snapshot or raw or None))
+        )
+    return out
+
+
+def _resolve_history_project(
+    index: DirectoryProjectIndex, project_id: str | None, raw_name: str | None
+) -> Project | None:
+    if project_id:
+        project = index.by_id.get(project_id)
+        if project is not None:
+            return project
+    return index.get(raw_name)
+
+
+def _workforce_projects_for_employee(
+    employee: Employee,
+    *,
+    history_by_emp: dict[str, list[tuple[int, str | None, str | None]]],
+    index: DirectoryProjectIndex,
+) -> list[Project]:
+    """Projects for an employee sourced from Workforce Dump (single source of truth).
+
+    Read-only: all lookups hit the per-request project index and the batched
+    history map; no queries or writes inside the employee loop.
+    """
     out: list[Project] = []
     seen: set[str] = set()
 
-    history_rows = db.execute(
-        select(EmployeeProjectHistory)
-        .options(joinedload(EmployeeProjectHistory.project))
-        .where(EmployeeProjectHistory.employee_id == employee.id)
-        .order_by(EmployeeProjectHistory.slot.asc())
-    ).scalars().all()
-    for h in history_rows:
-        proj = h.project
-        if proj is None:
-            # Resolve by snapshot name if project link wasn't materialized.
-            proj, _ = _resolve_or_create_directory_project(db, h.project_name_snapshot or h.source_name_raw or "")
+    for _slot, project_id, name in history_by_emp.get(str(employee.id), []):
+        proj = _resolve_history_project(index, project_id, name)
         if proj and str(proj.id) not in seen and proj.deleted_at is None:
             seen.add(str(proj.id))
             out.append(proj)
 
     lob_name = (getattr(employee, "lob", None) or "").strip()
     if lob_name:
-        proj, _ = _resolve_or_create_directory_project(db, lob_name)
+        proj = index.get(lob_name)
         if proj and str(proj.id) not in seen and proj.deleted_at is None:
             seen.add(str(proj.id))
             out.append(proj)
@@ -337,58 +376,16 @@ def _workforce_projects_for_employee(db: Session, employee: Employee) -> list[Pr
     return out
 
 
-def _emp_project_rows_for_manager(db: Session, manager_id: uuid.UUID) -> list[dict[str, Any]]:
-    """Employees reporting to this manager and the projects they are handling.
-
-    Workforce Dump is the single source of truth:
-    - manager/employee relationship comes from workforce dump (Employee.manager_id / manager_name)
-    - projects come from workforce dump (EmployeeProjectHistory Project 1-5 slots + current project/lob)
-    """
-    manager = db.execute(
-        select(Employee).options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
-        .where(Employee.id == manager_id, Employee.deleted_at.is_(None))
-    ).scalar_one_or_none()
-    if not manager:
-        return []
-
-    direct_reports = _direct_reports_for_manager(db, manager)
-    if not direct_reports:
-        return []
-
+def _pairs_from_direct_reports(
+    direct_reports: list[Employee],
+    *,
+    index: DirectoryProjectIndex,
+    history_by_emp: dict[str, list[tuple[int, str | None, str | None]]],
+) -> list[dict[str, Any]]:
     seen: set[tuple[str, str]] = set()
     out: list[dict[str, Any]] = []
     for emp in direct_reports:
-        for proj in _workforce_projects_for_employee(db, emp):
-            key = (str(emp.id), str(proj.id))
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append({"employee": emp, "project": proj})
-    return out
-
-
-def _emp_project_rows_for_all_managers(db: Session) -> list[dict[str, Any]]:
-    """Superuser scope: all workforce employees who report to any manager.
-
-    Workforce Dump is the single source of truth for manager-report and project mapping.
-    """
-    direct_reports = db.execute(
-        select(Employee)
-        .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
-        .where(
-            Employee.deleted_at.is_(None),
-            or_(
-                Employee.manager_id.is_not(None),
-                and_(Employee.manager_name.is_not(None), func.trim(Employee.manager_name) != ""),
-            ),
-        )
-        .order_by(Employee.full_name.asc())
-    ).scalars().all()
-
-    seen: set[tuple[str, str]] = set()
-    out: list[dict[str, Any]] = []
-    for emp in direct_reports:
-        for proj in _workforce_projects_for_employee(db, emp):
+        for proj in _workforce_projects_for_employee(emp, history_by_emp=history_by_emp, index=index):
             key = (str(emp.id), str(proj.id))
             if key in seen:
                 continue
@@ -398,63 +395,7 @@ def _emp_project_rows_for_all_managers(db: Session) -> list[dict[str, Any]]:
 
 
 def _norm_text(s: str | None) -> str:
-    return " ".join((s or "").strip().lower().split())
-
-
-def _resolve_or_create_directory_project(db: Session, raw_name: str) -> tuple[Project | None, bool]:
-    """Resolve a Workforce Dump current-project name to a Project Register row.
-
-    If the real directory-referenced project is missing from the register, create a minimal
-    idempotent Project record (no artificial assignment, no hardcoded name) so grading can
-    reference a real FK-backed project record.
-    Returns (project, created).
-    """
-    name = " ".join((raw_name or "").strip().split())
-    norm = _norm_text(name)
-    if not norm:
-        return None, False
-    # Try normalized name / legacy_id match.
-    candidates = db.execute(select(Project).where(Project.deleted_at.is_(None))).scalars().all()
-    for p in candidates:
-        if _norm_text(getattr(p, "name", None)) == norm or _norm_text(getattr(p, "legacy_id", None)) == norm:
-            return p, False
-    existing = db.execute(select(Project).where(func.lower(func.trim(Project.name)) == norm, Project.deleted_at.is_(None))).scalar_one_or_none()
-    if existing:
-        return existing, False
-
-    slug = re.sub(r"[^a-z0-9]+", "-", norm).strip("-")[:30] or "project"
-    base_legacy = f"dir-{slug}"[:50]
-    legacy = base_legacy
-    n = 2
-    while db.execute(select(Project.id).where(Project.legacy_id == legacy)).first():
-        suffix = f"-{n}"
-        legacy = f"{base_legacy[: max(1, 50 - len(suffix))]}{suffix}"
-        n += 1
-
-    base_code = f"DIR-{re.sub(r'[^A-Z0-9]+', '', name.upper())[:12] or 'PRJ'}"
-    project_code = base_code[:24]
-    n = 2
-    while db.execute(select(Project.id).where(Project.project_code == project_code)).first():
-        suffix = f"-{n}"
-        project_code = f"{base_code[: max(1, 24 - len(suffix))]}{suffix}"
-        n += 1
-
-    now = utcnow()
-    row = Project(
-        id=uuid.uuid4(),
-        legacy_id=legacy,
-        project_code=project_code,
-        name=name,
-        lifecycle_status=ProjectLifecycle.ACTIVE,
-        project_status_raw="Active (Workforce Dump)",
-        lifecycle_classification="active",
-        last_updated_at=now,
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(row)
-    db.flush()
-    return row, True
+    return normalize_directory_name(s)
 
 
 def _project_is_current_directory_assignment(employee: Employee, project: Project) -> bool:
@@ -469,7 +410,15 @@ def _project_is_current_directory_assignment(employee: Employee, project: Projec
     return lob in {n for n in names if n}
 
 
-def _manager_can_grade_pair(db: Session, *, manager: Employee, employee: Employee, project: Project) -> bool:
+def _manager_can_grade_pair(
+    db: Session,
+    *,
+    manager: Employee,
+    employee: Employee,
+    project: Project,
+    assignment_pairs: set[tuple[str, str]] | None = None,
+    history_pairs: set[tuple[str, str]] | None = None,
+) -> bool:
     if employee.deleted_at is not None or project.deleted_at is not None:
         return False
     if not _employee_reports_to_manager(employee, manager):
@@ -481,20 +430,25 @@ def _manager_can_grade_pair(db: Session, *, manager: Employee, employee: Employe
         project.senior_manager_employee_id,
     }
     # employee must have assignment/history link to project OR be current directory assignment.
-    assigned = db.execute(
-        select(ProjectAssignment.id).where(
-            ProjectAssignment.employee_id == employee.id,
-            ProjectAssignment.project_id == project.id,
-            ProjectAssignment.deleted_at.is_(None),
-        ).limit(1)
-    ).first()
-    has_link = bool(assigned)
+    key = (str(employee.id), str(project.id))
+    if assignment_pairs is not None:
+        has_link = key in assignment_pairs
+    else:
+        has_link = bool(db.execute(
+            select(ProjectAssignment.id).where(
+                ProjectAssignment.employee_id == employee.id,
+                ProjectAssignment.project_id == project.id,
+                ProjectAssignment.deleted_at.is_(None),
+            ).limit(1)
+        ).first())
     if not has_link:
-        from app.models import EmployeeProjectHistory
-        hist = db.execute(
-            select(EmployeeProjectHistory.id).where(EmployeeProjectHistory.employee_id == employee.id, EmployeeProjectHistory.project_id == project.id).limit(1)
-        ).first()
-        has_link = bool(hist)
+        if history_pairs is not None:
+            has_link = key in history_pairs
+        else:
+            from app.models import EmployeeProjectHistory
+            has_link = bool(db.execute(
+                select(EmployeeProjectHistory.id).where(EmployeeProjectHistory.employee_id == employee.id, EmployeeProjectHistory.project_id == project.id).limit(1)
+            ).first())
     if not has_link:
         has_link = _project_is_current_directory_assignment(employee, project)
 
@@ -853,7 +807,9 @@ def _bulk_manager_directory_stats(db: Session, managers: list[Employee]) -> dict
 
     # 3) Bulk load projects (only needed ones + names referenced by LOB/history fallback via single all-active lookup).
     # Use one active-project lookup to resolve names without scanning per row.
-    projects = db.execute(select(Project).where(Project.deleted_at.is_(None))).scalars().all()
+    projects = db.execute(
+        select(Project).where(Project.deleted_at.is_(None)).options(lazyload("*"))
+    ).scalars().all()
     project_by_id = {str(p.id): p for p in projects}
     project_lookup = _build_project_lookup(projects)
 
@@ -1157,6 +1113,47 @@ def list_workforce_managers(
     return {"data": [_manager_detail(e) for e in rows if e]}
 
 
+@router.post("/manager/sync-directory-projects")
+def sync_manager_directory_projects(
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_superuser()),
+):
+    """Explicitly create missing Workforce Dump projects (never triggered by GET).
+
+    Materializes directory projects referenced by employee Current Project (lob)
+    and Project 1-5 history snapshots using atomic INSERT ... ON CONFLICT
+    handling, so concurrent syncs cannot create duplicates on
+    ``uq_projects_legacy_id``.
+    """
+    from app.models import EmployeeProjectHistory
+
+    try:
+        lob_names = db.execute(
+            select(Employee.lob).where(Employee.deleted_at.is_(None), Employee.lob.is_not(None))
+        ).scalars().all()
+        history_names = db.execute(
+            select(EmployeeProjectHistory.project_name_snapshot, EmployeeProjectHistory.source_name_raw)
+        ).all()
+        names: list[str | None] = [n for n in lob_names if n]
+        names.extend(n for row in history_names for n in row if n)
+    except OperationalError as exc:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Unable to read directory project names due to a database timeout.") from exc
+
+    try:
+        result = sync_directory_projects(names)
+    except OperationalError as exc:
+        raise HTTPException(status_code=503, detail="Directory project synchronization timed out; please retry.") from exc
+
+    try:
+        touch_sync_state(db)
+        db.commit()
+    except OperationalError as exc:
+        db.rollback()
+        log.warning("sync_manager_directory_projects sync-state update failed: %s", exc)
+    return result
+
+
 @router.get("/manager/employees")
 def manager_employee_directory(
     search: str | None = None,
@@ -1171,6 +1168,40 @@ def manager_employee_directory(
 ):
     # Superadmin/superuser default: see ALL workforce managers + their employees/projects.
     # They can optionally select a specific manager via managerEmployeeId.
+    try:
+        return _manager_employee_directory_read(
+            search=search,
+            projectId=projectId,
+            designation=designation,
+            gradingStatus=gradingStatus,
+            managerEmployeeId=managerEmployeeId,
+            page=page,
+            pageSize=pageSize,
+            db=db,
+            current=current,
+        )
+    except OperationalError as exc:
+        # Never leave the request session in a failed transaction state.
+        db.rollback()
+        log.warning("manager_employee_directory database lock/timeout: %s", exc)
+        raise HTTPException(status_code=503, detail="Employee directory is temporarily unavailable due to a database timeout.") from exc
+
+
+def _manager_employee_directory_read(
+    *,
+    search: str | None,
+    projectId: str | None,
+    designation: str | None,
+    gradingStatus: str | None,
+    managerEmployeeId: str | None,
+    page: int,
+    pageSize: int,
+    db: Session,
+    current: CurrentUser,
+) -> dict[str, Any]:
+    """Strictly read-only implementation of the manager employee directory."""
+    # Superadmin/superuser default: see ALL workforce managers + their employees/projects.
+    # They can optionally select a specific manager via managerEmployeeId.
     if _is_superuser(current) and not managerEmployeeId:
         manager = None
         is_super_all = True
@@ -1178,8 +1209,25 @@ def manager_employee_directory(
         manager = _require_manager_employee(db, current, allow_superuser_without_employee=True, manager_employee_code=managerEmployeeId)
         is_super_all = False
 
+    # Batch-load the project register and headcount end dates once per request.
+    index = load_directory_project_index(db)
+    headcount_end_by_key = load_headcount_end_dates(db)
+
     if is_super_all:
-        pairs = _emp_project_rows_for_all_managers(db)
+        direct_reports = db.execute(
+            select(Employee)
+            .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
+            .where(
+                Employee.deleted_at.is_(None),
+                or_(
+                    Employee.manager_id.is_not(None),
+                    and_(Employee.manager_name.is_not(None), func.trim(Employee.manager_name) != ""),
+                ),
+            )
+            .order_by(Employee.full_name.asc())
+        ).scalars().all()
+        history_by_emp = _history_by_employee(db, [e.id for e in direct_reports])
+        pairs = _pairs_from_direct_reports(direct_reports, index=index, history_by_emp=history_by_emp)
         eval_rows = db.execute(select(PerformanceEvaluation)).scalars().all()
         eval_by_pair = {(str(e.employee_id), str(e.project_id), str(e.manager_id)): e for e in eval_rows}
         eval_by_emp_project = {(str(e.employee_id), str(e.project_id)): e for e in eval_rows}
@@ -1203,11 +1251,14 @@ def manager_employee_directory(
                 "filters": {"projects": [], "designations": []},
                 "manager": {"employeeId": None, "employeeUuid": None, "name": current.full_name, "email": current.email, "designation": None, "managerRole": "SUPERUSER", "workMode": None},
             }
-        pairs = _emp_project_rows_for_manager(db, manager.id)
+        direct_reports = _direct_reports_for_manager(db, manager)
+        history_by_emp = _history_by_employee(db, [e.id for e in direct_reports])
+        pairs = _pairs_from_direct_reports(direct_reports, index=index, history_by_emp=history_by_emp)
         eval_rows = db.execute(
             select(PerformanceEvaluation).where(PerformanceEvaluation.manager_id == manager.id)
         ).scalars().all()
         eval_by_pair = {(str(e.employee_id), str(e.project_id)): e for e in eval_rows}
+        eval_by_emp_project = {}
         manager_payload = _manager_detail(manager)
 
     # group by employee
@@ -1225,7 +1276,7 @@ def manager_employee_directory(
                 "pendingCount": 0,
             }
         completed = _is_project_completed(proj)
-        window = _grading_window(proj)
+        window = _grading_window(proj, headcount_end_by_key=headcount_end_by_key)
         if is_super_all:
             ev = eval_by_pair.get((str(emp.id), str(proj.id), str(emp.manager_id or ""))) or eval_by_emp_project.get((str(emp.id), str(proj.id)))
         else:
@@ -1264,33 +1315,19 @@ def manager_employee_directory(
 
     # Include direct reports even if no manager-authorized project pair exists.
     # Employee Directory / Workforce Dump is source of truth: include manager_id matches and manager_name matches.
-    if is_super_all:
-        direct_reports = db.execute(
-            select(Employee)
-            .options(joinedload(Employee.designation), joinedload(Employee.location), joinedload(Employee.manager))
-            .where(
-                Employee.deleted_at.is_(None),
-                or_(
-                    Employee.manager_id.is_not(None),
-                    and_(Employee.manager_name.is_not(None), func.trim(Employee.manager_name) != ""),
-                ),
-            )
-            .order_by(Employee.full_name.asc())
-        ).scalars().all()
-    else:
-        direct_reports = _direct_reports_for_manager(db, manager)
     for emp in direct_reports:
         key = str(emp.id)
         if key not in by_emp:
             by_emp[key] = {"employee": emp, "projects": [], "completedCount": 0, "submittedCount": 0, "pendingCount": 0}
 
     # Batch fallback: active current project assignments for employees missing directory Current Project (lob).
+    # Resolve project names through the request index instead of joinedloading Project's
+    # eager relationships (which would re-introduce an N+1 query storm).
     missing_lob_emp_ids = [item["employee"].id for item in by_emp.values() if not ((getattr(item["employee"], "lob", None) or "").strip())]
     active_assignments_by_emp: dict[str, list[ProjectAssignment]] = {}
     if missing_lob_emp_ids:
         active_rows = db.execute(
             select(ProjectAssignment)
-            .options(joinedload(ProjectAssignment.project))
             .where(
                 ProjectAssignment.employee_id.in_(missing_lob_emp_ids),
                 ProjectAssignment.deleted_at.is_(None),
@@ -1301,20 +1338,38 @@ def manager_employee_directory(
         for a in active_rows:
             active_assignments_by_emp.setdefault(str(a.employee_id), []).append(a)
 
+    # Precompute assignment/history link sets once for manager authorization checks.
+    assignment_pairs: set[tuple[str, str]] = set()
+    if not is_super_all and manager is not None:
+        scope_emp_ids = [item["employee"].id for item in by_emp.values()]
+        if scope_emp_ids:
+            assignment_pairs = {
+                (str(emp_id), str(proj_id))
+                for emp_id, proj_id in db.execute(
+                    select(ProjectAssignment.employee_id, ProjectAssignment.project_id).where(
+                        ProjectAssignment.employee_id.in_(scope_emp_ids),
+                        ProjectAssignment.deleted_at.is_(None),
+                    )
+                ).all()
+            }
+    history_pairs = {
+        (emp_key, project_id)
+        for emp_key, rows in history_by_emp.items()
+        for _slot, project_id, _name in rows
+        if project_id
+    }
+
     # Fallback: include employee's current Workforce Dump project (lob) when missing from
     # strict manager-authorized project pairs, so grading dialog is not empty for real assignments.
-    all_emp_rows = list(by_emp.values())
-    created_projects = False
-    for item in all_emp_rows:
+    # Read-only: unresolved names are ignored here; use the explicit sync endpoint to create them.
+    for item in by_emp.values():
         emp = item["employee"]
         lob_name = (getattr(emp, "lob", None) or "").strip()
         if not lob_name:
             continue
-        proj, was_created = _resolve_or_create_directory_project(db, lob_name)
+        proj = index.get(lob_name)
         if not proj:
             continue
-        if was_created:
-            created_projects = True
         if any(str(p.get("projectUuid")) == str(proj.id) for p in item["projects"]):
             continue
         # Only include employees in scope; manager authorization is enforced by direct-report relation.
@@ -1322,9 +1377,9 @@ def manager_employee_directory(
             if manager is None or not _employee_reports_to_manager(emp, manager):
                 continue
         completed = _is_project_completed(proj)
-        window = _grading_window(proj)
+        window = _grading_window(proj, headcount_end_by_key=headcount_end_by_key)
         if is_super_all:
-            ev = eval_by_pair.get((str(emp.id), str(proj.id), str(emp.manager_id or ""))) or (eval_by_emp_project.get((str(emp.id), str(proj.id))) if 'eval_by_emp_project' in locals() else None)
+            ev = eval_by_pair.get((str(emp.id), str(proj.id), str(emp.manager_id or ""))) or eval_by_emp_project.get((str(emp.id), str(proj.id)))
         else:
             ev = eval_by_pair.get((str(emp.id), str(proj.id)))
         status = "NOT_STARTED"
@@ -1338,7 +1393,10 @@ def manager_employee_directory(
                 item["submittedCount"] += 1
             elif window["canGradeNow"]:
                 item["pendingCount"] += 1
-        can_grade = bool((not is_super_all) and manager is not None and (window["canGradeNow"] or _is_superuser(current)) and ev is None and _manager_can_grade_pair(db, manager=manager, employee=emp, project=proj))
+        can_grade = bool((not is_super_all) and manager is not None and (window["canGradeNow"] or _is_superuser(current)) and ev is None and _manager_can_grade_pair(
+            db, manager=manager, employee=emp, project=proj,
+            assignment_pairs=assignment_pairs, history_pairs=history_pairs,
+        ))
         item["projects"].append({
             "projectId": proj.legacy_id,
             "projectUuid": str(proj.id),
@@ -1358,14 +1416,12 @@ def manager_employee_directory(
             "canGrade": can_grade,
             "evaluation": _serialize_eval(ev) if ev else None,
         })
-    if created_projects:
-        db.commit()
 
     filter_project_name_norm = ""
     if projectId:
-        _fp = db.execute(select(Project.legacy_id, Project.name).where(Project.legacy_id == projectId)).first()
-        if _fp:
-            filter_project_name_norm = " ".join(str(_fp[1] or "").strip().lower().split())
+        _fp = index.by_legacy_id.get(normalize_directory_name(projectId))
+        if _fp is not None:
+            filter_project_name_norm = _norm_name_key(_fp.name)
 
     rows = []
     for item in by_emp.values():
@@ -1402,13 +1458,11 @@ def manager_employee_directory(
             if overall != wanted:
                 continue
         # project-history slot ordering (1..5) for consolidated grading table
-        hist_rows = []
-        try:
-            from app.models import EmployeeProjectHistory
-            hist_rows = db.execute(select(EmployeeProjectHistory).where(EmployeeProjectHistory.employee_id == emp.id).order_by(EmployeeProjectHistory.slot.asc())).scalars().all()
-        except Exception:
-            hist_rows = []
-        slot_project_ids = {int(h.slot): str(h.project_id) for h in hist_rows if h.project_id}
+        slot_project_ids = {
+            slot: project_id
+            for slot, project_id, _name in history_by_emp.get(str(emp.id), [])
+            if project_id
+        }
         # order projects by history slot first, then others
         def _slot_index(p: dict) -> int:
             for slot, pid in slot_project_ids.items():
@@ -1425,7 +1479,8 @@ def manager_employee_directory(
             active_names: list[str] = []
             seen_names: set[str] = set()
             for a in active_assignments_by_emp.get(str(emp.id), []):
-                nm = ((a.project.name if getattr(a, "project", None) else None) or "").strip()
+                linked = index.by_id.get(str(a.project_id))
+                nm = (linked.name if linked else "").strip()
                 if not nm:
                     continue
                 k = nm.lower()
@@ -1513,7 +1568,11 @@ def manager_employee_projects(
     ).scalar_one_or_none()
     if not emp or not _employee_reports_to_manager(emp, manager):
         raise HTTPException(status_code=404, detail="Employee not found")
-    pairs = _emp_project_rows_for_manager(db, manager.id)
+    index = load_directory_project_index(db)
+    headcount_end_by_key = load_headcount_end_dates(db)
+    direct_reports = _direct_reports_for_manager(db, manager)
+    history_by_emp = _history_by_employee(db, [e.id for e in direct_reports])
+    pairs = _pairs_from_direct_reports(direct_reports, index=index, history_by_emp=history_by_emp)
     eval_rows = db.execute(select(PerformanceEvaluation).where(PerformanceEvaluation.manager_id == manager.id, PerformanceEvaluation.employee_id == emp.id)).scalars().all()
     by_project = {str(r.project_id): r for r in eval_rows}
     out = []
@@ -1527,7 +1586,7 @@ def manager_employee_projects(
         seen.add(str(proj.id))
         ev = by_project.get(str(proj.id))
         completed = _is_project_completed(proj)
-        window = _grading_window(proj)
+        window = _grading_window(proj, headcount_end_by_key=headcount_end_by_key)
         out.append({
             "projectId": proj.legacy_id,
             "projectUuid": str(proj.id),
@@ -1545,15 +1604,14 @@ def manager_employee_projects(
             "evaluation": _serialize_eval(ev) if ev else None,
         })
     # Fallback: include current Workforce Dump project (lob) when missing from strict pairs.
+    # Read-only; missing projects are created only via explicit sync.
     lob_norm = _norm_text(getattr(emp, "lob", None))
     if lob_norm and not any(_norm_text(p.get("projectName")) == lob_norm or _norm_text(p.get("projectId")) == lob_norm for p in out):
-        match, was_created = _resolve_or_create_directory_project(db, getattr(emp, "lob", None))
-        if was_created:
-            db.commit()
+        match = index.get(lob_norm)
         if match and str(match.id) not in seen:
             ev = by_project.get(str(match.id))
             completed = _is_project_completed(match)
-            window = _grading_window(match)
+            window = _grading_window(match, headcount_end_by_key=headcount_end_by_key)
             out.append({
                 "projectId": match.legacy_id,
                 "projectUuid": str(match.id),
