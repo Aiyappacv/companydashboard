@@ -981,10 +981,9 @@ export default function WorkforcePage() {
     setNoticeWorkMode("all");
     setNoticeCategoryFilter("all");
     setNoticePage(1);
-    void refresh({ silent: true });
-  }, [refresh]);
+  }, []);
 
-  /* eslint-disable react-hooks/set-state-in-effect, react-hooks/exhaustive-deps -- open notice modal from alert deep-link */
+  /* eslint-disable react-hooks/set-state-in-effect -- open notice modal from alert deep-link */
   React.useEffect(() => {
     if (searchParams.get("notice") !== "1") return;
     const empId = searchParams.get("employeeId");
@@ -997,9 +996,8 @@ export default function WorkforcePage() {
     setNoticeCategoryFilter("all");
     setNoticePage(1);
     setNoticeOpen(true);
-    void refresh({ silent: true });
-  }, [searchParams.get("notice"), searchParams.get("employeeId")]);
-  /* eslint-enable react-hooks/set-state-in-effect, react-hooks/exhaustive-deps */
+  }, [searchParams]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   React.useEffect(() => {
     if (!noticeOpen) return;
@@ -1037,7 +1035,7 @@ export default function WorkforcePage() {
       })();
     }, noticeSearch ? 250 : 0);
     return () => window.clearTimeout(t);
-  }, [noticeOpen, noticePage, noticeSearch, noticeManager, noticeProject, noticeDesignation, noticeWorkMode, noticeCategoryFilter, model.asOf, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType]);
+  }, [noticeOpen, noticePage, noticeSearch, noticeManager, noticeProject, noticeDesignation, noticeWorkMode, noticeCategoryFilter, model.filters.dateRange, model.filters.projectId, model.filters.designation, model.filters.managerId, model.filters.employmentType]);
 
 
   const available = model.employees.filter(
