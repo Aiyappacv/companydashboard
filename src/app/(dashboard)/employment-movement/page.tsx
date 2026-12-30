@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Download, FilterX, History, Plus, UserRound, BriefcaseBusiness, Users } from "lucide-react";
+import { Download, FilterX, History, Plus, UserRound, BriefcaseBusiness, Clock3, ListFilter } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader, Panel } from "@/components/dashboard/page-header";
 import { KpiCard } from "@/components/dashboard/kpi-card";
@@ -32,9 +32,18 @@ type MovementRow = {
   effectiveDate?: string | null;
   updatedBy?: string | null;
   reason?: string | null;
+  updatedToRawSheet?: boolean | null;
 };
 
-type Summary = { totalMovements: number; managerChanges: number; projectChanges: number; employeesMoved: number };
+type Summary = {
+  totalMovements: number;
+  managerChanges: number;
+  projectChanges: number;
+  employeesMoved: number;
+  actionsPending?: number;
+  updatedToRawSheetYes?: number;
+  updatedToRawSheetNo?: number;
+};
 
 type EmployeeOption = { id: string; name: string; employeeCode: string; managerName?: string | null; currentProject?: string | null; officialEmail?: string | null };
 
@@ -48,8 +57,9 @@ function fmtDate(v?: string | null) {
 }
 
 export default function EmploymentMovementPage() {
-  const { hasPermission } = useAuth();
+  const { user, hasPermission } = useAuth();
   const { refresh } = useDashboard();
+  const isSuperuser = (user?.role || "").toUpperCase() === "SUPERUSER";
   const canWrite = hasPermission("movements.write");
   const canExport = hasPermission("exports.run") || hasPermission("movements.read");
 
@@ -84,11 +94,14 @@ export default function EmploymentMovementPage() {
   const [formReason, setFormReason] = React.useState("");
   const [saving, setSaving] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
+  const [updatingRawId, setUpdatingRawId] = React.useState<string | null>(null);
 
   const selectedEmployee = React.useMemo(() => employees.find((e) => e.employeeCode === selectedEmployeeId) ?? null, [employees, selectedEmployeeId]);
 
 
-  const buildParams = React.useCallback(() => {
+  const [pendingOnly, setPendingOnly] = React.useState(false);
+
+  const buildParams = React.useCallback((opts?: { includePendingFilter?: boolean }) => {
     const p = new URLSearchParams();
     if (q.trim()) p.set("q", q.trim());
     if (prevManager.trim()) p.set("previousManager", prevManager.trim());
@@ -98,18 +111,20 @@ export default function EmploymentMovementPage() {
     if (movementType !== "all") p.set("movementType", movementType);
     if (effectiveFrom) p.set("effectiveFrom", effectiveFrom);
     if (effectiveTo) p.set("effectiveTo", effectiveTo);
+    if (opts?.includePendingFilter && pendingOnly && isSuperuser) p.set("rawSheetStatus", "pending");
     p.set("page", String(page));
     p.set("pageSize", String(pageSize));
     return p;
-  }, [q, prevManager, newManager, prevProject, newProject, movementType, effectiveFrom, effectiveTo, page, pageSize]);
+  }, [q, prevManager, newManager, prevProject, newProject, movementType, effectiveFrom, effectiveTo, pendingOnly, isSuperuser, page, pageSize]);
 
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const params = buildParams();
+      const listParams = buildParams({ includePendingFilter: true });
+      const summaryParams = buildParams();
       const [listRes, summaryRes] = await Promise.all([
-        apiFetch<{ data: MovementRow[]; total: number }>(`/employment-movements?${params.toString()}`),
-        apiFetch<{ data: Summary }>(`/employment-movements/summary?${params.toString()}`),
+        apiFetch<{ data: MovementRow[]; total: number }>(`/employment-movements?${listParams.toString()}`),
+        apiFetch<{ data: Summary }>(`/employment-movements/summary?${summaryParams.toString()}`),
       ]);
       setRows(listRes.data || []);
       setTotal(listRes.total || 0);
@@ -149,8 +164,67 @@ export default function EmploymentMovementPage() {
     return () => { mounted = false; };
   }, [canWrite]);
 
+  const reloadSummary = React.useCallback(async () => {
+    try {
+      const params = buildParams();
+      const summaryRes = await apiFetch<{ data: Summary }>(`/employment-movements/summary?${params.toString()}`);
+      setSummary(summaryRes.data || { totalMovements: 0, managerChanges: 0, projectChanges: 0, employeesMoved: 0 });
+    } catch {
+      // Non-blocking: local row state was already updated after a successful save.
+    }
+  }, [buildParams]);
+
+  const updateRawSheetStatus = async (row: MovementRow, nextValue: boolean) => {
+    if (!isSuperuser) return;
+    if (row.updatedToRawSheet === nextValue) return;
+    setUpdatingRawId(row.id);
+    try {
+      const res = await apiFetch<{ data: MovementRow; changed?: boolean }>(`/employment-movements/${row.id}/raw-sheet-status`, {
+        method: "PATCH",
+        body: JSON.stringify({ updatedToRawSheet: nextValue }),
+      });
+      const updated = res.data;
+      setHistoryItems((prev) => prev.map((r) => (r.id === row.id ? { ...r, updatedToRawSheet: updated.updatedToRawSheet ?? nextValue } : r)));
+      if (pendingOnly) {
+        const wasLastOnPage = rows.length <= 1;
+        // Remove immediately from the pending-only view.
+        setRows((prev) => prev.filter((r) => r.id !== row.id));
+        setTotal((t) => Math.max(0, t - 1));
+
+        if (wasLastOnPage && page > 1) {
+          // Triggers load() via effect; load() refreshes list + summary.
+          setPage((p) => Math.max(1, p - 1));
+        } else {
+          // Silent refetch to keep pagination/counts accurate without a loading flicker.
+          try {
+            const listParams = buildParams({ includePendingFilter: true });
+            const summaryParams = buildParams();
+            const [listRes, summaryRes] = await Promise.all([
+              apiFetch<{ data: MovementRow[]; total: number }>(`/employment-movements?${listParams.toString()}`),
+              apiFetch<{ data: Summary }>(`/employment-movements/summary?${summaryParams.toString()}`),
+            ]);
+            setRows(listRes.data || []);
+            setTotal(listRes.total || 0);
+            setSummary(summaryRes.data || { totalMovements: 0, managerChanges: 0, projectChanges: 0, employeesMoved: 0 });
+          } catch {
+            void reloadSummary();
+          }
+        }
+      } else {
+        setRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, updatedToRawSheet: updated.updatedToRawSheet ?? nextValue } : r)));
+        await reloadSummary();
+      }
+      toast.success(`Raw sheet status updated to ${nextValue ? "Yes" : "No"}.`);
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : "Failed to update raw sheet status";
+      toast.error(message);
+    } finally {
+      setUpdatingRawId(null);
+    }
+  };
+
   const clearFilters = () => {
-    setQ(""); setPrevManager(""); setNewManager(""); setPrevProject(""); setNewProject(""); setMovementType("all"); setEffectiveFrom(""); setEffectiveTo(""); setPage(1);
+    setQ(""); setPrevManager(""); setNewManager(""); setPrevProject(""); setNewProject(""); setMovementType("all"); setEffectiveFrom(""); setEffectiveTo(""); setPendingOnly(false); setPage(1);
   };
 
   const openHistory = async (employeeCode: string) => {
@@ -172,7 +246,7 @@ export default function EmploymentMovementPage() {
   const onExport = async () => {
     setExporting(true);
     try {
-      const params = buildParams();
+      const params = buildParams({ includePendingFilter: true });
       params.delete("page");
       params.delete("pageSize");
       const { blob, filename } = await apiFetchBlob(`/employment-movements/export?${params.toString()}`);
@@ -247,17 +321,49 @@ export default function EmploymentMovementPage() {
         }
       />
 
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className={`grid gap-4 md:grid-cols-2 ${isSuperuser ? "xl:grid-cols-4" : "xl:grid-cols-3"}`}>
         <KpiCard label="Total Changes" value={String(summary.totalMovements)} icon={History} tone="primary" hint="All recorded movement events" />
         <KpiCard label="Project Changes" value={String(summary.projectChanges)} icon={BriefcaseBusiness} tone="info" hint="Includes combined changes" />
         <KpiCard label="Manager Changes" value={String(summary.managerChanges)} icon={UserRound} tone="warning" hint="Includes combined changes" />
-        <KpiCard label="Employees Moved" value={String(summary.employeesMoved)} icon={Users} tone="success" hint="Unique employees with movement history" />
+        {isSuperuser ? (
+          <KpiCard
+            label="Actions Pending"
+            value={String(summary.actionsPending ?? 0)}
+            icon={Clock3}
+            tone="danger"
+            hint="Movement records not yet marked Yes/No"
+            onClick={() => { setPendingOnly(true); setPage(1); }}
+            action={<ListFilter className={`size-3.5 ${pendingOnly ? "text-primary" : "text-muted-foreground/70"}`} />}
+            className={pendingOnly ? "ring-2 ring-primary/35 border-primary/30" : undefined}
+            meta={
+              <div className="flex flex-col items-end gap-0.5 text-[10.5px] leading-tight text-muted-foreground">
+                <span><span className="font-medium text-emerald-600">Yes</span> — {summary.updatedToRawSheetYes ?? 0}</span>
+                <span><span className="font-medium text-rose-600">No</span> — {summary.updatedToRawSheetNo ?? 0}</span>
+              </div>
+            }
+          />
+        ) : null}
       </div>
 
       <Panel className="p-4 sm:p-5">
-        <div className="mb-4">
-          <h2 className="font-heading text-[15px] font-semibold">Movement Register</h2>
-          <p className="mt-1 text-xs text-muted-foreground">Search and filter actual movement records from the database.</p>
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <h2 className="font-heading text-[15px] font-semibold">Movement Register</h2>
+            <p className="mt-1 text-xs text-muted-foreground">Search and filter actual movement records from the database.</p>
+          </div>
+          {isSuperuser && pendingOnly ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-2 rounded-full border border-amber-300/70 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-900">
+                <span className="inline-block size-2 rounded-full bg-amber-500" />
+                Pending Raw Sheet Updates
+                <span className="rounded-full bg-amber-200/80 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums">{total}</span>
+              </span>
+              <Button variant="outline" size="sm" onClick={() => { setPendingOnly(false); setPage(1); }}>
+                <FilterX className="size-4" />
+                Show All Movements
+              </Button>
+            </div>
+          ) : null}
         </div>
         <div className="mb-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           <div className="xl:col-span-2">
@@ -320,14 +426,18 @@ export default function EmploymentMovementPage() {
                 <TableHead>Effective Date</TableHead>
                 <TableHead>Updated By</TableHead>
                 <TableHead>Reason</TableHead>
+                {isSuperuser ? <TableHead className="min-w-[170px]">Updated to Raw Sheet</TableHead> : null}
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading ? (
-                <TableRow><TableCell colSpan={12} className="py-10 text-center text-muted-foreground">Loading movement records...</TableCell></TableRow>
+                <TableRow><TableCell colSpan={isSuperuser ? 13 : 12} className="py-10 text-center text-muted-foreground">Loading movement records...</TableCell></TableRow>
               ) : rows.length === 0 ? (
-                <TableRow><TableCell colSpan={12} className="py-2"><EmptyState icon={History} title="No movement records found" description="Movement records will appear here when an employee's manager or project changes." /></TableCell></TableRow>
-              ) : rows.map((row, idx) => (
+                <TableRow><TableCell colSpan={isSuperuser ? 13 : 12} className="py-2"><EmptyState icon={History} title={pendingOnly ? "No pending raw sheet updates" : "No movement records found"} description={pendingOnly ? "All movement records in this view have been marked Yes or No." : "Movement records will appear here when an employee's manager or project changes."} /></TableCell></TableRow>
+              ) : rows.map((row, idx) => {
+                const rawValue = row.updatedToRawSheet === true ? "yes" : row.updatedToRawSheet === false ? "no" : "pending";
+                const isUpdating = updatingRawId === row.id;
+                return (
                 <TableRow key={row.id}>
                   <TableCell>{(page - 1) * pageSize + idx + 1}</TableCell>
                   <TableCell className="font-medium">{row.employeeId || DASH}</TableCell>
@@ -347,8 +457,42 @@ export default function EmploymentMovementPage() {
                   <TableCell>{fmtDate(row.effectiveDate)}</TableCell>
                   <TableCell>{row.updatedBy || DASH}</TableCell>
                   <TableCell className="max-w-[260px] truncate" title={row.reason || ""}>{row.reason || DASH}</TableCell>
+                  {isSuperuser ? (
+                    <TableCell>
+                      <div className="flex items-center gap-2">
+                        <span
+                          aria-hidden
+                          className={
+                            "inline-block size-2.5 shrink-0 rounded-full " +
+                            (rawValue === "yes" ? "bg-emerald-500" : rawValue === "no" ? "bg-rose-500" : "bg-amber-400")
+                          }
+                        />
+                        <Select
+                          value={rawValue}
+                          onValueChange={(v) => {
+                            if (v === "yes") void updateRawSheetStatus(row, true);
+                            if (v === "no") void updateRawSheetStatus(row, false);
+                          }}
+                          disabled={isUpdating}
+                        >
+                          <SelectTrigger size="sm" className="h-8 w-[124px]">
+                            <SelectValue placeholder="Pending" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="pending" disabled>
+                              Pending
+                            </SelectItem>
+                            <SelectItem value="yes">Yes</SelectItem>
+                            <SelectItem value="no">No</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        {isUpdating ? <span className="text-[11px] text-muted-foreground">Saving...</span> : null}
+                      </div>
+                    </TableCell>
+                  ) : null}
                 </TableRow>
-              ))}
+                );
+              })}
             </TableBody>
           </Table>
         </div>

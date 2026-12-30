@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -63,6 +63,9 @@ class EmploymentMovementEvent(Base):
     # Uniqueness is enforced by a partial unique index in migration 0019
     # (uq_employment_movement_events_dedupe_key WHERE dedupe_key IS NOT NULL).
     dedupe_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Superuser-only confirmation: has this movement been reflected in the original
+    # Workforce Dump / Raw Sheet? NULL = pending, True = Yes, False = No.
+    updated_to_raw_sheet: Mapped[bool | None] = mapped_column(nullable=True, default=None)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 

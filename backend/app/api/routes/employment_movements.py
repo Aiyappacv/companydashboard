@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import CurrentUser, require_permissions
+from app.api.deps import CurrentUser, require_permissions, require_superuser
 from app.core.time import utcnow
 from app.db.session import get_db
 from app.models import AppUser, AuditLog, Employee
@@ -50,6 +50,10 @@ class ManualMovementIn(BaseModel):
     reason: str | None = None
 
 
+class RawSheetStatusIn(BaseModel):
+    updatedToRawSheet: bool
+
+
 @router.get("")
 def list_employment_movements(
     q: str | None = Query(default=None),
@@ -60,11 +64,15 @@ def list_employment_movements(
     movementType: str | None = Query(default=None),
     effectiveFrom: date | None = Query(default=None),
     effectiveTo: date | None = Query(default=None),
+    rawSheetStatus: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     pageSize: int = Query(default=25, ge=1, le=200),
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(require_permissions("movements.read")),
 ):
+    is_superuser = (current.role or "").upper() == "SUPERUSER"
+    if rawSheetStatus and not is_superuser:
+        raise HTTPException(status_code=403, detail="Superuser access required")
     scope_manager = _scope_manager_employee_id(current)
     rows, total = list_movement_events(
         db,
@@ -76,6 +84,7 @@ def list_employment_movements(
         movement_type=movementType,
         effective_from=effectiveFrom,
         effective_to=effectiveTo,
+        raw_sheet_status=rawSheetStatus,
         limit=pageSize,
         offset=(page - 1) * pageSize,
         manager_employee_id=scope_manager,
@@ -98,6 +107,7 @@ def employment_movements_summary(
     movementType: str | None = Query(default=None),
     effectiveFrom: date | None = Query(default=None),
     effectiveTo: date | None = Query(default=None),
+    rawSheetStatus: str | None = Query(default=None),
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(require_permissions("movements.read")),
 ):
@@ -106,6 +116,10 @@ def employment_movements_summary(
     from sqlalchemy import case, func, or_
     from app.models.employment_movement import EmploymentMovementEvent
 
+    is_superuser = (current.role or "").upper() == "SUPERUSER"
+    if rawSheetStatus and not is_superuser:
+        raise HTTPException(status_code=403, detail="Superuser access required")
+
     stmt = (
         select(
             func.count(EmploymentMovementEvent.id),
@@ -113,6 +127,9 @@ def employment_movements_summary(
             func.sum(case((EmploymentMovementEvent.movement_type == "Manager Change", 1), else_=0)),
             func.sum(case((EmploymentMovementEvent.movement_type == "Project Change", 1), else_=0)),
             func.sum(case((EmploymentMovementEvent.movement_type == "Manager & Project Change", 1), else_=0)),
+            func.sum(case((EmploymentMovementEvent.updated_to_raw_sheet.is_(None), 1), else_=0)),
+            func.sum(case((EmploymentMovementEvent.updated_to_raw_sheet.is_(True), 1), else_=0)),
+            func.sum(case((EmploymentMovementEvent.updated_to_raw_sheet.is_(False), 1), else_=0)),
         )
         .join(Employee, EmploymentMovementEvent.employee_id == Employee.id)
         .where(Employee.deleted_at.is_(None))
@@ -140,6 +157,12 @@ def employment_movements_summary(
         stmt = stmt.where(EmploymentMovementEvent.effective_date >= effectiveFrom)
     if effectiveTo:
         stmt = stmt.where(EmploymentMovementEvent.effective_date <= effectiveTo)
+    if rawSheetStatus == "pending":
+        stmt = stmt.where(EmploymentMovementEvent.updated_to_raw_sheet.is_(None))
+    elif rawSheetStatus == "yes":
+        stmt = stmt.where(EmploymentMovementEvent.updated_to_raw_sheet.is_(True))
+    elif rawSheetStatus == "no":
+        stmt = stmt.where(EmploymentMovementEvent.updated_to_raw_sheet.is_(False))
 
     row = db.execute(stmt).one()
     total = int(row[0] or 0)
@@ -147,14 +170,21 @@ def employment_movements_summary(
     manager_changes = int(row[2] or 0)
     project_changes = int(row[3] or 0)
     both = int(row[4] or 0)
-    return {
-        "data": {
-            "totalMovements": total,
-            "managerChanges": manager_changes + both,
-            "projectChanges": project_changes + both,
-            "employeesMoved": unique,
-        }
+    actions_pending = int(row[5] or 0)
+    raw_yes = int(row[6] or 0)
+    raw_no = int(row[7] or 0)
+    data = {
+        "totalMovements": total,
+        "managerChanges": manager_changes + both,
+        "projectChanges": project_changes + both,
+        "employeesMoved": unique,
     }
+    # Superuser-only KPI data.
+    if is_superuser:
+        data["actionsPending"] = actions_pending
+        data["updatedToRawSheetYes"] = raw_yes
+        data["updatedToRawSheetNo"] = raw_no
+    return {"data": data}
 
 
 @router.get("/employee/{employee_code}")
@@ -293,6 +323,61 @@ def create_employment_movement(
     return {"data": serialize_movement_event(event)}
 
 
+@router.patch("/{movement_id}/raw-sheet-status")
+def update_movement_raw_sheet_status(
+    movement_id: uuid.UUID,
+    payload: RawSheetStatusIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_superuser()),
+):
+    row = db.execute(
+        select(EmploymentMovementEvent).where(EmploymentMovementEvent.id == movement_id)
+    ).scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail="Movement record not found")
+
+    previous = row.updated_to_raw_sheet
+    new_value = bool(payload.updatedToRawSheet)
+
+    # No-op: do not create duplicate audit entries / unnecessary writes.
+    if previous is new_value:
+        return {"data": serialize_movement_event(row), "changed": False}
+
+    row.updated_to_raw_sheet = new_value
+
+    prev_label = "Pending" if previous is None else ("Yes" if previous is True else "No")
+    new_label = "Yes" if new_value is True else "No"
+
+    db.add(AuditLog(
+        actor_user_id=current.id,
+        actor_email=current.email,
+        action=AuditAction.UPDATE,
+        entity_type="employment_movement",
+        entity_id=str(row.id),
+        previous_values={
+            "updatedToRawSheet": previous,
+            "updatedToRawSheetLabel": prev_label,
+            "movementEmployeeCode": row.employee_code_snapshot,
+            "movementEmployeeName": row.employee_name_snapshot,
+        },
+        new_values={
+            "updatedToRawSheet": new_value,
+            "updatedToRawSheetLabel": new_label,
+            "movementEmployeeCode": row.employee_code_snapshot,
+            "movementEmployeeName": row.employee_name_snapshot,
+        },
+        changed_fields=["updated_to_raw_sheet"],
+        created_at=utcnow(),
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    ))
+    touch_sync_state(db)
+    db.commit()
+    db.refresh(row)
+    return {"data": serialize_movement_event(row), "changed": True}
+
+
 @router.get("/export")
 def export_employment_movements(
     q: str | None = Query(default=None),
@@ -303,9 +388,13 @@ def export_employment_movements(
     movementType: str | None = Query(default=None),
     effectiveFrom: date | None = Query(default=None),
     effectiveTo: date | None = Query(default=None),
+    rawSheetStatus: str | None = Query(default=None),
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(require_permissions("movements.read")),
 ):
+    is_superuser = (current.role or "").upper() == "SUPERUSER"
+    if rawSheetStatus and not is_superuser:
+        raise HTTPException(status_code=403, detail="Superuser access required")
     scope_manager = _scope_manager_employee_id(current)
     rows, _total = list_movement_events(
         db,
@@ -317,6 +406,7 @@ def export_employment_movements(
         movement_type=movementType,
         effective_from=effectiveFrom,
         effective_to=effectiveTo,
+        raw_sheet_status=rawSheetStatus,
         limit=100000,
         offset=0,
         manager_employee_id=scope_manager,
@@ -326,17 +416,20 @@ def export_employment_movements(
     ws = wb.active
     ws.title = "Employment Movement"
     headers = ["S.No.", "EMP ID", "Employee Name", "Official Email ID", "Previous Manager", "New Manager", "Previous Project", "New Project", "Movement Type", "Effective Date", "Updated By", "Reason"]
+    if is_superuser:
+        headers.append("Updated to Raw Sheet")
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="1F4E5C")
         cell.alignment = Alignment(vertical="top")
     ws.freeze_panes = "A2"
-    ws.auto_filter.ref = f"A1:L1"
+    last_col = get_column_letter(len(headers))
+    ws.auto_filter.ref = f"A1:{last_col}1"
 
     for idx, row in enumerate(rows, start=1):
         item = serialize_movement_event(row)
-        ws.append([
+        values = [
             idx,
             item.get("employeeId") or "",
             item.get("employeeName") or "",
@@ -349,9 +442,16 @@ def export_employment_movements(
             item.get("effectiveDate") or "",
             item.get("updatedBy") or "",
             item.get("reason") or "",
-        ])
+        ]
+        if is_superuser:
+            raw = item.get("updatedToRawSheet")
+            raw_label = "Pending" if raw is None else ("Yes" if raw is True else "No")
+            values.append(raw_label)
+        ws.append(values)
 
     widths = {"A": 8, "B": 14, "C": 28, "D": 32, "E": 24, "F": 24, "G": 28, "H": 28, "I": 22, "J": 14, "K": 22, "L": 40}
+    if is_superuser:
+        widths["M"] = 20
     for col, width in widths.items():
         ws.column_dimensions[col].width = width
     for row in ws.iter_rows(min_row=2):

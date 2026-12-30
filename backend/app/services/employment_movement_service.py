@@ -197,6 +197,7 @@ def serialize_movement_event(row: EmploymentMovementEvent, *, include_employee: 
         "updatedByEmail": row.updated_by_email_snapshot,
         "reason": row.reason,
         "source": row.source,
+        "updatedToRawSheet": row.updated_to_raw_sheet,
         "createdAt": row.created_at.isoformat() if row.created_at else None,
     }
     if not include_employee:
@@ -217,6 +218,7 @@ def list_movement_events(
     movement_type: str | None = None,
     effective_from: date | None = None,
     effective_to: date | None = None,
+    raw_sheet_status: str | None = None,
     limit: int = 50,
     offset: int = 0,
     manager_employee_id: uuid.UUID | None = None,
@@ -264,6 +266,12 @@ def list_movement_events(
         stmt = stmt.where(EmploymentMovementEvent.effective_date >= effective_from)
     if effective_to:
         stmt = stmt.where(EmploymentMovementEvent.effective_date <= effective_to)
+    if raw_sheet_status == "pending":
+        stmt = stmt.where(EmploymentMovementEvent.updated_to_raw_sheet.is_(None))
+    elif raw_sheet_status == "yes":
+        stmt = stmt.where(EmploymentMovementEvent.updated_to_raw_sheet.is_(True))
+    elif raw_sheet_status == "no":
+        stmt = stmt.where(EmploymentMovementEvent.updated_to_raw_sheet.is_(False))
 
     count_stmt = select(func.count()).select_from(stmt.order_by(None).subquery())
     total = int(db.execute(count_stmt).scalar() or 0)
