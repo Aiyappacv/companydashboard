@@ -135,6 +135,8 @@ def insert_directory_project_atomically(
                 lifecycle_status=ProjectLifecycle.ACTIVE,
                 project_status_raw="Active (Workforce Dump)",
                 lifecycle_classification="active",
+                is_draft_pipeline=False,
+                needs_review=False,
                 last_updated_at=now,
                 created_at=now,
                 updated_at=now,

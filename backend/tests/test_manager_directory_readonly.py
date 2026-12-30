@@ -96,10 +96,12 @@ def _make_scope(db, *, report_count: int = 3):
         text("""
             insert into projects (
                 id, legacy_id, project_code, name, priority, lifecycle_status,
-                lifecycle_classification, last_updated_at, created_at, updated_at
+                lifecycle_classification, is_draft_pipeline, needs_review,
+                last_updated_at, created_at, updated_at
             ) values (
                 gen_random_uuid(), :lid, :code, :name, 'medium', 'active',
-                'active', now(), now(), now()
+                'active', false, false,
+                now(), now(), now()
             ) returning id
         """),
         {"lid": legacy_id, "code": project_code, "name": name},
@@ -222,27 +224,30 @@ def test_missing_directory_project_is_not_created_by_get_then_created_by_explici
         db.rollback()
         db.close()
 
-    created_ids = []
+    created_ids: list[str] = []
     try:
         result = sync_directory_projects([name])
         assert result["created"] == 1
-        row = db.execute(text("select id, legacy_id, name from projects where legacy_id = :lid"), {"lid": legacy}).first()
-        assert row is not None
-        created_ids.append(str(row[0]))
-        assert row[1] == legacy
-        assert row[2] == name
+        with SessionLocal() as verify:
+            row = verify.execute(
+                text("select id, legacy_id, name from projects where legacy_id = :lid"),
+                {"lid": legacy},
+            ).first()
+            assert row is not None
+            created_ids.append(str(row[0]))
+            assert row[1] == legacy
+            assert row[2] == name
 
         # Second sync reuses the existing project (no duplicate, UUID preserved).
         second = sync_directory_projects([name])
         assert second["created"] == 0
         assert second["matched"] == 1
-        assert second["projects"][0]["projectUuid"] == str(row[0])
+        assert second["projects"][0]["projectUuid"] == created_ids[0]
     finally:
         if created_ids:
             with SessionLocal() as cleanup:
                 cleanup.execute(text("delete from projects where id::text = any(:ids)"), {"ids": created_ids})
                 cleanup.commit()
-        db.close()
 
 
 def test_concurrent_sync_creates_exactly_one_project():

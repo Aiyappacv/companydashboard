@@ -17,6 +17,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -156,10 +157,10 @@ class Project(Base, TimestampMixin):
     hd_poc_email_raw: Mapped[str | None] = mapped_column(Text)
     vendor_poc_email_raw: Mapped[str | None] = mapped_column(Text)
     client_poc_email_raw: Mapped[str | None] = mapped_column(Text)
-    is_draft_pipeline: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_draft_pipeline: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     lifecycle_classification_raw: Mapped[str | None] = mapped_column(Text)
     lifecycle_classification: Mapped[str | None] = mapped_column(String(40))  # rfi_rfp/feasibility/pilot/production/completed/deprioritized/not_feasible/other
-    needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     review_reason: Mapped[str | None] = mapped_column(Text)
 
     client: Mapped["Client"] = relationship("Client", lazy="joined")
