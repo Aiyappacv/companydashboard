@@ -37,6 +37,7 @@ from app.models.reference import BusinessUnit, Client, Designation, Location, Sk
 from app.models.register import ProjectRegisterColumn, ProjectRegisterValue
 from app.models.reporting import ReportDefinition, ReportDefinitionFormat, ReportRun
 from app.models.employment_movement import EmploymentMovementEvent
+from app.models.workforce_dump import WorkforceDumpUpdateState
 from app.models.workforce import (
     ContractorClosure,
     ContractorDuplicateWarning,
@@ -116,4 +117,5 @@ __all__ = [
     "UserPermissionOverride",
     "UserPreference",
     "UserSession",
+    "WorkforceDumpUpdateState",
 ]

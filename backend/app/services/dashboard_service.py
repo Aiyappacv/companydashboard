@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -39,6 +40,7 @@ from app.services.calculations import (
 )
 from app.services.date_utils import DATA_AS_OF_ISO, DATA_AS_OF_TIME
 from app.services.employment import lifecycle_for_orm_employee
+from app.services.workforce_dump_update import ensure_workforce_dump_stale_alert
 
 WORK_TYPE_TO_UI = {
     "voice": "Voice",
@@ -343,6 +345,7 @@ def serialize_movement(m: EmployeeMovement) -> dict:
 def serialize_alert(a: Alert, project_legacy: str, owner_name: str) -> dict:
     return {
         "id": a.legacy_id or a.alert_code,
+        "audience": a.audience,
         "projectId": project_legacy,
         "severity": ("high" if a.severity.value == "critical" else a.severity.value),
         "category": a.category.value,
@@ -487,7 +490,7 @@ def build_managers(db: Session, projects: list[dict]) -> list[dict]:
     return out
 
 
-def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
+def build_dashboard_model(db: Session, filters: dict | None = None, role: str | None = None) -> dict:
     filters = {
         "dateRange": "all",
         "projectId": "all",
@@ -563,6 +566,16 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
     plans = [plan_map[m["projectId"]] for m in metrics if m["projectId"] in plan_map]
 
     # alerts from DB
+    is_superuser = (role or "").upper() == "SUPERUSER"
+    workforce_dump_stale_alert = None
+    if is_superuser:
+        # Single idempotent DB check; creates/reopens/resolves the stale alert
+        # without duplicating rows. Never break a dashboard read on alert sync failure.
+        try:
+            workforce_dump_stale_alert = ensure_workforce_dump_stale_alert(db, role)
+        except Exception:
+            logging.getLogger(__name__).exception("Failed to sync Workforce Dump stale alert")
+            db.rollback()
     alert_rows = db.execute(
         select(Alert)
         .options(joinedload(Alert.history))
@@ -572,13 +585,28 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
     project_legacy_by_uuid = {str(p.id): p.legacy_id for p in projects_rows}
     owner_name_by_uuid = {str(e.id): e.full_name for e in employees_rows}
     all_alerts = []
+    system_alerts: list[dict] = []
     for a in alert_rows:
-        p_legacy = project_legacy_by_uuid.get(str(a.project_id))
+        audience = getattr(a, "audience", None)
+        owner = owner_name_by_uuid.get(str(a.owner_employee_id), "Operations") if a.owner_employee_id else "Operations"
+        # Workforce Dump freshness is a Superuser-only system notification.
+        # It must never appear in Contract Alerts, their counts, or exports.
+        if audience == "SUPERUSER":
+            if is_superuser:
+                system_alerts.append(serialize_alert(a, "", owner))
+            continue
+        p_legacy = project_legacy_by_uuid.get(str(a.project_id)) if a.project_id else None
         if not p_legacy:
             continue
-        owner = owner_name_by_uuid.get(str(a.owner_employee_id), "Operations") if a.owner_employee_id else "Operations"
         all_alerts.append(serialize_alert(a, p_legacy, owner))
     alerts = [a for a in all_alerts if a["projectId"] in project_ids]
+
+    # Ensure a just-synced stale alert is exposed to the bell even when the
+    # preceding alert query was evaluated in an older snapshot.
+    if is_superuser and workforce_dump_stale_alert is not None:
+        stale_id = workforce_dump_stale_alert.legacy_id or workforce_dump_stale_alert.alert_code
+        if not any(a.get("id") == stale_id for a in system_alerts):
+            system_alerts.insert(0, serialize_alert(workforce_dump_stale_alert, "", "Operations"))
 
     # Computed notice-period alerts (deterministic, no DB rows).
     # Categories (mutually exclusive): 0-7 critical, 8-14 warning, 15+ normal (green / not critical).
@@ -714,6 +742,7 @@ def build_dashboard_model(db: Session, filters: dict | None = None) -> dict:
         "managers": managers,
         "movements": movements,
         "alerts": alerts,
+        "systemAlerts": system_alerts,
         "metrics": metrics,
         "allMetrics": all_metrics,
         "plans": plans,

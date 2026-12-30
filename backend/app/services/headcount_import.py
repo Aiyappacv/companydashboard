@@ -30,6 +30,7 @@ from app.core.time import utcnow
 from app.models import AuditLog, Employee, ImportBatch, ImportRow, ImportRowError
 from app.models.enums import AuditAction, EmployeeLifecycle, EmploymentType, ImportEntityType, ImportRowStatus, ImportStatus
 from app.services.employment import effective_last_working_date, employment_ended
+from app.services.workforce_dump_update import record_workforce_dump_update
 
 EXPECTED_HEADERS = [
     "S.No", "EMP ID", "Name", "Manager", "LOB", "Role", "Official ID", "Location", "DOJ",
@@ -456,5 +457,11 @@ def commit_headcount_import(db: Session, rows: list[dict], batch: ImportBatch, a
     batch.committed_at = utcnow()
     batch.summary = {"inserted": inserted, "updated": updated, "skipped": skipped, "conflicts": conflicts}
     db.add(AuditLog(actor_user_id=actor_user_id, actor_email=actor_email, action=AuditAction.IMPORT, entity_type="employee_headcount", entity_id=str(batch.id), new_values=batch.summary, created_at=utcnow(), ip_address=request.client.host if request and request.client else None, user_agent=request.headers.get("user-agent") if request else None))
+    record_workforce_dump_update(
+        db,
+        actor_user_id=actor_user_id,
+        actor_label=actor_email,
+        source="import",
+    )
     db.commit()
     return {"batchId": str(batch.id), "inserted": inserted, "updated": updated, "skipped": skipped, "conflicts": conflicts}

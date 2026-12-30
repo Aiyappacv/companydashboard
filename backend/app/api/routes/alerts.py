@@ -49,6 +49,9 @@ def export_alerts(
         .where(Alert.deleted_at.is_(None))
         .order_by(Alert.detected_at.desc(), Alert.created_at.desc())
     ).unique().scalars().all()
+    # Contract Alerts export must contain only genuine contract-related alerts.
+    # Workforce Dump stale-data monitoring is a Superuser system notification.
+    rows = [a for a in rows if getattr(a, "audience", None) != "SUPERUSER"]
 
     # Resolve owner names, resolver names, and projects in bulk.
     owner_ids = {a.owner_employee_id for a in rows if a.owner_employee_id}
@@ -203,16 +206,18 @@ def _audit(db: Session, actor: CurrentUser, action: AuditAction, entity_id: str,
     ))
 
 
-def _find_alert(db: Session, alert_id: str) -> Alert:
+def _find_alert(db: Session, alert_id: str, current: CurrentUser) -> Alert:
     a = db.execute(select(Alert).where((Alert.legacy_id == alert_id) | (Alert.alert_code == alert_id))).scalar_one_or_none()
     if not a or a.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Alert not found")
+    if getattr(a, "audience", None) == "SUPERUSER" and (current.role or "").upper() != "SUPERUSER":
+        raise HTTPException(status_code=403, detail="Superuser access required")
     return a
 
 
 @router.post("/{alert_id}/acknowledge")
 def acknowledge(alert_id: str, payload: AlertAction, request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("alerts.write"))):
-    a = _find_alert(db, alert_id)
+    a = _find_alert(db, alert_id, current)
     prev = {"status": a.status.value}
     a.status = AlertStatus.ACKNOWLEDGED
     db.add(AlertEvent(alert_id=a.id, occurred_at=utcnow(), actor_user_id=current.id, actor_label=current.full_name, action="Acknowledged", note=payload.note, created_at=utcnow()))
@@ -224,7 +229,7 @@ def acknowledge(alert_id: str, payload: AlertAction, request: Request, db: Sessi
 
 @router.post("/{alert_id}/assign")
 def assign(alert_id: str, payload: AlertAction, request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("alerts.write"))):
-    a = _find_alert(db, alert_id)
+    a = _find_alert(db, alert_id, current)
     prev_owner = str(a.owner_employee_id) if a.owner_employee_id else None
     owner_name = payload.owner or ""
     emp = None
@@ -242,7 +247,7 @@ def assign(alert_id: str, payload: AlertAction, request: Request, db: Session = 
 
 @router.post("/{alert_id}/resolve")
 def resolve(alert_id: str, payload: AlertAction, request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("alerts.write"))):
-    a = _find_alert(db, alert_id)
+    a = _find_alert(db, alert_id, current)
     prev = {"status": a.status.value}
     a.status = AlertStatus.RESOLVED
     a.resolved_at = utcnow()
@@ -256,7 +261,7 @@ def resolve(alert_id: str, payload: AlertAction, request: Request, db: Session =
 
 @router.post("/{alert_id}/reopen")
 def reopen(alert_id: str, payload: AlertAction, request: Request, db: Session = Depends(get_db), current: CurrentUser = Depends(require_permissions("alerts.write"))):
-    a = _find_alert(db, alert_id)
+    a = _find_alert(db, alert_id, current)
     prev = {"status": a.status.value}
     a.status = AlertStatus.OPEN
     a.resolved_at = None

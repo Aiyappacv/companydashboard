@@ -138,10 +138,16 @@ function NavRow({
 
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
-  const { openAlerts, model } = useDashboard();
+  const { openAlerts, systemAlerts, model } = useDashboard();
   const { hasPermission, user } = useAuth();
   const isSuperuser = (user?.role || "").toUpperCase() === "SUPERUSER";
-  const critical = openAlerts.filter((alert) => alert.severity === "critical").length;
+  const systemBellAlerts = isSuperuser
+    ? systemAlerts.filter((alert) => alert.status !== "resolved" && alert.status !== "acknowledged")
+    : [];
+  const visibleOpenAlerts = [...systemBellAlerts, ...openAlerts];
+  const critical = visibleOpenAlerts.filter(
+    (alert) => alert.severity === "critical" || alert.severity === "high",
+  ).length;
   const needsCapacity = model.plans.filter(
     (plan) => plan.recommendation === "add" || plan.recommendation === "investigate",
   ).length;
@@ -198,7 +204,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                 <NavRow
                   entry={entry}
                   active={isParentActive}
-                  alertCount={openAlerts.length}
+                  alertCount={visibleOpenAlerts.length}
                   onNavigate={entry.children?.length ? () => { setExpandedKeys((k) => ({ ...k, [entry.href]: true })); onNavigate?.(); } : onNavigate}
                   expanded={isExpanded}
                 />
@@ -207,7 +213,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                     key={child.href}
                     entry={child}
                     active={pathname.startsWith(child.href)}
-                    alertCount={openAlerts.length}
+                    alertCount={visibleOpenAlerts.length}
                     onNavigate={onNavigate}
                     isChild
                   />
@@ -244,7 +250,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             </span>
           </div>
           <p className="mt-1 text-[10.5px] leading-snug text-muted-foreground">
-            {openAlerts.length} open signals · {needsCapacity} capacity reviews
+            {visibleOpenAlerts.length} open signals · {needsCapacity} capacity reviews
           </p>
         </Link>
 

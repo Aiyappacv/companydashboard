@@ -361,6 +361,7 @@ export interface AlertEvent {
 
 export interface Alert {
   id: string;
+  audience?: string | null;
   projectId: string;
   severity: Severity;
   category: AlertCategory;
@@ -373,6 +374,16 @@ export interface Alert {
   recommendedAction: string;
   status: AlertStatus;
   history: AlertEvent[];
+}
+
+export interface WorkforceDumpLastUpdate {
+  lastUpdatedAt: string | null;
+  updatedBy: string | null;
+  elapsedSeconds: number | null;
+  isStale: boolean;
+  staleThresholdHours: number;
+  source: string | null;
+  displayTimestamp: string | null;
 }
 
 /* ------------------------------------------------- notification settings */

@@ -19,7 +19,7 @@ def get_dashboard(
     employmentType: str = "all",
     search: str = "",
     db: Session = Depends(get_db),
-    _user=Depends(require_permissions("projects.read")),
+    current=Depends(require_permissions("projects.read")),
 ):
     filters = {
         "dateRange": dateRange,
@@ -29,7 +29,7 @@ def get_dashboard(
         "employmentType": employmentType,
         "search": search,
     }
-    return {"data": build_dashboard_model(db, filters)}
+    return {"data": build_dashboard_model(db, filters, role=current.role)}
 
 
 @router.get("/dashboard/summary")

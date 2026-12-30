@@ -248,9 +248,9 @@ export default function EmploymentMovementPage() {
       />
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <KpiCard label="Total Movements" value={String(summary.totalMovements)} icon={History} tone="primary" hint="All recorded movement events" />
-        <KpiCard label="Manager Changes" value={String(summary.managerChanges)} icon={UserRound} tone="warning" hint="Includes combined changes" />
+        <KpiCard label="Total Changes" value={String(summary.totalMovements)} icon={History} tone="primary" hint="All recorded movement events" />
         <KpiCard label="Project Changes" value={String(summary.projectChanges)} icon={BriefcaseBusiness} tone="info" hint="Includes combined changes" />
+        <KpiCard label="Manager Changes" value={String(summary.managerChanges)} icon={UserRound} tone="warning" hint="Includes combined changes" />
         <KpiCard label="Employees Moved" value={String(summary.employeesMoved)} icon={Users} tone="success" hint="Unique employees with movement history" />
       </div>
 

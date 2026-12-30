@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   AlertTriangle,
+  Clock3,
   Columns3,
   Contact,
   Download,
@@ -56,9 +57,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatNumber } from "@/lib/utils/format";
+import { formatTimestampInLocalZone } from "@/lib/utils/date";
 import { downloadXlsxWorkbook } from "@/lib/export/xlsx";
 import { cn } from "@/lib/utils";
-import type { Employee, EmployeeCustomFieldDef } from "@/types";
+import type { Employee, EmployeeCustomFieldDef, WorkforceDumpLastUpdate } from "@/types";
 
 /** The 23 columns of the December 2026 employee directory, in source order. */
 const DIRECTORY_COLUMNS = [
@@ -214,12 +216,73 @@ export default function EmployeeDirectoryPage() {
   const canWrite = hasPermission("employees.write");
   const canDelete = hasPermission("employees.delete");
 
+  const [lastUpdate, setLastUpdate] = React.useState<WorkforceDumpLastUpdate | null>(null);
+  const [lastUpdateError, setLastUpdateError] = React.useState(false);
+
+  const loadLastUpdate = React.useCallback(async () => {
+    try {
+      const res = await apiFetch<{ data: WorkforceDumpLastUpdate }>("/workforce-dump/last-update");
+      setLastUpdate(res.data);
+      setLastUpdateError(false);
+    } catch {
+      setLastUpdateError(true);
+    }
+  }, []);
+
+  // One read on mount; subsequent reads only after this view's mutations.
+  React.useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch<{ data: WorkforceDumpLastUpdate }>("/workforce-dump/last-update");
+        if (!cancelled) {
+          setLastUpdate(res.data);
+          setLastUpdateError(false);
+        }
+      } catch {
+        if (!cancelled) setLastUpdateError(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  const lastUpdateDisplay = React.useMemo(() => {
+    if (lastUpdateError && !lastUpdate) {
+      return {
+        value: "Unavailable",
+        hint: "Could not load last successful import time",
+        isStale: true,
+        warning: null as string | null,
+        user: null as string | null,
+      };
+    }
+    if (!lastUpdate || !lastUpdate.lastUpdatedAt) {
+      return {
+        value: "No successful import recorded",
+        hint: "No successful Workforce Dump import has been recorded",
+        isStale: true,
+        warning: "Update overdue — more than 3 days",
+        user: null as string | null,
+      };
+    }
+    const local = formatTimestampInLocalZone(lastUpdate.lastUpdatedAt);
+    const warning = lastUpdate.isStale ? "Update overdue — more than 3 days" : null;
+    return {
+      value: local.date,
+      hint: `${local.time} ${local.timeZone}`,
+      isStale: lastUpdate.isStale,
+      warning,
+      user: lastUpdate.updatedBy,
+    };
+  }, [lastUpdate, lastUpdateError]);
+
   // Refresh this view and broadcast the change so every other open dashboard
   // view/tab picks up imports and edits immediately.
   const refreshAll = React.useCallback(async () => {
     await refresh();
+    await loadLastUpdate();
     notifyDashboardDataChanged();
-  }, [refresh]);
+  }, [refresh, loadLastUpdate]);
   const [query, setQuery] = React.useState("");
   const [designation, setDesignation] = React.useState("all");
   const [role, setRole] = React.useState("all");
@@ -1079,12 +1142,41 @@ export default function EmployeeDirectoryPage() {
           meta={<span className="text-[9.5px] text-muted-foreground">employment type</span>}
         />
         <KpiCard
-          label="Needs review"
-          value={formatNumber(counts.review)}
-          hint="missing or unmatched source values"
-          icon={ShieldAlert}
-          tone="warning"
-          meta={<span className="text-[9.5px] text-muted-foreground">import warnings</span>}
+          label="Last Updated"
+          value={
+            <span
+              className={cn(
+                lastUpdateDisplay.isStale ? "text-danger" : "text-success",
+                (lastUpdateDisplay.value === "No successful import recorded" || lastUpdateDisplay.value === "Unavailable") &&
+                  "text-[1.05rem] leading-snug",
+              )}
+            >
+              {lastUpdateDisplay.value}
+            </span>
+          }
+          hint={
+            <span
+              className={lastUpdateDisplay.isStale ? "text-danger/90" : undefined}
+              title={lastUpdateDisplay.hint}
+            >
+              {lastUpdateDisplay.hint}
+            </span>
+          }
+          icon={Clock3}
+          tone={lastUpdateDisplay.isStale ? "danger" : "success"}
+          meta={
+            lastUpdateDisplay.warning ? (
+              <span className="text-[9.5px] font-semibold text-danger">
+                {lastUpdateDisplay.warning}
+              </span>
+            ) : lastUpdateDisplay.user ? (
+              <span className="text-[9.5px] text-muted-foreground" title={`Updated by ${lastUpdateDisplay.user}`}>
+                Updated by: {lastUpdateDisplay.user}
+              </span>
+            ) : (
+              <span className="text-[9.5px] text-muted-foreground">Last successful import</span>
+            )
+          }
         />
       </section>
 

@@ -12,6 +12,7 @@ from app.api.deps import CurrentUser, require_permissions
 from app.core.time import utcnow
 from app.db.session import get_db
 from app.services.sync import touch_sync_state
+from app.services.workforce_dump_update import record_workforce_dump_update
 from app.models import AuditLog, Employee, ImportBatch, ImportRow, ImportRowError, Project, Client, BusinessUnit, Designation, Location
 from app.models.enums import AuditAction, ImportEntityType, ImportRowStatus, ImportStatus, EmploymentType, WorkType, Priority, ProjectLifecycle
 from app.models.workforce import EmployeeSkill
@@ -207,6 +208,13 @@ def commit_import(batch_id: uuid.UUID, request: Request, db: Session = Depends(g
         batch.committed_at = utcnow()
         batch.summary = {"inserted": inserted, "updated": updated, "skipped": len(conflicts), "conflicts": conflicts, "appendOnly": True}
         db.add(AuditLog(actor_user_id=current.id, actor_email=current.email, action=AuditAction.IMPORT, entity_type="import_batch", entity_id=str(batch.id), new_values=batch.summary, created_at=utcnow(), ip_address=request.client.host if request.client else None, user_agent=request.headers.get("user-agent")))
+        if batch.entity_type == ImportEntityType.EMPLOYEES:
+            record_workforce_dump_update(
+                db,
+                actor_user_id=current.id,
+                actor_label=current.full_name or current.email,
+                source="import",
+            )
         touch_sync_state(db)
         db.commit()
     except Exception as exc:

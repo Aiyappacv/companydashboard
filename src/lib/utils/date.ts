@@ -164,6 +164,56 @@ export function sliceByRange<T extends { periodEnd: string }>(
   return filtered.length >= 2 ? filtered : points.slice(-2);
 }
 
+/** Format a UTC timestamp in the viewer's configured/browser timezone. Client-only. */
+export function formatTimestampInLocalZone(iso: string): {
+  date: string;
+  time: string;
+  timeZone: string;
+} {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return { date: "No update recorded", time: "", timeZone: "" };
+  }
+  let timeZone = "Asia/Kolkata";
+  try {
+    timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kolkata";
+  } catch {
+    // Keep the configured application timezone fallback.
+  }
+  const date = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  }).format(d);
+  const time = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  }).format(d);
+  const zonePart = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    timeZoneName: "short",
+  })
+    .formatToParts(d)
+    .find((part) => part.type === "timeZoneName")?.value;
+  return { date, time, timeZone: zonePart || timeZone };
+}
+
+/** Compact relative elapsed label from server-authoritative seconds. */
+export function formatRelativeElapsed(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds)) return "Updated —";
+  if (seconds < 60) return "Updated just now";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `Updated ${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `Updated ${hours}h ${minutes % 60}m ago`;
+  const days = Math.floor(hours / 24);
+  return `Updated ${days}d ${hours % 24}h ago`;
+}
+
 /** Build N evenly spaced period-end dates ending at the as-of date. */
 export function periodEnds(
   granularity: "weekly" | "monthly" | "quarterly",

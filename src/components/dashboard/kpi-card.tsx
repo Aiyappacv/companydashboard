@@ -84,8 +84,8 @@ export function MiniSparkline({
 
 export interface KpiCardProps {
   label: string;
-  value: string;
-  hint?: string;
+  value: React.ReactNode;
+  hint?: React.ReactNode;
   icon: LucideIcon;
   href?: string;
   onClick?: () => void;

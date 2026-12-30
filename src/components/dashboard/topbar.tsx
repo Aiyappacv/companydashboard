@@ -175,9 +175,21 @@ function MobileSearch() {
 }
 
 function NotificationMenu() {
-  const { openAlerts, alerts } = useDashboard();
-  const critical = openAlerts.filter((alert) => alert.severity === "critical").length;
-  const recent = openAlerts.slice(0, 4);
+  const { openAlerts, alerts, systemAlerts, acknowledgeAlert } = useDashboard();
+  const { user } = useAuth();
+  const isSuperuser = user?.role === "SUPERUSER";
+  // Workforce Dump stale notifications are Superuser-only system alerts.
+  const systemBellAlerts = isSuperuser
+    ? systemAlerts.filter((alert) => alert.status !== "resolved" && alert.status !== "acknowledged")
+    : [];
+  // Contract alerts remain in the bell; system alerts are shown separately.
+  const contractBellAlerts = openAlerts;
+  const bellAlerts = [...systemBellAlerts, ...contractBellAlerts];
+  const critical = bellAlerts.filter(
+    (alert) => alert.severity === "critical" || alert.severity === "high",
+  ).length;
+  const recent = bellAlerts.slice(0, 4);
+  const visibleTotal = alerts.length + (isSuperuser ? systemAlerts.length : 0);
 
   return (
     <Popover>
@@ -187,19 +199,19 @@ function NotificationMenu() {
             variant="ghost"
             size="icon-sm"
             className="relative text-muted-foreground hover:text-foreground"
-            aria-label={`Notifications, ${openAlerts.length} open`}
+            aria-label={`Notifications, ${bellAlerts.length} open`}
           />
         }
       >
         <Bell aria-hidden className="size-4" />
-        {openAlerts.length > 0 ? (
+        {bellAlerts.length > 0 ? (
           <span
             className={cn(
               "absolute -top-0.5 -right-0.5 grid size-4 min-w-4 place-items-center rounded-full px-0.5 text-[8.5px] font-bold text-white ring-2 ring-background",
               critical > 0 ? "bg-danger" : "bg-warning text-foreground",
             )}
           >
-            {openAlerts.length}
+            {bellAlerts.length}
           </span>
         ) : null}
       </PopoverTrigger>
@@ -208,7 +220,7 @@ function NotificationMenu() {
           <div>
             <p className="font-heading text-[13px] font-semibold">Signal inbox</p>
             <p className="text-[10.5px] text-muted-foreground">
-              {openAlerts.length} open · {critical} critical · {alerts.length} total
+              {bellAlerts.length} open · {critical} critical · {visibleTotal} total
             </p>
           </div>
           <span className="rounded-full border border-warning/40 bg-warning/12 px-1.5 py-0.5 text-[8px] font-bold tracking-wide">
@@ -222,6 +234,43 @@ function NotificationMenu() {
             </p>
           ) : (
             recent.map((alert) => {
+              const staleWorkforceAlert = alert.audience === "SUPERUSER";
+              if (staleWorkforceAlert) {
+                return (
+                  <div
+                    key={alert.id}
+                    className="border-b border-border/40 bg-danger/5 px-3.5 py-2.5 last:border-b-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <SeverityBadge severity={alert.severity} />
+                        <span className="rounded-full bg-danger/10 px-1.5 py-0.5 text-[9px] font-semibold text-danger">
+                          Superuser alert
+                        </span>
+                      </div>
+                      <span className="text-[9.5px] text-muted-foreground">
+                        {formatDateTime(alert.detectedAt)}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11.5px] leading-snug font-medium">{alert.title}</p>
+                    <p className="mt-1 whitespace-pre-line text-[10.5px] leading-snug text-muted-foreground">
+                      {alert.description}
+                    </p>
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <Link href="/employees" className="text-[10px] font-semibold text-primary hover:underline">
+                        Open Workforce Dump
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => void acknowledgeAlert(alert.id)}
+                        className="rounded-md border border-border/70 bg-card px-2 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground"
+                      >
+                        Mark as read
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
               const noticeAlert = alert as typeof alert & { sourceType?: string; employeeId?: string; noticeCategory?: string; daysRemaining?: number; endDate?: string };
               const href = noticeAlert.sourceType === "notice_expiry"
                 ? `/workforce?notice=1&employeeId=${encodeURIComponent(noticeAlert.employeeId || "")}`

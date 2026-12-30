@@ -45,6 +45,8 @@ export interface DashboardModel {
   managers: ProjectManager[];
   movements: EmployeeMovement[];
   alerts: Alert[];
+  /** Superuser-only system notifications (e.g. Workforce Dump stale). Never contract alerts. */
+  systemAlerts?: Alert[];
   metrics: ProjectMetrics[];
   allMetrics: ProjectMetrics[];
   plans: CapacityPlan[];

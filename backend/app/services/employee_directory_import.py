@@ -62,6 +62,7 @@ from app.models.enums import (
 )
 from app.services.employment import lifecycle_for_dates
 from app.services.employment_movement_service import record_employee_movement
+from app.services.workforce_dump_update import record_workforce_dump_update
 
 DIRECTORY_SHEET = "Dashboard_Template"
 MARK_HC_SHEET = "Mark_HC_Split"
@@ -1955,6 +1956,12 @@ def commit_employee_directory(
                 ip_address=request.client.host if request and request.client else None,
                 user_agent=request.headers.get("user-agent") if request else None,
             )
+        )
+        record_workforce_dump_update(
+            db,
+            actor_user_id=actor_user_id,
+            actor_label=actor_email,
+            source="import",
         )
         t_commit = time.perf_counter()
         db.commit()

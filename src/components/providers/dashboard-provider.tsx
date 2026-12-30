@@ -36,6 +36,7 @@ const EMPTY_MODEL: DashboardModel = {
   managers: [],
   movements: [],
   alerts: [],
+  systemAlerts: [],
   metrics: [],
   allMetrics: [],
   plans: [],
@@ -65,9 +66,12 @@ interface DashboardContextValue {
   setFilters: (patch: Partial<DashboardFilters>) => void;
   resetFilters: () => void;
   activeFilterCount: number;
+  /** Contract/project alerts only (excludes Superuser system notifications). */
   alerts: Alert[];
   openAlerts: Alert[];
   alertCounts: Record<AlertStatus, number>;
+  /** Superuser-only system notifications (e.g. Workforce Dump stale). */
+  systemAlerts: Alert[];
   acknowledgeAlert: (id: string, note?: string) => Promise<void>;
   assignAlert: (id: string, owner: string, note?: string) => Promise<void>;
   resolveAlert: (id: string, note?: string) => Promise<void>;
@@ -262,6 +266,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const alerts = model.alerts;
   const openAlerts = React.useMemo(() => alerts.filter((a) => a.status !== "resolved"), [alerts]);
   const alertCounts = React.useMemo(() => alerts.reduce((acc, a) => { acc[a.status] += 1; return acc; }, { open: 0, acknowledged: 0, resolved: 0 } as Record<AlertStatus, number>), [alerts]);
+  const systemAlerts = React.useMemo(() => model.systemAlerts ?? [], [model.systemAlerts]);
 
   const mutateAlert = React.useCallback(async (id: string, action: string, body?: Record<string, unknown>) => {
     await apiFetch(`/alerts/${encodeURIComponent(id)}/${action}`, { method: "POST", body: JSON.stringify(body ?? {}) });
@@ -335,7 +340,7 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
 
   const value: DashboardContextValue = {
     model, loading, error, refresh, lastRefreshedAt, filters, setFilters, resetFilters, activeFilterCount,
-    alerts, openAlerts, alertCounts, acknowledgeAlert, assignAlert, resolveAlert, reopenAlert,
+    alerts, openAlerts, alertCounts, systemAlerts, acknowledgeAlert, assignAlert, resolveAlert, reopenAlert,
     notificationSettings, updateNotificationSettings, saveNotificationSettings, buildEmailPreview,
     projectsById, managersById, employeesById, getManagerHierarchy,
   };

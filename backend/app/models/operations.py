@@ -37,13 +37,17 @@ class Alert(Base, TimestampMixin):
         Index("ix_alerts_owner", "owner_employee_id"),
         Index("ix_alerts_category", "category"),
         Index("ix_alerts_deleted_at", "deleted_at"),
+        Index("ix_alerts_audience", "audience"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
     legacy_id: Mapped[str | None] = mapped_column(String(80), unique=True)
     alert_code: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
-    project_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    # Null audience = legacy alerts visible to all roles; "SUPERUSER" scopes an
+    # alert (e.g. the Workforce Dump stale warning) to Superusers only.
+    audience: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=True
     )
     severity: Mapped[AlertSeverity] = mapped_column(
         pg_enum(AlertSeverity, "alert_severity"), nullable=False
